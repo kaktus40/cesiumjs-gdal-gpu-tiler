@@ -400,6 +400,23 @@ cargo test --workspace
 
 ---
 
+## Optional Enrichment & Audit Scripts (`script/`)
+
+The `script/` folder provides **optional** Rust companion tools that complement the 4 core executables without adding any dependencies to them (standalone crates outside the root workspace, except `enrich-3dtiles-premium` which links GDAL; prebuilt binaries are also bundled under `script/` in GitHub Releases):
+
+| Tool | Purpose | Key Usage |
+|---|---|---|
+| **`build-geocoder`** | Builds an offline FTS5 + R*Tree SQLite database (`addresses.sqlite`) from GeoParquet (any WKB geometry), CSV, or GeoJSON (addresses + toponyms/hydrography) for `cesium-viewer --geocoder` | `build-geocoder -i adresse_ban.parquet -o output/addresses.sqlite` |
+| **`enrich-3dtiles-addresses`** | Bakes an `address` property into OGC 3D Tiles 1.1 `.glb` buildings by fast 3D spatial proximity against `addresses.sqlite` | `enrich-3dtiles-addresses -i output/buildings.sqlite -g output/addresses.sqlite` |
+| **`enrich-3dtiles-rnb`** | Enriches 3D Tiles buildings using BD TOPO 2026 (`batiment.parquet`, RNB IDs, `lien_adresse_vers_bdtopo.parquet`, plus optional `--geocoder` spatial fallback) in a single pass | `enrich-3dtiles-rnb -i output/buildings.sqlite --batiment batiment.parquet` |
+| **`enrich-3dtiles-premium`** | Enriches 3D Tiles buildings using explicit IGN `ADRESSE-PREMIUM` link tables (`A_ADR-PARC`, `B_ADR-BATI`, `C_BATI-PARC`) | `enrich-3dtiles-premium -i output/buildings.sqlite --adresses-ban ...` |
+| **`audit-archives`** | Inspects `.sqlite` / `.mbtiles` archives (auto-detects profile, zoom pyramid, empty tiles, GLB property coverage, optional `--verify-magic` & `--deep`) | `audit-archives -i output/*.sqlite --verify-magic` |
+| **`prep-parcellaire`** | Consolidates/filters departmental `PARCELLAIRE-EXPRESS` shapefiles (`--mode symlinks`, `gpkg`, or `parquet`) for `cesium-tiler build-cadastre` | `prep-parcellaire -i .../extrait -o output/parc_d05 --dept 05` |
+
+See **[script/README.md](script/README.md)** for compilation instructions, full CLI flags, and end-to-end examples.
+
+---
+
 ## Full Documentation
 
 | Document | Audience | Contents |
@@ -407,7 +424,7 @@ cargo test --workspace
 | **[User Guide & API Reference](docs/USER_GUIDE.md)** | Users & Integrators | Step-by-step workflows, `cesium-tiler init` & `cesium-tiler.toml` guide, geoid setup, **Rust library API (`cesium-tiler-core`)**, **HTTP/REST API**, **CesiumJS integration snippet**, and **Apache/Nginx deployment** |
 | **[Developer & Algorithms Guide](docs/DEVELOPER_GUIDE.md)** | Contributors & Engineers | Deep-dive into every algorithm (2nd-order filter, RTIN/LEB, 4 WGSL shaders, VRAM ping-pong, Morton FIFO, WGS84/HOP, scanline watermask, 3D Tiles 1.1 earcut/roofs/glTF, multi-res VRT, Keep-Alive server) + full codebase map |
 | **[Geospatial Data Catalog](docs/DATA_CATALOG.md)** | GIS / Data Engineers | Supported raster/vector formats, multi-resolution VRT stacking, external PROJ geoid grids, `VectorFieldMap` schema aliases, NoData sentinels, and SQLite archive schemas |
-| **[Optional Enrichment Scripts](script/README.md)** | Data Enrichment Users | Standalone Rust utilities outside the main workspace: `build-geocoder` (FTS5 + R*Tree address DB from GeoParquet/CSV/GeoJSON) and `enrich-3dtiles-addresses` (bake `address` into 3D Tiles buildings) |
+| **[Optional Enrichment Scripts](script/README.md)** | Data Enrichment Users | Optional Rust utilities in `script/`: `build-geocoder`, `enrich-3dtiles-addresses`, `enrich-3dtiles-rnb`, `enrich-3dtiles-premium`, `audit-archives`, and `prep-parcellaire` |
 
 ### Generating HTML API Documentation (`rustdoc` / Javadoc Equivalent)
 Rust ships with `cargo doc` (`rustdoc`), which compiles every `///` and `//!` documentation comment in the workspace into a searchable, cross-linked HTML reference site:
