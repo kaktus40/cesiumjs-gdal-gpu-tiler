@@ -136,9 +136,25 @@ jobs:
           $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
           & "$vcpkgRoot\vcpkg.exe" install gdal:arm64-windows sqlite3:arm64-windows
           $inst = "$vcpkgRoot\installed\arm64-windows"
+          if (-not (Test-Path "$inst\lib\gdal_i.lib")) {
+            if (Test-Path "$inst\lib\gdal.lib") {
+              Copy-Item "$inst\lib\gdal.lib" "$inst\lib\gdal_i.lib"
+            }
+          }
+          $libclangDir = @(
+            "C:\Program Files\LLVM\bin",
+            (Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\ARM64\bin" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName),
+            (Get-ChildItem "C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\Llvm\x64\bin" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+          ) | Where-Object { $_ -and (Test-Path (Join-Path $_ "libclang.dll")) } | Select-Object -First 1
+          if (-not $libclangDir) {
+            choco install llvm -y --no-progress
+            $libclangDir = "C:\Program Files\LLVM\bin"
+          }
+          "LIBCLANG_PATH=$libclangDir" | Out-File -FilePath $env:GITHUB_ENV -Append
           "GDAL_HOME=$inst" | Out-File -FilePath $env:GITHUB_ENV -Append
           "GDAL_INCLUDE_DIR=$inst\include" | Out-File -FilePath $env:GITHUB_ENV -Append
           "GDAL_LIB_DIR=$inst\lib" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "LIB=$inst\lib;$env:LIB" | Out-File -FilePath $env:GITHUB_ENV -Append
           "SQLITE3_LIB_DIR=$inst\lib" | Out-File -FilePath $env:GITHUB_ENV -Append
           "SQLITE3_INCLUDE_DIR=$inst\include" | Out-File -FilePath $env:GITHUB_ENV -Append
           "BUNDLE_LIB_BIN=$inst\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
