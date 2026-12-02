@@ -1449,8 +1449,6 @@ fn downsample_quad_rgba(quads: [&Option<Vec<u8>>; 4], tile_size: usize) -> Optio
     }
 }
 
-/// Encode an RGBA buffer (`tile_size × tile_size × 4`) into WebP, JPEG, or PNG bytes in memory
-/// via GDAL's native `MEM` + `/vsimem/` drivers (thread-safe across Rayon workers).
 #[cfg(unix)]
 const WEBP_ENCODER_ABI_VERSION: c_int = 0x0210;
 
@@ -1529,6 +1527,12 @@ unsafe extern "C" fn webp_vec_writer(
     data_size: usize,
     picture: *const WebPPicture,
 ) -> c_int {
+    if data_size == 0 {
+        return 1;
+    }
+    if data.is_null() || picture.is_null() || (*picture).custom_ptr.is_null() {
+        return 0;
+    }
     let out = &mut *((*picture).custom_ptr as *mut Vec<u8>);
     out.extend_from_slice(std::slice::from_raw_parts(data, data_size));
     1
@@ -1548,8 +1552,12 @@ struct LibWebpApi {
 fn libwebp_api() -> Option<&'static LibWebpApi> {
     static API: std::sync::OnceLock<Option<LibWebpApi>> = std::sync::OnceLock::new();
     API.get_or_init(|| unsafe {
+        #[cfg(target_os = "macos")]
+        let lib_names = [c"libwebp.7.dylib", c"libwebp.dylib"];
+        #[cfg(not(target_os = "macos"))]
+        let lib_names = [c"libwebp.so.7", c"libwebp.so"];
         let mut h = std::ptr::null_mut();
-        for name in [c"libwebp.so.7", c"libwebp.so"] {
+        for name in lib_names {
             h = libc::dlopen(name.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
             if !h.is_null() {
                 break;
