@@ -1,7 +1,7 @@
 # cesiumjs-gdal-gpu-tiler — GPGPU-First GDAL to CesiumJS `quantized-mesh-1.0`, OGC 3D Tiles 1.1, Orthoimagery & Draped Cadastral MVT Engine
 
-[![CI](https://github.com/OWNER/cesiumjs-gdal-gpu-tiler/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/cesiumjs-gdal-gpu-tiler/actions/workflows/ci.yml)
-[![Release](https://github.com/OWNER/cesiumjs-gdal-gpu-tiler/actions/workflows/release.yml/badge.svg)](https://github.com/OWNER/cesiumjs-gdal-gpu-tiler/actions/workflows/release.yml)
+[![CI](https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/actions/workflows/ci.yml/badge.svg)](https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/actions/workflows/ci.yml)
+[![Release](https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/actions/workflows/release.yml/badge.svg)](https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/actions/workflows/release.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](Cargo.toml)
 
 A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tiling suite that converts any GDAL-readable **Digital Elevation Model (DEM)**, any OGR-readable **3D vector dataset**, any GDAL-readable **aerial/satellite orthoimagery** (GeoTIFF, COG, JPEG2000, Sentinel-2, NAIP, national ortho), and any OGR-readable **2D cadastral parcel dataset** into all four core CesiumJS layers:

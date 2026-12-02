@@ -13,7 +13,7 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/OWNER/cesiumjs-gdal-gpu-tiler"
+repository = "https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler"
 description = "GPGPU-first GDAL to CesiumJS quantized-mesh-1.0 terrain & OGC 3D Tiles 1.1 tiling engine"
 
 [workspace.dependencies]
