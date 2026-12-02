@@ -510,63 +510,63 @@ impl ThreadDemReader {
         Ok(grid.extract_subtile(0, 0))
     }
 
-/// Read a Float32 GDAL band window, falling back to row-by-row tolerant reads
-/// if a source TIFF strip/block is truncated or corrupted (unreadable rows become NaN/NoData).
-fn read_band_f32_tolerant(
-    band: sys::GDALRasterBandH,
-    x0: isize,
-    y0: isize,
-    win_w: usize,
-    win_h: usize,
-) -> Vec<f32> {
-    let mut raw = vec![f32::NAN; win_w * win_h];
-    let io_err = unsafe {
-        sys::GDALRasterIO(
-            band,
-            sys::GDALRWFlag::GF_Read,
-            x0 as c_int,
-            y0 as c_int,
-            win_w as c_int,
-            win_h as c_int,
-            raw.as_mut_ptr() as *mut c_void,
-            win_w as c_int,
-            win_h as c_int,
-            sys::GDALDataType::GDT_Float32,
-            0,
-            0,
-        )
-    };
-    if io_err == sys::CPLErr::CE_None {
-        return raw;
-    }
-
-    log::warn!(
-        "GDALRasterIO failed on window ({x0}, {y0}, {win_w}x{win_h}, err={io_err:?}); recovering valid scanlines..."
-    );
-    for dy in 0..win_h {
-        let row_slice = &mut raw[dy * win_w..(dy + 1) * win_w];
-        let row_err = unsafe {
+    /// Read a Float32 GDAL band window, falling back to row-by-row tolerant reads
+    /// if a source TIFF strip/block is truncated or corrupted (unreadable rows become NaN/NoData).
+    fn read_band_f32_tolerant(
+        band: sys::GDALRasterBandH,
+        x0: isize,
+        y0: isize,
+        win_w: usize,
+        win_h: usize,
+    ) -> Vec<f32> {
+        let mut raw = vec![f32::NAN; win_w * win_h];
+        let io_err = unsafe {
             sys::GDALRasterIO(
                 band,
                 sys::GDALRWFlag::GF_Read,
                 x0 as c_int,
-                (y0 + dy as isize) as c_int,
+                y0 as c_int,
                 win_w as c_int,
-                1,
-                row_slice.as_mut_ptr() as *mut c_void,
+                win_h as c_int,
+                raw.as_mut_ptr() as *mut c_void,
                 win_w as c_int,
-                1,
+                win_h as c_int,
                 sys::GDALDataType::GDT_Float32,
                 0,
                 0,
             )
         };
-        if row_err != sys::CPLErr::CE_None {
-            row_slice.fill(f32::NAN);
+        if io_err == sys::CPLErr::CE_None {
+            return raw;
         }
+
+        log::warn!(
+        "GDALRasterIO failed on window ({x0}, {y0}, {win_w}x{win_h}, err={io_err:?}); recovering valid scanlines..."
+    );
+        for dy in 0..win_h {
+            let row_slice = &mut raw[dy * win_w..(dy + 1) * win_w];
+            let row_err = unsafe {
+                sys::GDALRasterIO(
+                    band,
+                    sys::GDALRWFlag::GF_Read,
+                    x0 as c_int,
+                    (y0 + dy as isize) as c_int,
+                    win_w as c_int,
+                    1,
+                    row_slice.as_mut_ptr() as *mut c_void,
+                    win_w as c_int,
+                    1,
+                    sys::GDALDataType::GDT_Float32,
+                    0,
+                    0,
+                )
+            };
+            if row_err != sys::CPLErr::CE_None {
+                row_slice.fill(f32::NAN);
+            }
+        }
+        raw
     }
-    raw
-}
 
     fn read_regular_grid(
         &self,
@@ -583,13 +583,12 @@ fn read_band_f32_tolerant(
         let halo_f = TILE_HALO as f64;
 
         let lon_min = (west - halo_f * step_lon).clamp(-180.0, 180.0);
-        let lon_max =
-            (west + ((side_samples as isize - 1 - TILE_HALO as isize) as f64) * step_lon)
-                .clamp(-180.0, 180.0);
+        let lon_max = (west + ((side_samples as isize - 1 - TILE_HALO as isize) as f64) * step_lon)
+            .clamp(-180.0, 180.0);
         let lat_min = (south - halo_f * step_lat).clamp(-90.0, 90.0);
-        let lat_max =
-            (south + ((side_samples as isize - 1 - TILE_HALO as isize) as f64) * step_lat)
-                .clamp(-90.0, 90.0);
+        let lat_max = (south
+            + ((side_samples as isize - 1 - TILE_HALO as isize) as f64) * step_lat)
+            .clamp(-90.0, 90.0);
 
         // Precompute either fast 4-corner bilinear geoid (accurate to < 0.2 mm on <= 0.1 deg
         // super-tiles, avoiding 1M+ lookups/allocations) or exact per-pixel geoid on coarse tiles.
@@ -959,8 +958,13 @@ fn read_band_f32_tolerant(
                 bmax_r = bmax_r.max(r);
             }
             // Small margin for projection curvature on large tiles
-            let pad = if (lon_max - lon_min) <= 0.1 { 16.0 } else { 512.0 };
-            if bmax_c < -pad || bmin_c > w as f64 + pad || bmax_r < -pad || bmin_r > h as f64 + pad {
+            let pad = if (lon_max - lon_min) <= 0.1 {
+                16.0
+            } else {
+                512.0
+            };
+            if bmax_c < -pad || bmin_c > w as f64 + pad || bmax_r < -pad || bmin_r > h as f64 + pad
+            {
                 return Ok(None);
             }
         }

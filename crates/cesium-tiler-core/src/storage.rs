@@ -32,7 +32,13 @@ pub trait TileSink {
     /// Persist a batch of encoded tiles (passed by value for zero-copy buffering).
     fn write_batch(&mut self, tiles: Vec<(TileCoord, Vec<u8>)>) -> Result<()>;
     /// Write the final CesiumJS `layer.json` descriptor and archive metadata.
-    fn write_layer_json(&mut self, json: &str, bounds_csv: &str, minzoom: u8, maxzoom: u8) -> Result<()>;
+    fn write_layer_json(
+        &mut self,
+        json: &str,
+        bounds_csv: &str,
+        minzoom: u8,
+        maxzoom: u8,
+    ) -> Result<()>;
     /// Return `true` if a tile coordinate has already been written to this sink.
     fn tile_exists(&self, coord: TileCoord) -> bool;
     /// Flush any buffered writes to durable storage (called before checkpointing and shutdown).
@@ -57,21 +63,29 @@ impl DirectorySink {
 impl TileSink for DirectorySink {
     fn write_batch(&mut self, tiles: Vec<(TileCoord, Vec<u8>)>) -> Result<()> {
         let root = &self.root;
-        tiles.par_iter().try_for_each(|(coord, data)| -> Result<()> {
-            let dest = root.join(coord.rel_path());
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let tmp = dest.with_extension("terrain.tmp");
-            std::fs::write(&tmp, data)
-                .with_context(|| format!("Failed to write temp tile '{}'", tmp.display()))?;
-            std::fs::rename(&tmp, &dest)
-                .with_context(|| format!("Failed to rename tile to '{}'", dest.display()))?;
-            Ok(())
-        })
+        tiles
+            .par_iter()
+            .try_for_each(|(coord, data)| -> Result<()> {
+                let dest = root.join(coord.rel_path());
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let tmp = dest.with_extension("terrain.tmp");
+                std::fs::write(&tmp, data)
+                    .with_context(|| format!("Failed to write temp tile '{}'", tmp.display()))?;
+                std::fs::rename(&tmp, &dest)
+                    .with_context(|| format!("Failed to rename tile to '{}'", dest.display()))?;
+                Ok(())
+            })
     }
 
-    fn write_layer_json(&mut self, json: &str, _bounds_csv: &str, _minzoom: u8, _maxzoom: u8) -> Result<()> {
+    fn write_layer_json(
+        &mut self,
+        json: &str,
+        _bounds_csv: &str,
+        _minzoom: u8,
+        _maxzoom: u8,
+    ) -> Result<()> {
         let dest = self.root.join("layer.json");
         let tmp = self.root.join("layer.json.tmp");
         std::fs::write(&tmp, json)?;
@@ -180,10 +194,16 @@ impl SqliteSink {
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("terrain");
-            (output_path.to_path_buf(), parent.join(format!(".{stem}_work")))
+            (
+                output_path.to_path_buf(),
+                parent.join(format!(".{stem}_work")),
+            )
         } else {
             std::fs::create_dir_all(output_path)?;
-            (output_path.join("terrain.sqlite"), output_path.to_path_buf())
+            (
+                output_path.join("terrain.sqlite"),
+                output_path.to_path_buf(),
+            )
         };
 
         std::fs::create_dir_all(&work_dir)?;
@@ -682,12 +702,16 @@ pub fn export_sqlite_to_dir(cfg: &ExportConfig) -> Result<ExportStats> {
     if cfg.web_config {
         if is_3dtiles {
             let ht = if cfg.gunzip {
-                APACHE_HTACCESS_3DTILES_GZIP.replace("        Header set Content-Encoding gzip\n", "")
+                APACHE_HTACCESS_3DTILES_GZIP
+                    .replace("        Header set Content-Encoding gzip\n", "")
             } else {
                 APACHE_HTACCESS_3DTILES_GZIP.to_string()
             };
             std::fs::write(cfg.output_dir.join(".htaccess"), ht)?;
-            std::fs::write(cfg.output_dir.join("nginx_3dtiles.conf"), NGINX_SNIPPET_3DTILES_GZIP)?;
+            std::fs::write(
+                cfg.output_dir.join("nginx_3dtiles.conf"),
+                NGINX_SNIPPET_3DTILES_GZIP,
+            )?;
         } else {
             let htaccess = if cfg.gunzip {
                 APACHE_HTACCESS_RAW
@@ -695,7 +719,10 @@ pub fn export_sqlite_to_dir(cfg: &ExportConfig) -> Result<ExportStats> {
                 APACHE_HTACCESS_GZIP
             };
             std::fs::write(cfg.output_dir.join(".htaccess"), htaccess)?;
-            std::fs::write(cfg.output_dir.join("nginx_terrain.conf"), NGINX_SNIPPET_GZIP)?;
+            std::fs::write(
+                cfg.output_dir.join("nginx_terrain.conf"),
+                NGINX_SNIPPET_GZIP,
+            )?;
         }
     }
 
@@ -754,16 +781,13 @@ pub fn export_sqlite_to_dir(cfg: &ExportConfig) -> Result<ExportStats> {
                         return Ok((false, 0));
                     }
                     let owned_raw;
-                    let payload: &[u8] = if cfg.gunzip
-                        && blob.len() >= 2
-                        && blob[0] == 0x1f
-                        && blob[1] == 0x8b
-                    {
-                        owned_raw = gzip_decompress(blob.as_slice())?;
-                        &owned_raw
-                    } else {
-                        blob.as_slice()
-                    };
+                    let payload: &[u8] =
+                        if cfg.gunzip && blob.len() >= 2 && blob[0] == 0x1f && blob[1] == 0x8b {
+                            owned_raw = gzip_decompress(blob.as_slice())?;
+                            &owned_raw
+                        } else {
+                            blob.as_slice()
+                        };
                     let tmp = dest.with_extension(format!("{tile_ext}.tmp"));
                     std::fs::write(&tmp, payload)?;
                     std::fs::rename(&tmp, &dest)?;
@@ -893,10 +917,18 @@ pub fn repair_low_zoom_sqlite(db_path: &Path) -> Result<usize> {
             let mut oct_normals = Vec::with_capacity((N + 1) * (N + 1));
             for j in 0..=N {
                 let lat = bounds.south + (j as f64 / N as f64) * bounds.height_deg();
-                let vq = if j == N { 32767 } else { ((j * 32767 + N / 2) / N) as u16 };
+                let vq = if j == N {
+                    32767
+                } else {
+                    ((j * 32767 + N / 2) / N) as u16
+                };
                 for i in 0..=N {
                     let lon = bounds.west + (i as f64 / N as f64) * bounds.width_deg();
-                    let uq = if i == N { 32767 } else { ((i * 32767 + N / 2) / N) as u16 };
+                    let uq = if i == N {
+                        32767
+                    } else {
+                        ((i * 32767 + N / 2) / N) as u16
+                    };
                     u.push(uq);
                     v.push(vq);
                     height_q.push(0);

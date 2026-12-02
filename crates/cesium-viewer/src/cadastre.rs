@@ -238,7 +238,11 @@ impl CadastrePool {
     }
 
     /// Full parcel record + GeoJSON geometry, by database `id` or national `idu`.
-    pub fn detail(&self, id: Option<i64>, idu: Option<&str>) -> Result<Option<(ParcelHit, String)>> {
+    pub fn detail(
+        &self,
+        id: Option<i64>,
+        idu: Option<&str>,
+    ) -> Result<Option<(ParcelHit, String)>> {
         self.with_conn(|conn| {
             let sql = "SELECT id, idu, label, numero, section, feuille, code_dep, code_com,
                               nom_com, lon, lat, area_m2, wkb
@@ -305,7 +309,10 @@ fn search_expressions(raw: &str) -> Vec<String> {
     let mut prev: Option<char> = None;
     for c in raw.chars() {
         if let Some(p) = prev {
-            if p.is_alphanumeric() && c.is_alphanumeric() && p.is_ascii_digit() != c.is_ascii_digit() {
+            if p.is_alphanumeric()
+                && c.is_alphanumeric()
+                && p.is_ascii_digit() != c.is_ascii_digit()
+            {
                 split.push(' ');
             }
         }
@@ -418,7 +425,12 @@ fn run_trigram(conn: &Connection, raw: &str, limit: usize) -> Result<Vec<ParcelH
     for row in rows {
         out.push(row?);
     }
-    out.sort_by(|a, b| a.label.len().cmp(&b.label.len()).then(a.label.cmp(&b.label)));
+    out.sort_by(|a, b| {
+        a.label
+            .len()
+            .cmp(&b.label.len())
+            .then(a.label.cmp(&b.label))
+    });
     out.dedup_by(|a, b| a.label == b.label);
     out.truncate(limit);
     Ok(out)
@@ -533,8 +545,7 @@ fn point_in_ring(ring: &[(f64, f64)], x: f64, y: f64) -> bool {
     for i in 0..ring.len() {
         let (xi, yi) = ring[i];
         let (xj, yj) = ring[j];
-        let intersects = ((yi > y) != (yj > y))
-            && (x < (xj - xi) * (y - yi) / (yj - yi) + xi);
+        let intersects = ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi);
         if intersects {
             inside = !inside;
         }
@@ -683,7 +694,13 @@ mod tests {
 
     #[test]
     fn wkb_contains_and_geojson() {
-        let outer: &[(f64, f64)] = &[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)];
+        let outer: &[(f64, f64)] = &[
+            (0.0, 0.0),
+            (10.0, 0.0),
+            (10.0, 10.0),
+            (0.0, 10.0),
+            (0.0, 0.0),
+        ];
         let hole: &[(f64, f64)] = &[(4.0, 4.0), (6.0, 4.0), (6.0, 6.0), (4.0, 6.0), (4.0, 4.0)];
         let wkb = polygon_wkb(&[outer, hole]);
         let g = parse_wkb(&wkb).unwrap();
@@ -698,11 +715,9 @@ mod tests {
         let exprs = search_expressions("75117000DI0067");
         // The whole identifier is searched first, then the letter/digit boundaries are split
         // so partial queries such as "DI0067" can reach the label's section / number tokens.
+        assert!(exprs.iter().any(|e| e.contains("\"75117000DI0067\"")));
         assert!(exprs
             .iter()
-            .any(|e| e.contains("\"75117000DI0067\"")));
-        assert!(exprs.iter().any(|e| e.contains("\"75117000\"")
-            && e.contains("\"DI\"")
-            && e.contains("\"0067\"")));
+            .any(|e| e.contains("\"75117000\"") && e.contains("\"DI\"") && e.contains("\"0067\"")));
     }
 }

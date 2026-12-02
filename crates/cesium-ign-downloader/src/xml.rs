@@ -216,10 +216,7 @@ fn parse_open_tag(input: &str, start: usize) -> Result<(XmlNode, bool, usize)> {
         i += 1;
     }
     let name_start = i;
-    while i < bytes.len()
-        && !bytes[i].is_ascii_whitespace()
-        && bytes[i] != b'>'
-        && bytes[i] != b'/'
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/'
     {
         i += 1;
     }
@@ -328,10 +325,7 @@ mod tests {
         assert_eq!(root.local_name(), "feed");
         assert_eq!(root.attr("pagecount"), Some("4"));
         assert_eq!(root.attr("totalentries"), Some("192"));
-        assert_eq!(
-            root.children[0].text_trimmed(),
-            Some("BD ORTHO® & MNT")
-        );
+        assert_eq!(root.children[0].text_trimmed(), Some("BD ORTHO® & MNT"));
         let entry = &root.children[1];
         assert_eq!(entry.local_name(), "entry");
         let link = entry

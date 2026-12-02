@@ -214,7 +214,10 @@ mod tests {
             let oct = oct_encode_normal(n);
             let dec = oct_decode_normal(oct);
             let dot = n[0] * dec[0] + n[1] * dec[1] + n[2] * dec[2];
-            assert!(dot > 0.999, "oct roundtrip error for {n:?} -> {dec:?} (dot={dot})");
+            assert!(
+                dot > 0.999,
+                "oct roundtrip error for {n:?} -> {dec:?} (dot={dot})"
+            );
         }
     }
 
@@ -261,11 +264,23 @@ mod tests {
         let center = geodetic_to_ecef(90.0, 0.0, 0.0);
         let hop = compute_horizon_occlusion_point(&pts, center);
         let mag = (hop[0] * hop[0] + hop[1] * hop[1] + hop[2] * hop[2]).sqrt();
-        assert!(mag >= 1.0, "HOP must never collapse to Earth center [0,0,0], got {hop:?}");
+        assert!(
+            mag >= 1.0,
+            "HOP must never collapse to Earth center [0,0,0], got {hop:?}"
+        );
         // Must be visible from France (Alps), Paris, Réunion, and orbital altitude!
-        assert!(is_visible(hop, 6.3, 44.8, 10_000.0), "0/1/0 culled over Alps!");
-        assert!(is_visible(hop, 2.35, 48.85, 500_000.0), "0/1/0 culled over Paris!");
-        assert!(is_visible(hop, 55.5, -21.1, 20_000.0), "0/1/0 culled over Réunion!");
+        assert!(
+            is_visible(hop, 6.3, 44.8, 10_000.0),
+            "0/1/0 culled over Alps!"
+        );
+        assert!(
+            is_visible(hop, 2.35, 48.85, 500_000.0),
+            "0/1/0 culled over Paris!"
+        );
+        assert!(
+            is_visible(hop, 55.5, -21.1, 20_000.0),
+            "0/1/0 culled over Réunion!"
+        );
 
         // Quadrant tile 1/2/1 at h = -10 m (sub-ellipsoid): must still be visible from low corner!
         let mut pts_q = Vec::new();
@@ -279,7 +294,13 @@ mod tests {
         let hop_q = compute_horizon_occlusion_point(&pts_q, geodetic_to_ecef(45.0, 45.0, -10.0));
         let mag_q = (hop_q[0] * hop_q[0] + hop_q[1] * hop_q[1] + hop_q[2] * hop_q[2]).sqrt();
         assert!(mag_q >= 1.99, "1/2/1 HOP magnitude too small: {mag_q}");
-        assert!(is_visible(hop_q, 0.5, 0.5, 500.0), "1/2/1 culled at low corner!");
-        assert!(is_visible(hop_q, 2.35, 48.85, 500.0), "1/2/1 culled over Paris!");
+        assert!(
+            is_visible(hop_q, 0.5, 0.5, 500.0),
+            "1/2/1 culled at low corner!"
+        );
+        assert!(
+            is_visible(hop_q, 2.35, 48.85, 500.0),
+            "1/2/1 culled over Paris!"
+        );
     }
 }

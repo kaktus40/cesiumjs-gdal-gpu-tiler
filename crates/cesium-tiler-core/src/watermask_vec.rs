@@ -172,10 +172,18 @@ impl SpatialWaterIndex {
                             let mut e = f64::NEG_INFINITY;
                             let mut n = f64::NEG_INFINITY;
                             for &(lon, lat) in &rings[0] {
-                                if lon < w { w = lon; }
-                                if lon > e { e = lon; }
-                                if lat < s { s = lat; }
-                                if lat > n { n = lat; }
+                                if lon < w {
+                                    w = lon;
+                                }
+                                if lon > e {
+                                    e = lon;
+                                }
+                                if lat < s {
+                                    s = lat;
+                                }
+                                if lat > n {
+                                    n = lat;
+                                }
                             }
                             let pb = GeoBounds::new(w, s, e, n);
                             if !active_bounds_4326.is_empty()

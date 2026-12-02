@@ -44,7 +44,10 @@ impl GeoBounds {
     }
 
     pub fn center(&self) -> (f64, f64) {
-        (0.5 * (self.west + self.east), 0.5 * (self.south + self.north))
+        (
+            0.5 * (self.west + self.east),
+            0.5 * (self.south + self.north),
+        )
     }
 
     pub fn intersects(&self, other: &GeoBounds) -> bool {

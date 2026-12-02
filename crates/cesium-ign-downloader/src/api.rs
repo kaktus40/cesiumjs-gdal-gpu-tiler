@@ -43,7 +43,9 @@ pub fn category_label(cat: &str) -> &'static str {
         "ortho_imagerie" => "Aerial Orthoimagery (BD ORTHO®, Historical ORTHO, PVA...)",
         "mnt_altimetrie" => "DEM / Elevation (RGE ALTI® 1m/5m, BD ALTI® 25m, DSM, Relief)",
         "vectoriel" => "Vector Datasets (BD TOPO®, ADMIN-EXPRESS, OCS GE, BD FORET, RPG, IRIS...)",
-        "cartes_raster" => "Cartographic Rasters (PLAN IGN, SCAN 50/500/1000/REG/EM, LiDAR maps...)",
+        "cartes_raster" => {
+            "Cartographic Rasters (PLAN IGN, SCAN 50/500/1000/REG/EM, LiDAR maps...)"
+        }
         "lidar_nuages" => "LiDAR HD Point Clouds (LAZ / COPC)",
         _ => "Urban Planning (GPU PLU/SCOT) & Other Datasets",
     }
@@ -484,8 +486,20 @@ pub fn extract_zone_from_title(title: &str) -> Option<String> {
     for tok in title.to_ascii_uppercase().split(['_', '-']) {
         if matches!(
             tok,
-            "FRA" | "FXX" | "GLP" | "MTQ" | "GUF" | "REU" | "MYT" | "SPM" | "BLM" | "MAF"
-                | "D02A" | "D02B" | "D2A" | "D2B"
+            "FRA"
+                | "FXX"
+                | "GLP"
+                | "MTQ"
+                | "GUF"
+                | "REU"
+                | "MYT"
+                | "SPM"
+                | "BLM"
+                | "MAF"
+                | "D02A"
+                | "D02B"
+                | "D2A"
+                | "D2B"
         ) {
             return Some(tok.to_string());
         }
@@ -1033,8 +1047,11 @@ pub fn fetch_subresource_files(entry: &SubResourceEntry) -> Result<Vec<FileEntry
     result.sort_by(|a, b| {
         let a7 = a.filename.to_ascii_lowercase().ends_with(".7z");
         let b7 = b.filename.to_ascii_lowercase().ends_with(".7z");
-        a7.cmp(&b7)
-            .then_with(|| a.filename.to_ascii_lowercase().cmp(&b.filename.to_ascii_lowercase()))
+        a7.cmp(&b7).then_with(|| {
+            a.filename
+                .to_ascii_lowercase()
+                .cmp(&b.filename.to_ascii_lowercase())
+        })
     });
 
     {
@@ -1150,10 +1167,7 @@ pub fn estimate_entries_volume(
     let sample = pick_stratified_sample(&target, sample_size);
     let is_exact = sample.len() == total_n;
 
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
-        .build()
-        .ok();
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().ok();
     let measure = |e: &SubResourceEntry| -> Option<u64> {
         let flist = fetch_subresource_files(e).ok()?;
         let mut sum = 0u64;
@@ -1203,7 +1217,10 @@ pub fn format_volume_estimate(
 }
 
 pub fn format_cached_vol(res_name: &str, cache: &VolumeCache) -> String {
-    match cache.get(res_name).and_then(|e| e.bytes.map(|b| (b, e.exact))) {
+    match cache
+        .get(res_name)
+        .and_then(|e| e.bytes.map(|b| (b, e.exact)))
+    {
         Some((b, true)) => format_bytes(Some(b)),
         Some((b, false)) => format!("~{}", format_bytes(Some(b))),
         None => "?".to_string(),
@@ -1442,7 +1459,8 @@ mod tests {
         assert_eq!(res.as_deref(), Some("50cm"));
         assert_eq!(th, None);
 
-        let (_, _, th2) = extract_facets_from_title("BDTOPO_3-4_TOUSTHEMES_GPKG_LAMB93_D075_2025-03-15");
+        let (_, _, th2) =
+            extract_facets_from_title("BDTOPO_3-4_TOUSTHEMES_GPKG_LAMB93_D075_2025-03-15");
         assert_eq!(th2.as_deref(), Some("TOUSTHEMES"));
         assert_eq!(
             extract_zone_from_title("BDORTHO_2-0_RVB-0M50_JP2-E080_LAMB93_D02A_2023-01-01")

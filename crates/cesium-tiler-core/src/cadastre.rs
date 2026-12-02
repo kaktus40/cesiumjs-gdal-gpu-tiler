@@ -132,7 +132,6 @@ impl FieldSet {
             nom_com: field_name(defn, F_NOM_COM),
         }
     }
-
 }
 
 fn resolve_field_indices(defn: sys::OGRFeatureDefnH, fields: &FieldSet) -> [i32; 7] {
@@ -230,7 +229,9 @@ fn pick_layer(ds: sys::GDALDatasetH, path: &Path) -> Option<sys::OGRLayerH> {
             }
             let name_ptr = sys::OGR_L_GetName(layer);
             if !name_ptr.is_null() {
-                let name = CStr::from_ptr(name_ptr).to_string_lossy().to_ascii_lowercase();
+                let name = CStr::from_ptr(name_ptr)
+                    .to_string_lossy()
+                    .to_ascii_lowercase();
                 if name.contains("parcelle") {
                     return Some(layer);
                 }
@@ -244,7 +245,12 @@ fn pick_layer(ds: sys::GDALDatasetH, path: &Path) -> Option<sys::OGRLayerH> {
     }
 }
 
-fn geodetic_to_wgs84(layer: sys::OGRLayerH) -> (sys::OGRCoordinateTransformationH, sys::OGRCoordinateTransformationH) {
+fn geodetic_to_wgs84(
+    layer: sys::OGRLayerH,
+) -> (
+    sys::OGRCoordinateTransformationH,
+    sys::OGRCoordinateTransformationH,
+) {
     unsafe {
         let layer_srs = sys::OGR_L_GetSpatialRef(layer);
         if layer_srs.is_null() {
@@ -286,7 +292,14 @@ fn transform_bounds_to_layer(
     let mut ys = [b.south, b.south, b.north, b.north];
     let mut zs = [0.0_f64; 4];
     unsafe {
-        if sys::OCTTransform(to_layer, 4, xs.as_mut_ptr(), ys.as_mut_ptr(), zs.as_mut_ptr()) == 0 {
+        if sys::OCTTransform(
+            to_layer,
+            4,
+            xs.as_mut_ptr(),
+            ys.as_mut_ptr(),
+            zs.as_mut_ptr(),
+        ) == 0
+        {
             return None;
         }
     }
@@ -318,7 +331,10 @@ unsafe fn spherical_ring_area(ring: sys::OGRGeometryH) -> f64 {
     for i in 0..n {
         let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
         sys::OGR_G_GetPoint(ring, i, &mut x, &mut y, &mut z);
-        if pts.last().is_some_and(|&(lx, ly)| (lx - x).abs() < 1e-12 && (ly - y).abs() < 1e-12) {
+        if pts
+            .last()
+            .is_some_and(|&(lx, ly)| (lx - x).abs() < 1e-12 && (ly - y).abs() < 1e-12)
+        {
             continue;
         }
         pts.push((x, y));
@@ -509,12 +525,14 @@ fn collect_cadastre_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
 }
 
 fn is_vector_ext(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
-        matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "shp" | "gpkg" | "fgb" | "geojson" | "json" | "parquet"
-        )
-    })
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "shp" | "gpkg" | "fgb" | "geojson" | "json" | "parquet"
+            )
+        })
 }
 
 fn collect_parcel_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -580,13 +598,7 @@ fn collect_vector_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 
 /// MVT attribute order: must match the column order written to the FlatGeobuf boundary layer.
 const CADASTRE_FIELDS: [&str; 7] = [
-    "idu",
-    "numero",
-    "section",
-    "feuille",
-    "code_dep",
-    "code_com",
-    "nom_com",
+    "idu", "numero", "section", "feuille", "code_dep", "code_com", "nom_com",
 ];
 
 /// Recursively collect every polygon ring (exterior + interior) from a polygon/multipolygon.
@@ -871,7 +883,10 @@ struct TileOutput {
     path: PathBuf,
 }
 
-fn generate_mvt_tiles(cfg: &CadastreConfig, inputs: &[OpenedInput]) -> Result<(TileOutput, u64, u64)> {
+fn generate_mvt_tiles(
+    cfg: &CadastreConfig,
+    inputs: &[OpenedInput],
+) -> Result<(TileOutput, u64, u64)> {
     let (dest, is_sqlite) = match cfg.output_format {
         OutputFormat::Sqlite => {
             let p = PathBuf::from(format!("{}.tiles.tmp.mbtiles", cfg.output.display()));
@@ -957,7 +972,8 @@ fn generate_mvt_tiles(cfg: &CadastreConfig, inputs: &[OpenedInput]) -> Result<(T
             .collect();
         ptrs.push(ptr::null_mut());
 
-        let opts = unsafe { sys::GDALVectorTranslateOptionsNew(ptrs.as_mut_ptr(), ptr::null_mut()) };
+        let opts =
+            unsafe { sys::GDALVectorTranslateOptionsNew(ptrs.as_mut_ptr(), ptr::null_mut()) };
         if opts.is_null() {
             unsafe { sys::GDALClose(src_ds) };
             bail!("GDALVectorTranslateOptionsNew rejected the MVT options");
@@ -1009,7 +1025,11 @@ fn count_tiles(dest: &Path) -> Result<(u64, u64)> {
             .query_row("SELECT COUNT(*) FROM tiles", [], |r| r.get(0))
             .unwrap_or(0);
         let bytes: i64 = conn
-            .query_row("SELECT COALESCE(SUM(length(tile_data)), 0) FROM tiles", [], |r| r.get(0))
+            .query_row(
+                "SELECT COALESCE(SUM(length(tile_data)), 0) FROM tiles",
+                [],
+                |r| r.get(0),
+            )
             .unwrap_or(0);
         Ok((count.max(0) as u64, bytes.max(0) as u64))
     } else {
@@ -1094,7 +1114,11 @@ fn create_indexes(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn insert_parcelles(conn: &mut Connection, inputs: &[OpenedInput], cfg: &CadastreConfig) -> Result<(u64, GeoBounds)> {
+fn insert_parcelles(
+    conn: &mut Connection,
+    inputs: &[OpenedInput],
+    cfg: &CadastreConfig,
+) -> Result<(u64, GeoBounds)> {
     let started = Instant::now();
     let mut total: u64 = 0;
     let mut scanned: u64 = 0;
@@ -1169,7 +1193,11 @@ fn insert_parcelles(conn: &mut Connection, inputs: &[OpenedInput], cfg: &Cadastr
                 continue;
             }
             if let Some(b) = cfg.bbox {
-                if env.MaxX < b.west || env.MinX > b.east || env.MaxY < b.south || env.MinY > b.north {
+                if env.MaxX < b.west
+                    || env.MinX > b.east
+                    || env.MaxY < b.south
+                    || env.MinY > b.north
+                {
                     unsafe {
                         sys::OGR_G_DestroyGeometry(clone);
                         sys::OGR_F_Destroy(feat);
@@ -1198,11 +1226,7 @@ fn insert_parcelles(conn: &mut Connection, inputs: &[OpenedInput], cfg: &Cadastr
             let wkb_size = unsafe { sys::OGR_G_WkbSize(clone) };
             let mut wkb = vec![0u8; wkb_size.max(0) as usize];
             let wkb_err = unsafe {
-                sys::OGR_G_ExportToWkb(
-                    clone,
-                    sys::OGRwkbByteOrder::wkbNDR,
-                    wkb.as_mut_ptr(),
-                )
+                sys::OGR_G_ExportToWkb(clone, sys::OGRwkbByteOrder::wkbNDR, wkb.as_mut_ptr())
             };
 
             let f = [
@@ -1239,23 +1263,8 @@ fn insert_parcelles(conn: &mut Connection, inputs: &[OpenedInput], cfg: &Cadastr
             bounds.north = bounds.north.max(env.MaxY);
 
             stmt.execute(params![
-                id as i64,
-                idu,
-                label,
-                f[1],
-                f[2],
-                f[3],
-                f[4],
-                f[5],
-                f[6],
-                lon,
-                lat,
-                area,
-                env.MinX,
-                env.MaxX,
-                env.MinY,
-                env.MaxY,
-                wkb
+                id as i64, idu, label, f[1], f[2], f[3], f[4], f[5], f[6], lon, lat, area,
+                env.MinX, env.MaxX, env.MinY, env.MaxY, wkb
             ])?;
 
             since_commit += 1;
@@ -1314,7 +1323,12 @@ fn write_metadata(
     let center = format!("{cx:.8},{cy:.8},{}", cfg.max_zoom);
     let source_list = sources
         .iter()
-        .map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned())
+        .map(|p| {
+            p.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect::<Vec<_>>()
         .join(";");
     let vector_json = format!(
@@ -1322,7 +1336,10 @@ fn write_metadata(
     );
     let entries: Vec<(&str, String)> = vec![
         ("name", "Parcelles cadastrales".to_string()),
-        ("description", "Draped cadastral parcel vector tiles".to_string()),
+        (
+            "description",
+            "Draped cadastral parcel vector tiles".to_string(),
+        ),
         ("version", "1.1".to_string()),
         ("type", "overlay".to_string()),
         ("format", "pbf".to_string()),
@@ -1338,12 +1355,25 @@ fn write_metadata(
         ("count", total.to_string()),
         ("sources", source_list),
         ("area_unit", "m2".to_string()),
-        ("created", format!("{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))),
-        ("has_tiles", if tiles.is_some() { "true" } else { "false" }.to_string()),
+        (
+            "created",
+            format!(
+                "{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0)
+            ),
+        ),
+        (
+            "has_tiles",
+            if tiles.is_some() { "true" } else { "false" }.to_string(),
+        ),
     ];
     let tx = conn.unchecked_transaction()?;
     {
-        let mut stmt = tx.prepare_cached("INSERT OR REPLACE INTO metadata(name, value) VALUES (?1, ?2)")?;
+        let mut stmt =
+            tx.prepare_cached("INSERT OR REPLACE INTO metadata(name, value) VALUES (?1, ?2)")?;
         for (k, v) in entries {
             stmt.execute(params![k, v])?;
         }

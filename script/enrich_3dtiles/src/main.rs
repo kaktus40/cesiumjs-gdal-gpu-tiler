@@ -80,7 +80,11 @@ fn ecef_to_lonlat(x: f64, y: f64, z: f64) -> (f64, f64) {
 fn lonlat_to_sphere(lon: f64, lat: f64) -> [f64; 3] {
     let (lo, la) = (lon.to_radians(), lat.to_radians());
     let c = la.cos();
-    [EARTH_R * c * lo.cos(), EARTH_R * c * lo.sin(), EARTH_R * la.sin()]
+    [
+        EARTH_R * c * lo.cos(),
+        EARTH_R * c * lo.sin(),
+        EARTH_R * la.sin(),
+    ]
 }
 
 // --------------------------------------------------------------------------- KD-tree
@@ -103,7 +107,9 @@ impl KdTree {
         }
         let d = depth % 3;
         let mid = idx.len() / 2;
-        idx.select_nth_unstable_by(mid, |a, b| pts[*a as usize][d].total_cmp(&pts[*b as usize][d]));
+        idx.select_nth_unstable_by(mid, |a, b| {
+            pts[*a as usize][d].total_cmp(&pts[*b as usize][d])
+        });
         let (l, r) = idx.split_at_mut(mid);
         Self::build(pts, l, depth + 1);
         Self::build(pts, &mut r[1..], depth + 1);
@@ -114,7 +120,15 @@ impl KdTree {
         self.rec(&self.idx, 0, q, k, ub * ub, &mut best);
         best.into_iter().map(|(d2, i)| (d2.sqrt(), i)).collect()
     }
-    fn rec(&self, idx: &[u32], depth: usize, q: &[f64; 3], k: usize, ub2: f64, best: &mut Vec<(f64, usize)>) {
+    fn rec(
+        &self,
+        idx: &[u32],
+        depth: usize,
+        q: &[f64; 3],
+        k: usize,
+        ub2: f64,
+        best: &mut Vec<(f64, usize)>,
+    ) {
         if idx.is_empty() {
             return;
         }
@@ -122,7 +136,13 @@ impl KdTree {
         let pi = idx[mid] as usize;
         let p = &self.pts[pi];
         let d2 = (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2);
-        let bound = |b: &Vec<(f64, usize)>| if b.len() == k { b[k - 1].0.min(ub2) } else { ub2 };
+        let bound = |b: &Vec<(f64, usize)>| {
+            if b.len() == k {
+                b[k - 1].0.min(ub2)
+            } else {
+                ub2
+            }
+        };
         if d2 < bound(best) {
             let pos = best.partition_point(|e| e.0 <= d2);
             best.insert(pos, (d2, pi));
@@ -130,7 +150,11 @@ impl KdTree {
         }
         let d = depth % 3;
         let diff = q[d] - p[d];
-        let (near, far) = if diff < 0.0 { (&idx[..mid], &idx[mid + 1..]) } else { (&idx[mid + 1..], &idx[..mid]) };
+        let (near, far) = if diff < 0.0 {
+            (&idx[..mid], &idx[mid + 1..])
+        } else {
+            (&idx[mid + 1..], &idx[..mid])
+        };
         self.rec(near, depth + 1, q, k, ub2, best);
         if diff * diff < bound(best) {
             self.rec(far, depth + 1, q, k, ub2, best);
@@ -161,23 +185,42 @@ impl Archive {
         let con = if path.is_dir() {
             None
         } else {
-            let fl = if writable { OpenFlags::SQLITE_OPEN_READ_WRITE } else { OpenFlags::SQLITE_OPEN_READ_ONLY };
-            Some(Connection::open_with_flags(path, fl | OpenFlags::SQLITE_OPEN_NO_MUTEX)?)
+            let fl = if writable {
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+            } else {
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+            };
+            Some(Connection::open_with_flags(
+                path,
+                fl | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?)
         };
-        Ok(Archive { path: path.to_path_buf(), con })
+        Ok(Archive {
+            path: path.to_path_buf(),
+            con,
+        })
     }
     fn is_dir(&self) -> bool {
         self.con.is_none()
     }
     fn root_tileset(&self) -> Result<Value> {
         match &self.con {
-            None => Ok(serde_json::from_slice(&std::fs::read(self.path.join("tileset.json"))?)?),
+            None => Ok(serde_json::from_slice(&std::fs::read(
+                self.path.join("tileset.json"),
+            )?)?),
             Some(c) => {
                 let s: Option<String> = c
-                    .query_row("SELECT value FROM metadata WHERE name = 'tileset.json'", [], |r| r.get(0))
+                    .query_row(
+                        "SELECT value FROM metadata WHERE name = 'tileset.json'",
+                        [],
+                        |r| r.get(0),
+                    )
                     .optional()?;
                 let s = s.ok_or_else(|| {
-                    anyhow!("'{}' has no tileset.json metadata (not a 3D Tiles archive?)", self.path.display())
+                    anyhow!(
+                        "'{}' has no tileset.json metadata (not a 3D Tiles archive?)",
+                        self.path.display()
+                    )
                 })?;
                 Ok(serde_json::from_str(&s)?)
             }
@@ -187,7 +230,9 @@ impl Archive {
         let data = match &self.con {
             None => std::fs::read(self.path.join(uri)).ok(),
             Some(c) => c
-                .query_row("SELECT data FROM subtilesets WHERE uri = ?", [uri], |r| r.get::<_, Vec<u8>>(0))
+                .query_row("SELECT data FROM subtilesets WHERE uri = ?", [uri], |r| {
+                    r.get::<_, Vec<u8>>(0)
+                })
                 .optional()?,
         };
         match data {
@@ -222,21 +267,40 @@ fn normpath(p: &str) -> String {
             c => out.push(c),
         }
     }
-    if out.is_empty() { ".".into() } else { out.join("/") }
+    if out.is_empty() {
+        ".".into()
+    } else {
+        out.join("/")
+    }
 }
 
 fn join(base: &str, uri: &str) -> String {
-    if base.is_empty() { normpath(uri) } else { normpath(&format!("{base}/{uri}")) }
+    if base.is_empty() {
+        normpath(uri)
+    } else {
+        normpath(&format!("{base}/{uri}"))
+    }
 }
 
 fn dirname(p: &str) -> String {
-    p.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default()
+    p.rsplit_once('/')
+        .map(|(d, _)| d.to_string())
+        .unwrap_or_default()
 }
 
 /// Map (z, x, y) -> ECEF translation of the tile's transform, walking all sub-tilesets.
 fn collect_tile_centers(arc: &Archive) -> Result<HashMap<Key, [f64; 3]>> {
-    fn walk(arc: &Archive, node: &Value, base: &str, out: &mut HashMap<Key, [f64; 3]>) -> Result<()> {
-        if let Some(uri) = node.get("content").and_then(|c| c.get("uri")).and_then(|u| u.as_str()) {
+    fn walk(
+        arc: &Archive,
+        node: &Value,
+        base: &str,
+        out: &mut HashMap<Key, [f64; 3]>,
+    ) -> Result<()> {
+        if let Some(uri) = node
+            .get("content")
+            .and_then(|c| c.get("uri"))
+            .and_then(|u| u.as_str())
+        {
             let full = join(base, uri);
             if uri.ends_with(".json") {
                 if let Some(sub) = arc.subtileset(&full)? {
@@ -276,7 +340,11 @@ struct Glb {
 }
 
 fn u32_at(d: &[u8], o: usize) -> Result<u32> {
-    Ok(u32::from_le_bytes(d.get(o..o + 4).ok_or_else(|| anyhow!("truncated GLB"))?.try_into()?))
+    Ok(u32::from_le_bytes(
+        d.get(o..o + 4)
+            .ok_or_else(|| anyhow!("truncated GLB"))?
+            .try_into()?,
+    ))
 }
 
 fn parse_glb(raw: Vec<u8>) -> Result<Glb> {
@@ -285,17 +353,25 @@ fn parse_glb(raw: Vec<u8>) -> Result<Glb> {
         bail!("not a GLB");
     }
     let jlen = u32_at(&data, 12)? as usize;
-    let gltf: Value = serde_json::from_slice(data.get(20..20 + jlen).ok_or_else(|| anyhow!("truncated GLB"))?)?;
+    let gltf: Value = serde_json::from_slice(
+        data.get(20..20 + jlen)
+            .ok_or_else(|| anyhow!("truncated GLB"))?,
+    )?;
     let off = 20 + jlen;
     let blen = u32_at(&data, off)? as usize;
-    let bin = data.get(off + 8..off + 8 + blen).ok_or_else(|| anyhow!("truncated GLB"))?.to_vec();
+    let bin = data
+        .get(off + 8..off + 8 + blen)
+        .ok_or_else(|| anyhow!("truncated GLB"))?
+        .to_vec();
     Ok(Glb { gltf, bin, gz })
 }
 
 /// Read an accessor as f64 values (row-major, `ncomp` per element, tightly packed).
 fn read_accessor(g: &Glb, idx: usize) -> Result<(Vec<f64>, usize)> {
     let acc = &g.gltf["accessors"][idx];
-    let bv = &g.gltf["bufferViews"][acc["bufferView"].as_u64().ok_or_else(|| anyhow!("no bufferView"))? as usize];
+    let bv = &g.gltf["bufferViews"][acc["bufferView"]
+        .as_u64()
+        .ok_or_else(|| anyhow!("no bufferView"))? as usize];
     let ncomp = match acc["type"].as_str() {
         Some("SCALAR") => 1,
         Some("VEC2") => 2,
@@ -304,7 +380,8 @@ fn read_accessor(g: &Glb, idx: usize) -> Result<(Vec<f64>, usize)> {
         t => bail!("unsupported accessor type {t:?}"),
     };
     let count = acc["count"].as_u64().unwrap_or(0) as usize * ncomp;
-    let start = (bv["byteOffset"].as_u64().unwrap_or(0) + acc["byteOffset"].as_u64().unwrap_or(0)) as usize;
+    let start =
+        (bv["byteOffset"].as_u64().unwrap_or(0) + acc["byteOffset"].as_u64().unwrap_or(0)) as usize;
     let (size, f): (usize, fn(&[u8]) -> f64) = match acc["componentType"].as_u64() {
         Some(5120) => (1, |b| b[0] as i8 as f64),
         Some(5121) => (1, |b| b[0] as f64),
@@ -314,7 +391,10 @@ fn read_accessor(g: &Glb, idx: usize) -> Result<(Vec<f64>, usize)> {
         Some(5126) => (4, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64),
         t => bail!("unsupported componentType {t:?}"),
     };
-    let bytes = g.bin.get(start..start + count * size).ok_or_else(|| anyhow!("accessor out of range"))?;
+    let bytes = g
+        .bin
+        .get(start..start + count * size)
+        .ok_or_else(|| anyhow!("accessor out of range"))?;
     Ok((bytes.chunks_exact(size).map(f).collect(), ncomp))
 }
 
@@ -328,8 +408,12 @@ struct Footprints {
 fn feature_footprints(raw: Vec<u8>, c: [f64; 3]) -> Result<Footprints> {
     let g = parse_glb(raw)?;
     let prim = &g.gltf["meshes"][0]["primitives"][0];
-    let ip = prim["attributes"]["POSITION"].as_u64().ok_or_else(|| anyhow!("no POSITION"))? as usize;
-    let iff = prim["attributes"]["_FEATURE_ID_0"].as_u64().ok_or_else(|| anyhow!("no _FEATURE_ID_0"))? as usize;
+    let ip = prim["attributes"]["POSITION"]
+        .as_u64()
+        .ok_or_else(|| anyhow!("no POSITION"))? as usize;
+    let iff = prim["attributes"]["_FEATURE_ID_0"]
+        .as_u64()
+        .ok_or_else(|| anyhow!("no _FEATURE_ID_0"))? as usize;
     let (pos, pc) = read_accessor(&g, ip)?;
     let (fid, _) = read_accessor(&g, iff)?;
     if pc != 3 {
@@ -344,7 +428,15 @@ fn feature_footprints(raw: Vec<u8>, c: [f64; 3]) -> Result<Footprints> {
         bail!("feature id out of range");
     }
     // glTF Y-up -> ECEF Z-up offsets (inverse of [dx, dz, -dy])
-    let e: Vec<[f64; 3]> = (0..nv).map(|i| [pos[3 * i] + c[0], -pos[3 * i + 2] + c[1], pos[3 * i + 1] + c[2]]).collect();
+    let e: Vec<[f64; 3]> = (0..nv)
+        .map(|i| {
+            [
+                pos[3 * i] + c[0],
+                -pos[3 * i + 2] + c[1],
+                pos[3 * i + 1] + c[2],
+            ]
+        })
+        .collect();
     let mut cnt = vec![0f64; nfeat];
     let mut cen = vec![[0f64; 3]; nfeat];
     for (v, &f) in e.iter().zip(&fid) {
@@ -372,18 +464,30 @@ fn feature_footprints(raw: Vec<u8>, c: [f64; 3]) -> Result<Footprints> {
         let d = [v[0] - cen[f][0], v[1] - cen[f][1], v[2] - cen[f][2]];
         let u = up[f];
         let dot = d[0] * u[0] + d[1] * u[1] + d[2] * u[2];
-        let h = ((d[0] - dot * u[0]).powi(2) + (d[1] - dot * u[1]).powi(2) + (d[2] - dot * u[2]).powi(2)).sqrt();
+        let h = ((d[0] - dot * u[0]).powi(2)
+            + (d[1] - dot * u[1]).powi(2)
+            + (d[2] - dot * u[2]).powi(2))
+        .sqrt();
         if h > rad[f] {
             rad[f] = h;
         }
     }
     let (lon, lat) = cen.iter().map(|p| ecef_to_lonlat(p[0], p[1], p[2])).unzip();
-    Ok(Footprints { lon, lat, rad: rad.into_iter().map(|r| r as f32).collect() })
+    Ok(Footprints {
+        lon,
+        lat,
+        rad: rad.into_iter().map(|r| r as f32).collect(),
+    })
 }
 
 fn add_address_property(raw: Vec<u8>, labels: &[String]) -> Result<Vec<u8>> {
-    let Glb { mut gltf, mut bin, gz } = parse_glb(raw)?;
-    let count = gltf["extensions"]["EXT_structural_metadata"]["propertyTables"][0]["count"].as_u64();
+    let Glb {
+        mut gltf,
+        mut bin,
+        gz,
+    } = parse_glb(raw)?;
+    let count =
+        gltf["extensions"]["EXT_structural_metadata"]["propertyTables"][0]["count"].as_u64();
     if count != Some(labels.len() as u64) {
         bail!("feature count mismatch");
     }
@@ -393,7 +497,9 @@ fn add_address_property(raw: Vec<u8>, labels: &[String]) -> Result<Vec<u8>> {
         }
         let off = bin.len();
         bin.extend_from_slice(if payload.is_empty() { &[0] } else { payload });
-        let bvs = gltf["bufferViews"].as_array_mut().ok_or_else(|| anyhow!("no bufferViews"))?;
+        let bvs = gltf["bufferViews"]
+            .as_array_mut()
+            .ok_or_else(|| anyhow!("no bufferViews"))?;
         bvs.push(json!({"buffer": 0, "byteOffset": off, "byteLength": payload.len().max(1)}));
         Ok(bvs.len() - 1)
     };
@@ -410,9 +516,13 @@ fn add_address_property(raw: Vec<u8>, labels: &[String]) -> Result<Vec<u8>> {
         bin.push(0);
     }
     let ext = &mut gltf["extensions"]["EXT_structural_metadata"];
-    let cls = ext["propertyTables"][0]["class"].as_str().ok_or_else(|| anyhow!("no class"))?.to_string();
+    let cls = ext["propertyTables"][0]["class"]
+        .as_str()
+        .ok_or_else(|| anyhow!("no class"))?
+        .to_string();
     ext["schema"]["classes"][&cls]["properties"]["address"] = json!({"type": "STRING"});
-    ext["propertyTables"][0]["properties"]["address"] = json!({"values": bv_vals, "stringOffsets": bv_offs});
+    ext["propertyTables"][0]["properties"]["address"] =
+        json!({"values": bv_vals, "stringOffsets": bv_offs});
     gltf["buffers"][0]["byteLength"] = json!(bin.len());
 
     let mut js = serde_json::to_vec(&gltf)?;
@@ -454,17 +564,28 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
 }
 
 fn ro(path: &Path) -> Result<Connection> {
-    Ok(Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?)
+    Ok(Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?)
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    let jobs = args.jobs.unwrap_or_else(|| (std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) / 3).max(1));
+    let jobs = args.jobs.unwrap_or_else(|| {
+        (std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            / 3)
+        .max(1)
+    });
     // SAFETY: plain libc call lowering our own priority.
     unsafe {
         libc::nice(5);
     }
-    rayon::ThreadPoolBuilder::new().num_threads(jobs).build_global()?;
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(jobs)
+        .build_global()?;
 
     let src = &args.input;
     let geo_path = &args.geocoder;
@@ -472,8 +593,11 @@ fn main() -> Result<()> {
         bail!("input or geocoder path does not exist");
     }
     let gcon = ro(geo_path)?;
-    let fmt: Option<String> =
-        gcon.query_row("SELECT value FROM metadata WHERE name='format'", [], |r| r.get(0)).optional()?;
+    let fmt: Option<String> = gcon
+        .query_row("SELECT value FROM metadata WHERE name='format'", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
     if fmt.as_deref() != Some("cesium-geocoder") {
         bail!("'{}' is not a cesium-geocoder database", geo_path.display());
     }
@@ -508,8 +632,14 @@ fn main() -> Result<()> {
         .collect::<Result<_>>()?;
     println!();
     let (mut tile_keys, mut tile_n) = (Vec::new(), Vec::new());
-    let (mut f_tile, mut f_fid, mut f_rad, mut pts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let (mut w, mut s, mut e, mut n) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let (mut f_tile, mut f_fid, mut f_rad, mut pts) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut w, mut s, mut e, mut n) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
     for (k, fp) in res.into_iter().flatten() {
         let ti = tile_keys.len() as u32;
         tile_keys.push(k);
@@ -519,7 +649,12 @@ fn main() -> Result<()> {
             f_fid.push(i as u32);
             f_rad.push(fp.rad[i]);
             pts.push(lonlat_to_sphere(fp.lon[i], fp.lat[i]));
-            (w, e, s, n) = (w.min(fp.lon[i]), e.max(fp.lon[i]), s.min(fp.lat[i]), n.max(fp.lat[i]));
+            (w, e, s, n) = (
+                w.min(fp.lon[i]),
+                e.max(fp.lon[i]),
+                s.min(fp.lat[i]),
+                n.max(fp.lat[i]),
+            );
         }
     }
     if tile_keys.is_empty() {
@@ -564,7 +699,8 @@ fn main() -> Result<()> {
                         best = Some((i, sc));
                     }
                 }
-                best.map(|(i, sc)| (i, sc as f32)).filter(|&(_, sc)| sc as f64 <= args.max_gap)
+                best.map(|(i, sc)| (i, sc as f32))
+                    .filter(|&(_, sc)| sc as f64 <= args.max_gap)
             })
             .collect();
         total_addr += batch.len();
@@ -588,7 +724,10 @@ fn main() -> Result<()> {
     drop(st);
     drop(tree);
     let addressed: Vec<usize> = (0..nf).filter(|&i| best_score[i] < f32::INFINITY).collect();
-    log(&format!("{} / {nf} features receive an address", addressed.len()));
+    log(&format!(
+        "{} / {nf} features receive an address",
+        addressed.len()
+    ));
     if addressed.is_empty() {
         bail!("No address matched any building (different areas?)");
     }
@@ -599,13 +738,20 @@ fn main() -> Result<()> {
     } else {
         let d = args.output.clone().unwrap_or_else(|| {
             let stem = src.file_stem().unwrap_or_default().to_string_lossy();
-            let ext = src.extension().map(|x| format!(".{}", x.to_string_lossy())).unwrap_or_default();
+            let ext = src
+                .extension()
+                .map(|x| format!(".{}", x.to_string_lossy()))
+                .unwrap_or_default();
             src.with_file_name(format!("{stem}_addresses{ext}"))
         });
         if d.exists() {
             bail!("Output '{}' already exists", d.display());
         }
-        log(&format!("Copying '{}' -> '{}'…", src.display(), d.display()));
+        log(&format!(
+            "Copying '{}' -> '{}'…",
+            src.display(),
+            d.display()
+        ));
         if arc.is_dir() {
             copy_dir(src, &d)?;
         } else {
@@ -620,7 +766,9 @@ fn main() -> Result<()> {
     for &i in &addressed {
         per_tile[f_tile[i] as usize].push(i);
     }
-    let jobs_list: Vec<usize> = (0..tile_keys.len()).filter(|&t| !per_tile[t].is_empty()).collect();
+    let jobs_list: Vec<usize> = (0..tile_keys.len())
+        .filter(|&t| !per_tile[t].is_empty())
+        .collect();
     let out_arc = Archive::open(&dst, true)?;
     let mut written = 0usize;
     for group in jobs_list.chunks(32 * jobs) {
@@ -633,13 +781,20 @@ fn main() -> Result<()> {
                 let mut out = Vec::new();
                 for &ti in chunk {
                     let key = tile_keys[ti];
-                    let Some(raw) = a.get_tile(key)? else { continue };
+                    let Some(raw) = a.get_tile(key)? else {
+                        continue;
+                    };
                     let mut labels = vec![String::new(); tile_n[ti]];
                     for &f in &per_tile[ti] {
-                        let s: String =
-                            q.query_row([best_addr[f]], |r| r.get(0)).optional()?.unwrap_or_default();
-                        labels[f_fid[f] as usize] =
-                            if !s.is_empty() && extra[f] > 0 { format!("{s} (+{})", extra[f]) } else { s };
+                        let s: String = q
+                            .query_row([best_addr[f]], |r| r.get(0))
+                            .optional()?
+                            .unwrap_or_default();
+                        labels[f_fid[f] as usize] = if !s.is_empty() && extra[f] > 0 {
+                            format!("{s} (+{})", extra[f])
+                        } else {
+                            s
+                        };
                     }
                     match add_address_property(raw, &labels) {
                         Ok(d) => out.push((key, d)),
@@ -683,11 +838,19 @@ fn main() -> Result<()> {
         let name = geo_path.file_name().unwrap_or_default().to_string_lossy();
         c.execute(
             "INSERT OR REPLACE INTO metadata (name, value) VALUES ('address_enrichment', ?)",
-            [format!("{name}; max_gap={} m; {} features", fmt_py_float(args.max_gap), addressed.len())],
+            [format!(
+                "{name}; max_gap={} m; {} features",
+                fmt_py_float(args.max_gap),
+                addressed.len()
+            )],
         )?;
         c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     }
-    log(&format!("Done in {:.1} s -> '{}'", t0.elapsed().as_secs_f64(), dst.display()));
+    log(&format!(
+        "Done in {:.1} s -> '{}'",
+        t0.elapsed().as_secs_f64(),
+        dst.display()
+    ));
     log(&format!(
         "View it with: cesium-viewer <terrain> --tiles3d {} --geocoder {}",
         dst.display(),
@@ -698,5 +861,9 @@ fn main() -> Result<()> {
 
 /// Format a float like Python's `str(float)` (e.g. 12.0 -> "12.0").
 fn fmt_py_float(v: f64) -> String {
-    if v.fract() == 0.0 && v.abs() < 1e16 { format!("{v:.1}") } else { format!("{v}") }
+    if v.fract() == 0.0 && v.abs() < 1e16 {
+        format!("{v:.1}")
+    } else {
+        format!("{v}")
+    }
 }

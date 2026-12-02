@@ -77,7 +77,10 @@ pub fn find_sessions(base_dir: &Path) -> Vec<(PathBuf, DownloadSession)> {
             .and_then(|s| serde_json::from_str::<DownloadSession>(&s).ok())
         {
             Some(doc) => out.push((sf, doc)),
-            None => log_line(&format!("Ignoring unreadable session file: {}", sf.display())),
+            None => log_line(&format!(
+                "Ignoring unreadable session file: {}",
+                sf.display()
+            )),
         }
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -210,7 +213,10 @@ fn parse_rate_limit_headers(headers: &str) -> RateLimitInfo {
         };
         let k = name.trim().to_ascii_lowercase();
         let v = val.trim();
-        let first_num = v.split([',', ';', ' ']).next().and_then(|s| s.parse::<u64>().ok());
+        let first_num = v
+            .split([',', ';', ' '])
+            .next()
+            .and_then(|s| s.parse::<u64>().ok());
         match k.as_str() {
             "x-ratelimit-limit-second" => {
                 if let Some(n) = first_num {
@@ -235,7 +241,17 @@ fn parse_rate_limit_headers(headers: &str) -> RateLimitInfo {
 
 fn probe_rate_limit(url: &str) -> RateLimitInfo {
     let Ok(out) = Command::new("curl")
-        .args(["-sI", "-L", "--max-time", "8", "--connect-timeout", "5", "-A", USER_AGENT, url])
+        .args([
+            "-sI",
+            "-L",
+            "--max-time",
+            "8",
+            "--connect-timeout",
+            "5",
+            "-A",
+            USER_AGENT,
+            url,
+        ])
         .output()
     else {
         return RateLimitInfo::default();
@@ -361,7 +377,9 @@ pub fn download_batch_with_tick<F: FnMut()>(
         if let Some(ra) = rate_info.retry_after {
             let wait = ra.min(60);
             if wait > 0 {
-                log_line(&format!("Server requested Retry-After: {wait}s before starting..."));
+                log_line(&format!(
+                    "Server requested Retry-After: {wait}s before starting..."
+                ));
                 std::thread::sleep(Duration::from_secs(wait));
             }
         }
@@ -376,7 +394,10 @@ pub fn download_batch_with_tick<F: FnMut()>(
             }
 
             // Check skip signal before starting a new attempt
-            if skip_signal.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)) {
+            if skip_signal
+                .as_ref()
+                .is_some_and(|s| s.load(Ordering::Relaxed))
+            {
                 log_line("Download interrupted by low speed — moving to next title.");
                 return Ok(DownloadBatchResult::Skipped);
             }
@@ -467,7 +488,10 @@ pub fn download_batch_with_tick<F: FnMut()>(
             let mut success = false;
             while !finished {
                 on_tick();
-                if skip_signal.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)) {
+                if skip_signal
+                    .as_ref()
+                    .is_some_and(|s| s.load(Ordering::Relaxed))
+                {
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = std::fs::remove_file(&list_path);
@@ -535,7 +559,10 @@ pub fn download_batch_with_tick<F: FnMut()>(
             // Sleep in small chunks so the skip signal is responsive.
             let mut slept = 0u64;
             while slept < wait_s {
-                if skip_signal.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)) {
+                if skip_signal
+                    .as_ref()
+                    .is_some_and(|s| s.load(Ordering::Relaxed))
+                {
                     log_line("Download interrupted by low speed during retry wait — moving on.");
                     return Ok(DownloadBatchResult::Skipped);
                 }
@@ -559,40 +586,47 @@ pub fn download_batch_with_tick<F: FnMut()>(
             .build()?;
         let cancelled = Arc::new(AtomicBool::new(false));
         let res: Result<()> = pool.install(|| {
-            pending.par_iter().try_for_each(|(url, dest)| -> Result<()> {
-                if cancelled.load(Ordering::Relaxed)
-                    || skip_signal.as_ref().is_some_and(|s| s.load(Ordering::Relaxed))
-                {
-                    cancelled.store(true, Ordering::Relaxed);
-                    return Ok(());
-                }
-                let st = Command::new("curl")
-                    .args([
-                        "-L",
-                        "-C",
-                        "-",
-                        "--fail",
-                        "--retry",
-                        "10",
-                        "--retry-delay",
-                        "5",
-                        "-A",
-                        USER_AGENT,
-                        "-o",
-                    ])
-                    .arg(dest)
-                    .arg(url)
-                    .status()
-                    .context("Failed to execute curl")?;
-                if !st.success() {
-                    return Err(anyhow!("curl download failed for {url} (status {st})"));
-                }
-                Ok(())
-            })
+            pending
+                .par_iter()
+                .try_for_each(|(url, dest)| -> Result<()> {
+                    if cancelled.load(Ordering::Relaxed)
+                        || skip_signal
+                            .as_ref()
+                            .is_some_and(|s| s.load(Ordering::Relaxed))
+                    {
+                        cancelled.store(true, Ordering::Relaxed);
+                        return Ok(());
+                    }
+                    let st = Command::new("curl")
+                        .args([
+                            "-L",
+                            "-C",
+                            "-",
+                            "--fail",
+                            "--retry",
+                            "10",
+                            "--retry-delay",
+                            "5",
+                            "-A",
+                            USER_AGENT,
+                            "-o",
+                        ])
+                        .arg(dest)
+                        .arg(url)
+                        .status()
+                        .context("Failed to execute curl")?;
+                    if !st.success() {
+                        return Err(anyhow!("curl download failed for {url} (status {st})"));
+                    }
+                    Ok(())
+                })
         });
         res?;
         on_tick();
-        if skip_signal.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)) {
+        if skip_signal
+            .as_ref()
+            .is_some_and(|s| s.load(Ordering::Relaxed))
+        {
             return Ok(DownloadBatchResult::Skipped);
         }
     }
@@ -757,8 +791,7 @@ fn move_file(src: &Path, dst: &Path) -> Result<()> {
 }
 
 fn collect_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    let mut entries: Vec<_> = std::fs::read_dir(dir)?
-        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let p = entry.path();
@@ -806,7 +839,10 @@ pub fn flatten_rasters(src_dir: &Path, flat_dir: &Path, tag: &str) -> Result<usi
                 continue;
             }
             let pref = sanitize_prefix(if tag.is_empty() {
-                src_dir.file_name().and_then(|n| n.to_str()).unwrap_or("src")
+                src_dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("src")
             } else {
                 tag
             });
@@ -831,8 +867,7 @@ pub fn flatten_existing_dir(target_dir: &Path) -> Result<()> {
     let flat_dir = target_dir.join("jp2");
     let mut total_files = 0usize;
     let mut cleaned_dirs = 0usize;
-    let mut subs: Vec<_> = std::fs::read_dir(&extract_dir)?
-        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut subs: Vec<_> = std::fs::read_dir(&extract_dir)?.collect::<std::io::Result<Vec<_>>>()?;
     subs.sort_by_key(|e| e.file_name());
     for entry in subs {
         let sub = entry.path();
@@ -874,7 +909,12 @@ pub fn convert_to_geotiff(
     let mut ascii_sources = Vec::new();
     let mut tif_sources = Vec::new();
     for p in all_files {
-        match p.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()).as_deref() {
+        match p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref()
+        {
             Some("asc") => ascii_sources.push(p),
             Some("tif" | "tiff") => tif_sources.push(p),
             _ => {}
@@ -921,7 +961,9 @@ pub fn convert_to_geotiff(
     let total_n = pairs.len();
     let done_counter = AtomicUsize::new(0);
     let workers = convert_workers.clamp(1, total_n);
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build()?;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .build()?;
 
     let results: Result<Vec<PathBuf>> = pool.install(|| {
         pairs
@@ -968,7 +1010,10 @@ pub fn convert_to_geotiff(
                     }
                 }
                 if !dst.is_file() || file_size_if_exists(dst) == 0 {
-                    return Err(anyhow!("Missing or empty output GeoTIFF: {}", dst.display()));
+                    return Err(anyhow!(
+                        "Missing or empty output GeoTIFF: {}",
+                        dst.display()
+                    ));
                 }
                 std::fs::remove_file(src)?;
                 let done = done_counter.fetch_add(1, Ordering::Relaxed) + 1;

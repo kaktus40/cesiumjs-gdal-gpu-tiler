@@ -1,5 +1,3 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use cesium_tiler_core::gdal_io::create_synthetic_dem_geotiff;
 use cesium_tiler_core::gpu::{GpuContext, GpuReduceJob, GpuTileParams};
 use cesium_tiler_core::pyramid::{build_pyramid, PyramidConfig};
@@ -10,8 +8,12 @@ use cesium_tiler_core::rtin_cpu::{
     compute_forced_mask_cpu, halo_idx, pyramid_reduce_cpu, rtin_extract_cpu, rtin_propagate_cpu,
     validate_mesh_max_error, ErrorMode, RtinConfig,
 };
-use cesium_tiler_core::storage::{export_sqlite_to_dir, ExportConfig, OutputFormat, SqliteTileReader};
+use cesium_tiler_core::storage::{
+    export_sqlite_to_dir, ExportConfig, OutputFormat, SqliteTileReader,
+};
 use cesium_tiler_core::tiling::{GeoBounds, HALO_GRID_SIZE, TILE_GRID_SIZE, TILE_VERTICES_MAX};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 fn make_halo_grid(f: impl Fn(f32, f32) -> f32) -> Vec<f32> {
     let mut h = vec![0.0_f32; HALO_GRID_SIZE * HALO_GRID_SIZE];
@@ -171,8 +173,14 @@ fn gpu_vs_cpu_bit_exact_parity_and_vram_reduce() {
         );
         assert_eq!(gpu_mesh.u, cpu_mesh.u, "Tile {i}: u mismatch");
         assert_eq!(gpu_mesh.v, cpu_mesh.v, "Tile {i}: v mismatch");
-        assert_eq!(gpu_mesh.height_q, cpu_mesh.height_q, "Tile {i}: height_q mismatch");
-        assert_eq!(gpu_mesh.grid_xy, cpu_mesh.grid_xy, "Tile {i}: grid_xy mismatch");
+        assert_eq!(
+            gpu_mesh.height_q, cpu_mesh.height_q,
+            "Tile {i}: height_q mismatch"
+        );
+        assert_eq!(
+            gpu_mesh.grid_xy, cpu_mesh.grid_xy,
+            "Tile {i}: grid_xy mismatch"
+        );
 
         // Normals must agree within ±1 LSB (f32 vs f64 trig rounding)
         for (vi, (&gn, &cn)) in gpu_mesh
@@ -209,15 +217,26 @@ fn gpu_vs_cpu_bit_exact_parity_and_vram_reduce() {
     let (gpu_ph, gpu_pe) = gpu.download_batch_vram(&vram_parent).unwrap();
 
     let (cpu_ph, cpu_pe) = pyramid_reduce_cpu(
-        &[&children_h[0], &children_h[1], &children_h[2], &children_h[3]],
+        &[
+            &children_h[0],
+            &children_h[1],
+            &children_h[2],
+            &children_h[3],
+        ],
         &[&e_zero, &e_zero, &e_zero, &e_zero],
     );
 
     for (idx, (&g, &c)) in gpu_ph.iter().zip(cpu_ph.iter()).enumerate() {
-        assert!((g - c).abs() < 1e-4, "parent_h mismatch at {idx}: {g} vs {c}");
+        assert!(
+            (g - c).abs() < 1e-4,
+            "parent_h mismatch at {idx}: {g} vs {c}"
+        );
     }
     for (idx, (&g, &c)) in gpu_pe.iter().zip(cpu_pe.iter()).enumerate() {
-        assert!((g - c).abs() < 1e-4, "parent_e_res mismatch at {idx}: {g} vs {c}");
+        assert!(
+            (g - c).abs() < 1e-4,
+            "parent_e_res mismatch at {idx}: {g} vs {c}"
+        );
     }
 }
 
@@ -340,9 +359,9 @@ fn streaming_morton_fifo_multi_supertile_and_watermask() {
         min_zoom: 7,
         max_zoom: Some(10),
         max_error_base: 1.0,
-        force_borders: false, // test adaptive borders end-to-end
+        force_borders: false,         // test adaptive borders end-to-end
         watermask_below: Some(150.0), // creates uniform water, uniform land, and 256x256 coastline tiles
-        batch_size: 4, // forces 16 super-tiles + 2 upper FIFO levels (z=8, z=7)
+        batch_size: 4,                // forces 16 super-tiles + 2 upper FIFO levels (z=8, z=7)
         cpu_only: false,
         ..Default::default()
     };
@@ -468,7 +487,9 @@ fn sqlite_output_and_interrupt_checkpoint_resume_roundtrip() {
     assert_eq!(layer.available[10].len(), 1);
     assert_eq!(layer.available[7].len(), 1);
 
-    let root_bytes = reader.get_tile(7, 132, 96).expect("root tile missing in SQLite");
+    let root_bytes = reader
+        .get_tile(7, 132, 96)
+        .expect("root tile missing in SQLite");
     let root = decode_quantized_mesh(&root_bytes).unwrap();
     assert!(root.u.len() >= 4);
     assert!(root.oct_normals.is_some());
@@ -521,10 +542,7 @@ fn wgs84_geoid_and_extension4_metadata_and_gpu_pingpong() {
     use cesium_tiler_core::pyramid::{build_pyramid, PyramidConfig};
     use cesium_tiler_core::storage::{OutputFormat, SqliteTileReader};
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "tin_geoid_ext4_test_{}",
-        std::process::id()
-    ));
+    let tmp_dir = std::env::temp_dir().join(format!("tin_geoid_ext4_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
 
@@ -555,7 +573,10 @@ fn wgs84_geoid_and_extension4_metadata_and_gpu_pingpong() {
     .unwrap();
 
     // Verify default PyramidConfig enforces WGS84 vertical datum automatically
-    assert_eq!(PyramidConfig::default().vertical_datum, VerticalDatumMode::Wgs84);
+    assert_eq!(
+        PyramidConfig::default().vertical_datum,
+        VerticalDatumMode::Wgs84
+    );
 
     // 2. Default WGS84 geoid datum + Extension 4 metadataAvailability=3
     let stats = build_pyramid(&PyramidConfig {
@@ -586,13 +607,21 @@ fn wgs84_geoid_and_extension4_metadata_and_gpu_pingpong() {
     let layer: LayerJson = serde_json::from_str(&r_wgs.get_layer_json().unwrap()).unwrap();
     assert_eq!(layer.metadata_availability, Some(3));
     assert!(layer.extensions.contains(&"metadata".to_string()));
-    assert_eq!(layer.available.len(), 1, "layer.json should only list level 0 when metadataAvailability is set");
+    assert_eq!(
+        layer.available.len(),
+        1,
+        "layer.json should only list level 0 when metadataAvailability is set"
+    );
 
     // Verify Extension 4 in z=0 tile (must list 3 child levels: z=1, 2, 3)
     let z0_coord = layer.available[0][0];
-    let z0_bytes = r_wgs.get_tile(0, z0_coord.start_x, z0_coord.start_y).unwrap();
+    let z0_bytes = r_wgs
+        .get_tile(0, z0_coord.start_x, z0_coord.start_y)
+        .unwrap();
     let z0_mesh = decode_quantized_mesh(&z0_bytes).unwrap();
-    let z0_meta = z0_mesh.metadata_json.expect("z=0 tile must carry Extension 4 metadata");
+    let z0_meta = z0_mesh
+        .metadata_json
+        .expect("z=0 tile must carry Extension 4 metadata");
     let z0_val: serde_json::Value = serde_json::from_str(&z0_meta).unwrap();
     let z0_avail = z0_val["available"].as_array().unwrap();
     assert_eq!(z0_avail.len(), 3, "z=0 Extension 4 must cover levels 1..=3");
@@ -602,7 +631,9 @@ fn wgs84_geoid_and_extension4_metadata_and_gpu_pingpong() {
     let z3_x = z3_rect["startX"].as_u64().unwrap() as u32;
     let z3_y = z3_rect["startY"].as_u64().unwrap() as u32;
     let z3_mesh = decode_quantized_mesh(&r_wgs.get_tile(3, z3_x, z3_y).unwrap()).unwrap();
-    let z3_meta = z3_mesh.metadata_json.expect("z=3 tile must carry Extension 4 metadata");
+    let z3_meta = z3_mesh
+        .metadata_json
+        .expect("z=3 tile must carry Extension 4 metadata");
     let z3_val: serde_json::Value = serde_json::from_str(&z3_meta).unwrap();
     let z3_avail = z3_val["available"].as_array().unwrap();
     assert_eq!(z3_avail.len(), 3, "z=3 Extension 4 must cover levels 4..=6");
@@ -613,7 +644,10 @@ fn wgs84_geoid_and_extension4_metadata_and_gpu_pingpong() {
     let z6_y = z6_rect["startY"].as_u64().unwrap() as u32;
     let m_pres = decode_quantized_mesh(&r_pres.get_tile(6, z6_x, z6_y).unwrap()).unwrap();
     let m_wgs = decode_quantized_mesh(&r_wgs.get_tile(6, z6_x, z6_y).unwrap()).unwrap();
-    assert!(m_wgs.metadata_json.is_none(), "leaf z=6 must not carry Extension 4");
+    assert!(
+        m_wgs.metadata_json.is_none(),
+        "leaf z=6 must not carry Extension 4"
+    );
 
     let expected_n = builtin_undulation_m(6.0, 45.35) as f32;
     let dh_max = m_wgs.header.maximum_height - m_pres.header.maximum_height;
@@ -636,7 +670,11 @@ fn slope_feature_filter_ignores_sub_tolerance_micro_noise_at_high_zoom() {
 
     let h = make_halo_grid(|x, y| {
         // Gentle plane + 15 cm checkerboard micro-noise
-        let noise = if ((x as i32 + y as i32) & 1) == 0 { 0.15 } else { 0.0 };
+        let noise = if ((x as i32 + y as i32) & 1) == 0 {
+            0.15
+        } else {
+            0.0
+        };
         100.0 + noise
     });
 
@@ -657,7 +695,11 @@ fn slope_feature_filter_ignores_sub_tolerance_micro_noise_at_high_zoom() {
     );
     let errs = rtin_propagate_cpu(&h, &e_zero, &forced, cfg.error_mode);
     let cpu_mesh = rtin_extract_cpu(&h, &errs, &bounds, cfg.max_error);
-    assert_eq!(cpu_mesh.indices.len() / 3, 2, "Expected 2 triangles on sub-tolerance flat tile");
+    assert_eq!(
+        cpu_mesh.indices.len() / 3,
+        2,
+        "Expected 2 triangles on sub-tolerance flat tile"
+    );
 
     if let Ok(gpu) = GpuContext::new(None) {
         let vram = gpu.upload_batch(&h, None).unwrap();

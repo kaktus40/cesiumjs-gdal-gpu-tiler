@@ -171,11 +171,15 @@ impl ImageryScheme {
             Self::WebMercator => {
                 let (mx0, my0) = lonlat_to_mercator(
                     bounds.west.clamp(-180.0, 180.0),
-                    bounds.south.clamp(-WEBMERCATOR_MAX_LAT, WEBMERCATOR_MAX_LAT),
+                    bounds
+                        .south
+                        .clamp(-WEBMERCATOR_MAX_LAT, WEBMERCATOR_MAX_LAT),
                 );
                 let (mx1, my1) = lonlat_to_mercator(
                     bounds.east.clamp(-180.0, 180.0),
-                    bounds.north.clamp(-WEBMERCATOR_MAX_LAT, WEBMERCATOR_MAX_LAT),
+                    bounds
+                        .north
+                        .clamp(-WEBMERCATOR_MAX_LAT, WEBMERCATOR_MAX_LAT),
                 );
                 let span = (2.0 * EARTH_HALF_CIRC_M) / nx as f64;
                 let x0 = (((mx0 + EARTH_HALF_CIRC_M) / span).floor() as i64).clamp(0, nx as i64 - 1)
@@ -211,8 +215,11 @@ impl ImageryScheme {
 #[inline]
 fn lonlat_to_mercator(lon_deg: f64, lat_deg: f64) -> (f64, f64) {
     let x = lon_deg * EARTH_HALF_CIRC_M / 180.0;
-    let lat_rad = lat_deg.clamp(-WEBMERCATOR_MAX_LAT, WEBMERCATOR_MAX_LAT).to_radians();
-    let y = ((std::f64::consts::FRAC_PI_4 + 0.5 * lat_rad).tan().ln()) * (EARTH_HALF_CIRC_M / std::f64::consts::PI);
+    let lat_rad = lat_deg
+        .clamp(-WEBMERCATOR_MAX_LAT, WEBMERCATOR_MAX_LAT)
+        .to_radians();
+    let y = ((std::f64::consts::FRAC_PI_4 + 0.5 * lat_rad).tan().ln())
+        * (EARTH_HALF_CIRC_M / std::f64::consts::PI);
     (x, y)
 }
 
@@ -412,7 +419,10 @@ fn probe_raster_header(path: &Path) -> Result<ProbedTileHeader> {
     )?;
     let ds = unsafe { sys::GDALOpen(c_path.as_ptr(), sys::GDALAccess::GA_ReadOnly) };
     if ds.is_null() {
-        return Err(anyhow!("GDALOpen failed while probing '{}'", path.display()));
+        return Err(anyhow!(
+            "GDALOpen failed while probing '{}'",
+            path.display()
+        ));
     }
     let width = (unsafe { sys::GDALGetRasterXSize(ds) }).max(1) as usize;
     let height = (unsafe { sys::GDALGetRasterYSize(ds) }).max(1) as usize;
@@ -477,17 +487,10 @@ struct DirectZoneMosaic {
 }
 
 impl DirectZoneMosaic {
-    fn build(
-        group: &DiscoveredSrsGroup,
-        rayon_pool: &rayon::ThreadPool,
-    ) -> Result<Self> {
+    fn build(group: &DiscoveredSrsGroup, rayon_pool: &rayon::ThreadPool) -> Result<Self> {
         let paths: Vec<PathBuf> = group.files.iter().map(|(p, _)| p.clone()).collect();
-        let headers: Result<Vec<ProbedTileHeader>> = rayon_pool.install(|| {
-            paths
-                .par_iter()
-                .map(|p| probe_raster_header(p))
-                .collect()
-        });
+        let headers: Result<Vec<ProbedTileHeader>> =
+            rayon_pool.install(|| paths.par_iter().map(|p| probe_raster_header(p)).collect());
         let mut headers = headers?;
         // Order coarsest -> finest (ties broken deterministically by path)
         headers.sort_by(|a, b| {
@@ -542,22 +545,32 @@ impl DirectZoneMosaic {
             if let Some(ref ct) = ct_to_4326 {
                 let mut zs = [0.0_f64; 4];
                 let ok = unsafe {
-                    sys::OCTTransform(
-                        ct.0,
-                        4,
-                        xs.as_mut_ptr(),
-                        ys.as_mut_ptr(),
-                        zs.as_mut_ptr(),
-                    )
+                    sys::OCTTransform(ct.0, 4, xs.as_mut_ptr(), ys.as_mut_ptr(), zs.as_mut_ptr())
                 };
                 if ok == 0 {
                     continue;
                 }
             }
-            let b_w = xs.iter().copied().fold(f64::INFINITY, f64::min).clamp(-180.0, 180.0);
-            let b_e = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max).clamp(-180.0, 180.0);
-            let b_s = ys.iter().copied().fold(f64::INFINITY, f64::min).clamp(-90.0, 90.0);
-            let b_n = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max).clamp(-90.0, 90.0);
+            let b_w = xs
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, f64::min)
+                .clamp(-180.0, 180.0);
+            let b_e = xs
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max)
+                .clamp(-180.0, 180.0);
+            let b_s = ys
+                .iter()
+                .copied()
+                .fold(f64::INFINITY, f64::min)
+                .clamp(-90.0, 90.0);
+            let b_n = ys
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max)
+                .clamp(-90.0, 90.0);
             let bounds_4326 = GeoBounds::new(b_w, b_s, b_e, b_n);
             let dx_deg = (b_e - b_w).abs() / wf;
             let dy_deg = (b_n - b_s).abs() / hf;
@@ -949,8 +962,11 @@ impl DirectZoneReader {
                     raw.fill(0);
                     let row_stride = read_w * nb;
                     for dy in 0..read_h {
-                        let src_y = ry0 + ((dy as f64 / read_h as f64) * win_h as f64).floor() as isize;
-                        let src_h = ((win_h as f64 / read_h as f64).ceil() as isize).max(1).min(h - src_y);
+                        let src_y =
+                            ry0 + ((dy as f64 / read_h as f64) * win_h as f64).floor() as isize;
+                        let src_h = ((win_h as f64 / read_h as f64).ceil() as isize)
+                            .max(1)
+                            .min(h - src_y);
                         let row_slice = &mut raw[dy * row_stride..(dy + 1) * row_stride];
                         let r_err = unsafe {
                             sys::GDALDatasetRasterIO(
@@ -1014,8 +1030,7 @@ impl DirectZoneReader {
                     while cy + 2 < cg_n && py >= g_idx[cy + 1] {
                         cy += 1;
                     }
-                    let fy =
-                        (py - g_idx[cy]) as f64 / (g_idx[cy + 1] - g_idx[cy]).max(1) as f64;
+                    let fy = (py - g_idx[cy]) as f64 / (g_idx[cy + 1] - g_idx[cy]).max(1) as f64;
                     let row_a = cy * cg_n;
                     let row_b = (cy + 1) * cg_n;
                     let dst_row = py * side_px * 4;
@@ -1128,8 +1143,7 @@ impl DirectZoneReader {
                     while cy + 2 < cg_n && py >= g_idx[cy + 1] {
                         cy += 1;
                     }
-                    let fy =
-                        (py - g_idx[cy]) as f64 / (g_idx[cy + 1] - g_idx[cy]).max(1) as f64;
+                    let fy = (py - g_idx[cy]) as f64 / (g_idx[cy + 1] - g_idx[cy]).max(1) as f64;
                     let row_a = cy * cg_n;
                     let row_b = (cy + 1) * cg_n;
 
@@ -1212,20 +1226,18 @@ impl DirectZoneReader {
                             let da_n = da / 255.0;
                             let out_a = sa_n + da_n * (1.0 - sa_n);
                             let inv = 1.0 / out_a.max(1e-6);
-                            out_buf[dst] =
-                                ((sr * sa_n + out_buf[dst] as f32 * da_n * (1.0 - sa_n)) * inv)
+                            out_buf[dst] = ((sr * sa_n + out_buf[dst] as f32 * da_n * (1.0 - sa_n))
+                                * inv)
+                                .round()
+                                .clamp(0.0, 255.0) as u8;
+                            out_buf[dst + 1] =
+                                ((sg * sa_n + out_buf[dst + 1] as f32 * da_n * (1.0 - sa_n)) * inv)
                                     .round()
                                     .clamp(0.0, 255.0) as u8;
-                            out_buf[dst + 1] = ((sg * sa_n
-                                + out_buf[dst + 1] as f32 * da_n * (1.0 - sa_n))
-                                * inv)
-                                .round()
-                                .clamp(0.0, 255.0) as u8;
-                            out_buf[dst + 2] = ((sb * sa_n
-                                + out_buf[dst + 2] as f32 * da_n * (1.0 - sa_n))
-                                * inv)
-                                .round()
-                                .clamp(0.0, 255.0) as u8;
+                            out_buf[dst + 2] =
+                                ((sb * sa_n + out_buf[dst + 2] as f32 * da_n * (1.0 - sa_n)) * inv)
+                                    .round()
+                                    .clamp(0.0, 255.0) as u8;
                             out_buf[dst + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
                         }
                     }
@@ -1348,7 +1360,12 @@ fn downsample_quad_rgba(quads: [&Option<Vec<u8>>; 4], tile_size: usize) -> Optio
     let mut any_visible = false;
 
     // Top-down output: top half = [NW (2), NE (3)], bottom half = [SW (0), SE (1)]
-    let placements = [(2usize, 0usize, 0usize), (3, half, 0), (0, 0, half), (1, half, half)];
+    let placements = [
+        (2usize, 0usize, 0usize),
+        (3, half, 0),
+        (0, 0, half),
+        (1, half, half),
+    ];
     for (qi, dx, dy) in placements {
         let Some(ref src) = quads[qi] else {
             continue;
@@ -1581,7 +1598,9 @@ pub fn encode_rgba_tile(
 
         let q = quality.clamp(1, 100);
         let opt_cstr = match format {
-            ImageryTileFormat::Webp | ImageryTileFormat::Jpeg => CString::new(format!("QUALITY={q}"))?,
+            ImageryTileFormat::Webp | ImageryTileFormat::Jpeg => {
+                CString::new(format!("QUALITY={q}"))?
+            }
             ImageryTileFormat::Png => CString::new("ZLEVEL=6")?,
         };
         let mut opt_ptrs: [*mut c_char; 2] = [opt_cstr.as_ptr() as *mut c_char, ptr::null_mut()];
@@ -1598,10 +1617,7 @@ pub fn encode_rgba_tile(
         sys::GDALClose(mem_ds);
         if out_ds.is_null() {
             sys::VSIUnlink(vsimem_path.as_ptr());
-            return Err(anyhow!(
-                "GDALCreateCopy({}) failed",
-                format.gdal_driver()
-            ));
+            return Err(anyhow!("GDALCreateCopy({}) failed", format.gdal_driver()));
         }
         sys::GDALClose(out_ds);
 
@@ -1895,16 +1911,19 @@ impl ImagerySink {
         }
         match self {
             Self::Dir { root, ext } => {
-                tiles.par_iter().try_for_each(|(coord, data)| -> Result<()> {
-                    let dest = root.join(format!("{}/{}/{}.{}", coord.z, coord.x, coord.y, ext));
-                    if let Some(p) = dest.parent() {
-                        std::fs::create_dir_all(p)?;
-                    }
-                    let tmp = dest.with_extension(format!("{ext}.tmp"));
-                    std::fs::write(&tmp, data)?;
-                    std::fs::rename(&tmp, &dest)?;
-                    Ok(())
-                })
+                tiles
+                    .par_iter()
+                    .try_for_each(|(coord, data)| -> Result<()> {
+                        let dest =
+                            root.join(format!("{}/{}/{}.{}", coord.z, coord.x, coord.y, ext));
+                        if let Some(p) = dest.parent() {
+                            std::fs::create_dir_all(p)?;
+                        }
+                        let tmp = dest.with_extension(format!("{ext}.tmp"));
+                        std::fs::write(&tmp, data)?;
+                        std::fs::rename(&tmp, &dest)?;
+                        Ok(())
+                    })
             }
             Self::Sqlite { tx, .. } => tx
                 .as_ref()
@@ -1931,11 +1950,7 @@ impl ImagerySink {
         }
     }
 
-    fn write_metadata(
-        &mut self,
-        entries: Vec<(String, String)>,
-        tms_xml: &str,
-    ) -> Result<()> {
+    fn write_metadata(&mut self, entries: Vec<(String, String)>, tms_xml: &str) -> Result<()> {
         match self {
             Self::Dir { root, .. } => {
                 let tmp = root.join("tilemapresource.xml.tmp");
@@ -1991,14 +2006,7 @@ pub fn render_tilemapresource_xml(
         ImageryScheme::WebMercator => {
             let (mx0, my0) = lonlat_to_mercator(bounds.west, bounds.south);
             let (mx1, my1) = lonlat_to_mercator(bounds.east, bounds.north);
-            (
-                -EARTH_HALF_CIRC_M,
-                -EARTH_HALF_CIRC_M,
-                mx0,
-                my0,
-                mx1,
-                my1,
-            )
+            (-EARTH_HALF_CIRC_M, -EARTH_HALF_CIRC_M, mx0, my0, mx1, my1)
         }
         ImageryScheme::Geodetic => (
             -180.0,
@@ -2405,45 +2413,44 @@ pub fn build_imagery_pyramid(cfg: &ImageryConfig) -> Result<ImageryStats> {
             }
         }
         if !checkpoint_restored {
-        if let Some(ref db_path) = sqlite_db_path {
-            let ro_conn = Connection::open_with_flags(
-                db_path,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )
-            .with_context(|| {
-                format!(
-                    "Failed to open '{}' read-only for --resume",
-                    db_path.display()
+            if let Some(ref db_path) = sqlite_db_path {
+                let ro_conn = Connection::open_with_flags(
+                    db_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
                 )
-            })?;
-            let mut existing_z_st: HashSet<(u32, u32)> = HashSet::new();
-            {
-                let mut stmt = ro_conn.prepare(
-                    "SELECT tile_column, tile_row FROM tiles WHERE zoom_level = ?1",
-                )?;
-                let rows = stmt.query_map(params![z_st as i64], |r| {
-                    Ok((r.get::<_, i64>(0)? as u32, r.get::<_, i64>(1)? as u32))
+                .with_context(|| {
+                    format!(
+                        "Failed to open '{}' read-only for --resume",
+                        db_path.display()
+                    )
                 })?;
-                for row in rows {
-                    existing_z_st.insert(row?);
+                let mut existing_z_st: HashSet<(u32, u32)> = HashSet::new();
+                {
+                    let mut stmt = ro_conn
+                        .prepare("SELECT tile_column, tile_row FROM tiles WHERE zoom_level = ?1")?;
+                    let rows = stmt.query_map(params![z_st as i64], |r| {
+                        Ok((r.get::<_, i64>(0)? as u32, r.get::<_, i64>(1)? as u32))
+                    })?;
+                    for row in rows {
+                        existing_z_st.insert(row?);
+                    }
                 }
-            }
-            if let Some(max_done_idx) = st_coords
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(_, c)| existing_z_st.contains(&(c.x, c.y)))
-                .map(|(i, _)| i)
-            {
-                resume_start_idx = max_done_idx.saturating_sub(64);
-                resumed = resume_start_idx > 0;
-                if resumed {
-                    let cached_before = st_coords[..resume_start_idx]
-                        .iter()
-                        .filter(|c| existing_z_st.contains(&(c.x, c.y)))
-                        .count();
-                    log::info!(
+                if let Some(max_done_idx) = st_coords
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, c)| existing_z_st.contains(&(c.x, c.y)))
+                    .map(|(i, _)| i)
+                {
+                    resume_start_idx = max_done_idx.saturating_sub(64);
+                    resumed = resume_start_idx > 0;
+                    if resumed {
+                        let cached_before = st_coords[..resume_start_idx]
+                            .iter()
+                            .filter(|c| existing_z_st.contains(&(c.x, c.y)))
+                            .count();
+                        log::info!(
                         "Resuming imagery pyramid at super-tile {}/{} ({:.2}%): replaying {} cached z={} tiles into parent FIFO...",
                         resume_start_idx,
                         total_st,
@@ -2451,62 +2458,62 @@ pub fn build_imagery_pyramid(cfg: &ImageryConfig) -> Result<ImageryStats> {
                         cached_before,
                         z_st
                     );
-                    let ext = cfg.tile_format.ext();
-                    let mut blob_stmt = ro_conn.prepare(
+                        let ext = cfg.tile_format.ext();
+                        let mut blob_stmt = ro_conn.prepare(
                         "SELECT tile_data FROM tiles WHERE zoom_level = ?1 AND tile_column = ?2 AND tile_row = ?3",
                     )?;
-                    const REPLAY_CHUNK: usize = 2048;
-                    for chunk in st_coords[..resume_start_idx].chunks(REPLAY_CHUNK) {
-                        let raw_blobs: Vec<Option<Vec<u8>>> = chunk
-                            .iter()
-                            .map(|c| {
-                                if existing_z_st.contains(&(c.x, c.y)) {
-                                    blob_stmt
-                                        .query_row(
-                                            params![z_st as i64, c.x as i64, c.y as i64],
-                                            |r| r.get::<_, Vec<u8>>(0),
-                                        )
-                                        .ok()
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect();
-                        let decoded: Result<Vec<Option<Vec<u8>>>> = rayon_pool.install(|| {
-                            raw_blobs
-                                .into_par_iter()
-                                .map(|opt| match opt {
-                                    Some(blob) => {
-                                        decode_rgba_tile(&blob, ext, tile_size).map(Some)
+                        const REPLAY_CHUNK: usize = 2048;
+                        for chunk in st_coords[..resume_start_idx].chunks(REPLAY_CHUNK) {
+                            let raw_blobs: Vec<Option<Vec<u8>>> = chunk
+                                .iter()
+                                .map(|c| {
+                                    if existing_z_st.contains(&(c.x, c.y)) {
+                                        blob_stmt
+                                            .query_row(
+                                                params![z_st as i64, c.x as i64, c.y as i64],
+                                                |r| r.get::<_, Vec<u8>>(0),
+                                            )
+                                            .ok()
+                                    } else {
+                                        None
                                     }
-                                    None => Ok(None),
                                 })
-                                .collect()
-                        });
-                        for (st_coord, rgba_opt) in chunk.iter().copied().zip(decoded?) {
-                            propagate_imagery_fifo(
-                                st_coord,
-                                rgba_opt,
-                                z_min,
-                                tile_size,
-                                cfg.tile_format,
-                                cfg.quality,
-                                &expected_maps,
-                                &mut fifo,
-                                &mut level_stats,
-                                &mut sink,
-                            )?;
+                                .collect();
+                            let decoded: Result<Vec<Option<Vec<u8>>>> = rayon_pool.install(|| {
+                                raw_blobs
+                                    .into_par_iter()
+                                    .map(|opt| match opt {
+                                        Some(blob) => {
+                                            decode_rgba_tile(&blob, ext, tile_size).map(Some)
+                                        }
+                                        None => Ok(None),
+                                    })
+                                    .collect()
+                            });
+                            for (st_coord, rgba_opt) in chunk.iter().copied().zip(decoded?) {
+                                propagate_imagery_fifo(
+                                    st_coord,
+                                    rgba_opt,
+                                    z_min,
+                                    tile_size,
+                                    cfg.tile_format,
+                                    cfg.quality,
+                                    &expected_maps,
+                                    &mut fifo,
+                                    &mut level_stats,
+                                    &mut sink,
+                                )?;
+                            }
                         }
-                    }
-                    log::info!(
+                        log::info!(
                         "Resume FIFO replay complete in {:.2} s; continuing from super-tile {}/{}",
                         t0.elapsed().as_secs_f64(),
                         resume_start_idx,
                         total_st
                     );
+                    }
                 }
             }
-        }
         } // if !checkpoint_restored
     }
 
@@ -2518,7 +2525,8 @@ pub fn build_imagery_pyramid(cfg: &ImageryConfig) -> Result<ImageryStats> {
     let next_idx = Arc::new(AtomicUsize::new(resume_start_idx));
     let remaining_st = total_st.saturating_sub(resume_start_idx);
     let reader_count = gdal_readers.min(remaining_st.max(1));
-    let (tx, rx) = sync_channel::<Result<(usize, TileCoord, Option<Vec<u8>>)>>((reader_count * 2).max(2));
+    let (tx, rx) =
+        sync_channel::<Result<(usize, TileCoord, Option<Vec<u8>>)>>((reader_count * 2).max(2));
 
     let mut handles = Vec::with_capacity(reader_count);
     for _ in 0..reader_count {
@@ -2622,12 +2630,8 @@ pub fn build_imagery_pyramid(cfg: &ImageryConfig) -> Result<ImageryStats> {
                             .map(|(idx, buf)| {
                                 let tx = (idx % cur_side) as u32;
                                 let ty = (idx / cur_side) as u32;
-                                let bytes = encode_rgba_tile(
-                                    buf,
-                                    tile_size,
-                                    cfg.tile_format,
-                                    cfg.quality,
-                                )?;
+                                let bytes =
+                                    encode_rgba_tile(buf, tile_size, cfg.tile_format, cfg.quality)?;
                                 Ok((TileCoord::new(z, lx0 + tx, ly0 + ty), bytes))
                             })
                             .collect()
@@ -2721,8 +2725,8 @@ pub fn build_imagery_pyramid(cfg: &ImageryConfig) -> Result<ImageryStats> {
                     resume_start_idx as u64,
                     dt,
                 )
-                    .map(format_duration_hms)
-                    .unwrap_or_else(|| "--".to_string());
+                .map(format_duration_hms)
+                .unwrap_or_else(|| "--".to_string());
                 let line = format!(
                     "Imagery: {}/{} super-tiles ({:.2}%) | {} tiles ({:.0} tiles/s) | elapsed {} | ETA {}",
                     expected_idx,
@@ -2750,14 +2754,8 @@ pub fn build_imagery_pyramid(cfg: &ImageryConfig) -> Result<ImageryStats> {
         let bounds_csv = format!("{:.6},{:.6},{:.6},{:.6}", b.west, b.south, b.east, b.north);
         let (cx, cy) = b.center();
         let center_csv = format!("{cx:.6},{cy:.6},{z_min}");
-        let tms_xml = render_tilemapresource_xml(
-            b,
-            cfg.scheme,
-            cfg.tile_format,
-            cfg.tile_size,
-            z_min,
-            z_max,
-        );
+        let tms_xml =
+            render_tilemapresource_xml(b, cfg.scheme, cfg.tile_format, cfg.tile_size, z_min, z_max);
         let meta_entries = vec![
             ("name".to_string(), "cesium-tiler-imagery".to_string()),
             ("type".to_string(), "baselayer".to_string()),
@@ -2960,14 +2958,24 @@ mod tests {
 
         let conn = Connection::open(&mb_path).unwrap();
         let fmt: String = conn
-            .query_row("SELECT value FROM metadata WHERE name='format'", [], |r| r.get(0))
+            .query_row("SELECT value FROM metadata WHERE name='format'", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(fmt, "webp");
         let blob: Vec<u8> = conn
             .query_row("SELECT tile_data FROM tiles LIMIT 1", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(&blob[0..4], b"RIFF", "WebP tile must start with RIFF header");
-        assert_eq!(&blob[8..12], b"WEBP", "WebP tile must contain WEBP signature");
+        assert_eq!(
+            &blob[0..4],
+            b"RIFF",
+            "WebP tile must start with RIFF header"
+        );
+        assert_eq!(
+            &blob[8..12],
+            b"WEBP",
+            "WebP tile must contain WEBP signature"
+        );
         drop(conn);
 
         // 2. Geodetic PNG static directory + tilemapresource.xml

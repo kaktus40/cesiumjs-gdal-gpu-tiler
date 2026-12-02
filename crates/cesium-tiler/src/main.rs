@@ -1,13 +1,8 @@
 mod config;
 
 use anyhow::{anyhow, Result};
-use clap::{Parser, Subcommand, ValueEnum};
-use config::{resolve_output_path, run_init_wizard, HardwareProfile, ResourceProfile, TinConfig};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use cesium_tiler_core::gdal_io::{create_synthetic_dem_geotiff, VerticalDatumMode};
 use cesium_tiler_core::cadastre::{build_cadastre, CadastreConfig};
+use cesium_tiler_core::gdal_io::{create_synthetic_dem_geotiff, VerticalDatumMode};
 use cesium_tiler_core::imagery::{
     build_imagery_pyramid, ImageryConfig, ImageryScheme, ImageryTileFormat,
 };
@@ -17,6 +12,11 @@ use cesium_tiler_core::rtin_cpu::ErrorMode;
 use cesium_tiler_core::storage::{repair_low_zoom_sqlite, OutputFormat, SqliteTileReader};
 use cesium_tiler_core::tiles3d::{build_3dtiles_pyramid, Tiles3dConfig};
 use cesium_tiler_core::tiling::GeoBounds;
+use clap::{Parser, Subcommand, ValueEnum};
+use config::{resolve_output_path, run_init_wizard, HardwareProfile, ResourceProfile, TinConfig};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -442,7 +442,11 @@ fn resolve_geoid_grid(cli: Option<PathBuf>, cfg: Option<&str>) -> Option<PathBuf
         );
         return None;
     }
-    if p.is_dir() && std::fs::read_dir(&p).map(|mut d| d.next().is_none()).unwrap_or(true) {
+    if p.is_dir()
+        && std::fs::read_dir(&p)
+            .map(|mut d| d.next().is_none())
+            .unwrap_or(true)
+    {
         log::warn!(
             "Configured geoid_grid directory '{}' is empty; falling back to auto-discovery / built-in model.",
             p.display()
@@ -471,11 +475,14 @@ fn resolve_output_format(
         Some(CliOutputFormat::Sqlite) => OutputFormat::Sqlite,
         Some(CliOutputFormat::Dir) => OutputFormat::Dir,
         None => {
-            let has_sqlite_ext = output.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-                e.eq_ignore_ascii_case("sqlite")
-                    || e.eq_ignore_ascii_case("mbtiles")
-                    || e.eq_ignore_ascii_case("db")
-            });
+            let has_sqlite_ext = output
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| {
+                    e.eq_ignore_ascii_case("sqlite")
+                        || e.eq_ignore_ascii_case("mbtiles")
+                        || e.eq_ignore_ascii_case("db")
+                });
             if has_sqlite_ext || cfg.format.eq_ignore_ascii_case("sqlite") {
                 OutputFormat::Sqlite
             } else {
@@ -695,11 +702,8 @@ fn main() -> Result<()> {
             let resolved_output = resolve_output_path(output, &file_cfg, "imagery");
             let output_format = resolve_output_format(format, &file_cfg, &resolved_output);
             let eff_auto_vrt = resolve_bool_override(auto_vrt, no_auto_vrt, file_cfg.auto_vrt);
-            let eff_nodata_black = resolve_bool_override(
-                nodata_black,
-                no_nodata_black,
-                file_cfg.imagery_nodata_black,
-            );
+            let eff_nodata_black =
+                resolve_bool_override(nodata_black, no_nodata_black, file_cfg.imagery_nodata_black);
             let eff_low_priority =
                 resolve_bool_override(low_priority, no_low_priority, file_cfg.low_priority);
             let eff_resume = resolve_bool_override(resume, no_resume, file_cfg.resume);
@@ -717,10 +721,7 @@ fn main() -> Result<()> {
                 Some(CliImageryScheme::Webmercator) => ImageryScheme::WebMercator,
                 Some(CliImageryScheme::Geodetic) => ImageryScheme::Geodetic,
                 None => {
-                    if file_cfg
-                        .imagery_scheme
-                        .eq_ignore_ascii_case("geodetic")
-                    {
+                    if file_cfg.imagery_scheme.eq_ignore_ascii_case("geodetic") {
                         ImageryScheme::Geodetic
                     } else {
                         ImageryScheme::WebMercator

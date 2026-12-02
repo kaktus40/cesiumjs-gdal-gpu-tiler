@@ -184,7 +184,12 @@ fn run_fts(conn: &Connection, match_expr: &str, limit: usize) -> Result<Vec<Hit>
     for row in rows {
         out.push(row?);
     }
-    out.sort_by(|a, b| a.label.len().cmp(&b.label.len()).then(a.label.cmp(&b.label)));
+    out.sort_by(|a, b| {
+        a.label
+            .len()
+            .cmp(&b.label.len())
+            .then(a.label.cmp(&b.label))
+    });
     out.dedup_by(|a, b| a.label == b.label);
     out.truncate(limit);
     Ok(out)
@@ -248,7 +253,12 @@ fn run_trigram(conn: &Connection, raw: &str, limit: usize) -> Result<Vec<Hit>> {
     for row in rows {
         out.push(row?);
     }
-    out.sort_by(|a, b| a.label.len().cmp(&b.label.len()).then(a.label.cmp(&b.label)));
+    out.sort_by(|a, b| {
+        a.label
+            .len()
+            .cmp(&b.label.len())
+            .then(a.label.cmp(&b.label))
+    });
     out.dedup_by(|a, b| a.label == b.label);
     out.truncate(limit);
     Ok(out)
@@ -382,7 +392,10 @@ mod tests {
         assert_eq!(build_fts5_query(" \"*()- ", false), None);
         assert_eq!(url_decode("rue+de%20l%27%C3%89glise"), "rue de l'Église");
         assert_eq!(url_decode("100%"), "100%");
-        assert_eq!(query_param("q=gap+05&limit=8", "q").as_deref(), Some("gap 05"));
+        assert_eq!(
+            query_param("q=gap+05&limit=8", "q").as_deref(),
+            Some("gap 05")
+        );
         assert_eq!(query_param("q=gap&limit=8", "limit").as_deref(), Some("8"));
         assert!((haversine_m(2.0, 48.0, 2.0, 48.001) - 111.2).abs() < 0.5);
     }

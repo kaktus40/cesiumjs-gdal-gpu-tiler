@@ -190,11 +190,21 @@ impl NvJpeg2kThreadDecoder {
                     || (a.params_create)(&mut params) != 0
                     || (a.cuda_stream_create)(&mut cu_stream, CUDA_STREAM_NON_BLOCKING) != 0
                 {
-                    if !cu_stream.is_null() { (a.cuda_stream_destroy)(cu_stream); }
-                    if !params.is_null() { (a.params_destroy)(params); }
-                    if !stream.is_null() { (a.stream_destroy)(stream); }
-                    if !state.is_null() { (a.state_destroy)(state); }
-                    if !handle.is_null() { (a.destroy)(handle); }
+                    if !cu_stream.is_null() {
+                        (a.cuda_stream_destroy)(cu_stream);
+                    }
+                    if !params.is_null() {
+                        (a.params_destroy)(params);
+                    }
+                    if !stream.is_null() {
+                        (a.stream_destroy)(stream);
+                    }
+                    if !state.is_null() {
+                        (a.state_destroy)(state);
+                    }
+                    if !handle.is_null() {
+                        (a.destroy)(handle);
+                    }
                     return None;
                 }
                 Some(Self {
@@ -287,7 +297,12 @@ impl NvJpeg2kThreadDecoder {
                     self.dev_cap = need_bytes;
                 }
 
-                let mut ptrs: [*mut c_void; 4] = [self.dev_buf, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()];
+                let mut ptrs: [*mut c_void; 4] = [
+                    self.dev_buf,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                ];
                 let mut pitches: [usize; 4] = [(win_w as usize) * expected_bands, 0, 0, 0];
                 let mut img = NvJpeg2kImage {
                     pixel_data: ptrs.as_mut_ptr(),

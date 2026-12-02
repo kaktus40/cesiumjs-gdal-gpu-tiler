@@ -146,38 +146,39 @@ mod imp {
         let isize_hint = u32::from_le_bytes(input[input.len() - 4..].try_into().unwrap()) as usize;
         let mut cap = isize_hint.clamp(input.len() * 2, 64 * 1024 * 1024);
 
-        let fast_res: Option<Vec<u8>> = TL_DECOMPRESSOR.with(|cell| -> Result<Option<Vec<u8>>> {
-            let mut slot = cell.borrow_mut();
-            if slot.is_none() {
-                *slot = Some(OwnedDecompressor::new()?);
-            }
-            let dec = slot.as_mut().unwrap().ptr.as_ptr();
+        let fast_res: Option<Vec<u8>> =
+            TL_DECOMPRESSOR.with(|cell| -> Result<Option<Vec<u8>>> {
+                let mut slot = cell.borrow_mut();
+                if slot.is_none() {
+                    *slot = Some(OwnedDecompressor::new()?);
+                }
+                let dec = slot.as_mut().unwrap().ptr.as_ptr();
 
-            for _ in 0..5 {
-                let mut out = vec![0u8; cap];
-                let mut actual: usize = 0;
-                let status = unsafe {
-                    libdeflate_gzip_decompress(
-                        dec,
-                        input.as_ptr() as *const c_void,
-                        input.len(),
-                        out.as_mut_ptr() as *mut c_void,
-                        out.len(),
-                        &mut actual,
-                    )
-                };
-                if status == LIBDEFLATE_SUCCESS {
-                    out.truncate(actual);
-                    return Ok(Some(out));
+                for _ in 0..5 {
+                    let mut out = vec![0u8; cap];
+                    let mut actual: usize = 0;
+                    let status = unsafe {
+                        libdeflate_gzip_decompress(
+                            dec,
+                            input.as_ptr() as *const c_void,
+                            input.len(),
+                            out.as_mut_ptr() as *mut c_void,
+                            out.len(),
+                            &mut actual,
+                        )
+                    };
+                    if status == LIBDEFLATE_SUCCESS {
+                        out.truncate(actual);
+                        return Ok(Some(out));
+                    }
+                    if status == LIBDEFLATE_INSUFFICIENT_SPACE {
+                        cap = cap.saturating_mul(2).min(256 * 1024 * 1024);
+                        continue;
+                    }
+                    return Ok(None);
                 }
-                if status == LIBDEFLATE_INSUFFICIENT_SPACE {
-                    cap = cap.saturating_mul(2).min(256 * 1024 * 1024);
-                    continue;
-                }
-                return Ok(None);
-            }
-            Ok(None)
-        })?;
+                Ok(None)
+            })?;
 
         if let Some(out) = fast_res {
             return Ok(out);
@@ -231,7 +232,9 @@ mod tests {
 
     #[test]
     fn libdeflate_gzip_roundtrip_matches_flate2() {
-        let payload: Vec<u8> = (0..16384).map(|i| ((i * 37 + (i >> 4)) & 0xff) as u8).collect();
+        let payload: Vec<u8> = (0..16384)
+            .map(|i| ((i * 37 + (i >> 4)) & 0xff) as u8)
+            .collect();
         let gz = gzip_compress(&payload, DEFAULT_GZIP_LEVEL).unwrap();
         assert_eq!(&gz[..2], &[0x1f, 0x8b]);
         let decoded = gzip_decompress(&gz).unwrap();

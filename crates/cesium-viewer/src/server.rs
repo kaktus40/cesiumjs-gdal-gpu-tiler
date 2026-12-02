@@ -218,9 +218,13 @@ fn send_response(
 }
 
 fn parse_tile_path_with_ext(path: &str, prefix: &str, ext: &str) -> Option<(u8, u32, u32)> {
-    let clean = path
-        .strip_prefix(prefix)
-        .or_else(|| if prefix == "/tiles/" { path.strip_prefix('/') } else { None })?;
+    let clean = path.strip_prefix(prefix).or_else(|| {
+        if prefix == "/tiles/" {
+            path.strip_prefix('/')
+        } else {
+            None
+        }
+    })?;
     let no_ext = clean.strip_suffix(ext)?;
     let mut parts = no_ext.split('/');
     let z = parts.next()?.parse::<u8>().ok()?;
@@ -380,14 +384,7 @@ fn dispatch_request(
         } else {
             viewer_cfg_json.as_bytes()
         };
-        return send_response(
-            stream,
-            "200 OK",
-            "application/json",
-            "",
-            body,
-            keep_alive,
-        );
+        return send_response(stream, "200 OK", "application/json", "", body, keep_alive);
     }
 
     // Optional offline geocoding endpoints (/api/geocode?q=..&limit=8, /api/reverse?lon=..&lat=..&radius=..)
@@ -418,18 +415,39 @@ fn dispatch_request(
             match (num("lon"), num("lat")) {
                 (Some(lon), Some(lat)) if lon.is_finite() && lat.is_finite() => geo
                     .reverse(lon, lat, num("radius").unwrap_or(150.0))
-                    .map(|h| h.map(|h| hit_json(&h)).unwrap_or_else(|| "null".to_string())),
+                    .map(|h| {
+                        h.map(|h| hit_json(&h))
+                            .unwrap_or_else(|| "null".to_string())
+                    }),
                 _ => Err(anyhow!("Expected numeric lon & lat query parameters")),
             }
         };
         return match result {
             Ok(json) => {
-                let body = if method == "HEAD" { &[][..] } else { json.as_bytes() };
-                send_response(stream, "200 OK", "application/json; charset=utf-8", "", body, keep_alive)
+                let body = if method == "HEAD" {
+                    &[][..]
+                } else {
+                    json.as_bytes()
+                };
+                send_response(
+                    stream,
+                    "200 OK",
+                    "application/json; charset=utf-8",
+                    "",
+                    body,
+                    keep_alive,
+                )
             }
             Err(e) => {
                 let msg = format!("Bad request: {e}");
-                send_response(stream, "400 Bad Request", "text/plain", "", msg.as_bytes(), keep_alive)
+                send_response(
+                    stream,
+                    "400 Bad Request",
+                    "text/plain",
+                    "",
+                    msg.as_bytes(),
+                    keep_alive,
+                )
             }
         };
     }
@@ -471,7 +489,11 @@ fn dispatch_request(
                 }
             };
             return if let Some(bytes) = tile_opt {
-                let body = if method == "HEAD" { &[][..] } else { &bytes[..] };
+                let body = if method == "HEAD" {
+                    &[][..]
+                } else {
+                    &bytes[..]
+                };
                 send_response(
                     stream,
                     "200 OK",
@@ -505,7 +527,11 @@ fn dispatch_request(
                         } else {
                             "Cache-Control: public, max-age=3600\r\n"
                         };
-                        let body = if method == "HEAD" { &[][..] } else { &bytes[..] };
+                        let body = if method == "HEAD" {
+                            &[][..]
+                        } else {
+                            &bytes[..]
+                        };
                         send_response(
                             stream,
                             "200 OK",
@@ -527,7 +553,10 @@ fn dispatch_request(
             }
         }
 
-        if path == "/api/parcelle/search" || path == "/api/parcelle/reverse" || path == "/api/parcelle/detail" {
+        if path == "/api/parcelle/search"
+            || path == "/api/parcelle/reverse"
+            || path == "/api/parcelle/detail"
+        {
             let result: Result<String> = if path == "/api/parcelle/search" {
                 let q = query_param(query, "q").unwrap_or_default();
                 let limit = query_param(query, "limit")
@@ -536,20 +565,24 @@ fn dispatch_request(
                 cad.search(&q, limit).map(|hits| {
                     format!(
                         "{{\"results\":[{}]}}",
-                        hits.iter().map(parcel_hit_json).collect::<Vec<_>>().join(",")
+                        hits.iter()
+                            .map(parcel_hit_json)
+                            .collect::<Vec<_>>()
+                            .join(",")
                     )
                 })
             } else if path == "/api/parcelle/reverse" {
                 let num = |k: &str| query_param(query, k).and_then(|v| v.parse::<f64>().ok());
                 match (num("lon"), num("lat")) {
-                    (Some(lon), Some(lat)) if lon.is_finite() && lat.is_finite() => cad
-                        .reverse(lon, lat)
-                        .map(|p| {
+                    (Some(lon), Some(lat)) if lon.is_finite() && lat.is_finite() => {
+                        cad.reverse(lon, lat).map(|p| {
                             format!(
                                 "{{\"parcel\":{}}}",
-                                p.map(|p| parcel_hit_json(&p)).unwrap_or_else(|| "null".to_string())
+                                p.map(|p| parcel_hit_json(&p))
+                                    .unwrap_or_else(|| "null".to_string())
                             )
-                        }),
+                        })
+                    }
                     _ => Err(anyhow!("Expected numeric lon & lat query parameters")),
                 }
             } else {
@@ -569,12 +602,30 @@ fn dispatch_request(
             };
             return match result {
                 Ok(json) => {
-                    let body = if method == "HEAD" { &[][..] } else { json.as_bytes() };
-                    send_response(stream, "200 OK", "application/json; charset=utf-8", "", body, keep_alive)
+                    let body = if method == "HEAD" {
+                        &[][..]
+                    } else {
+                        json.as_bytes()
+                    };
+                    send_response(
+                        stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        "",
+                        body,
+                        keep_alive,
+                    )
                 }
                 Err(e) => {
                     let msg = format!("Bad request: {e}");
-                    send_response(stream, "400 Bad Request", "text/plain", "", msg.as_bytes(), keep_alive)
+                    send_response(
+                        stream,
+                        "400 Bad Request",
+                        "text/plain",
+                        "",
+                        msg.as_bytes(),
+                        keep_alive,
+                    )
                 }
             };
         }
@@ -618,8 +669,9 @@ fn dispatch_request(
 
         if rel == "tileset.json" {
             let json_res: Result<String> = match src3d {
-                ServeSource::Dir(dir) => std::fs::read_to_string(dir.join("tileset.json"))
-                    .map_err(|e| anyhow!("{e}")),
+                ServeSource::Dir(dir) => {
+                    std::fs::read_to_string(dir.join("tileset.json")).map_err(|e| anyhow!("{e}"))
+                }
                 ServeSource::Sqlite {
                     pool,
                     cached_root_json,
@@ -633,7 +685,11 @@ fn dispatch_request(
             };
             return match json_res {
                 Ok(json) => {
-                    let body = if method == "HEAD" { &[][..] } else { json.as_bytes() };
+                    let body = if method == "HEAD" {
+                        &[][..]
+                    } else {
+                        json.as_bytes()
+                    };
                     send_response(stream, "200 OK", "application/json", "", body, keep_alive)
                 }
                 Err(_) => send_response(
@@ -661,8 +717,19 @@ fn dispatch_request(
                 } else {
                     "Cache-Control: public, max-age=3600\r\n"
                 };
-                let body = if method == "HEAD" { &[][..] } else { &bytes[..] };
-                send_response(stream, "200 OK", "application/json", extra, body, keep_alive)
+                let body = if method == "HEAD" {
+                    &[][..]
+                } else {
+                    &bytes[..]
+                };
+                send_response(
+                    stream,
+                    "200 OK",
+                    "application/json",
+                    extra,
+                    body,
+                    keep_alive,
+                )
             } else {
                 send_response(
                     stream,
@@ -689,7 +756,11 @@ fn dispatch_request(
                 } else {
                     "Cache-Control: public, max-age=3600\r\n"
                 };
-                let body = if method == "HEAD" { &[][..] } else { &bytes[..] };
+                let body = if method == "HEAD" {
+                    &[][..]
+                } else {
+                    &bytes[..]
+                };
                 send_response(
                     stream,
                     "200 OK",
@@ -713,8 +784,9 @@ fn dispatch_request(
 
     if path == "/layer.json" || path == "/tiles/layer.json" {
         let json_res: Result<String> = match source {
-            ServeSource::Dir(dir) => std::fs::read_to_string(dir.join("layer.json"))
-                .map_err(|e| anyhow!("{e}")),
+            ServeSource::Dir(dir) => {
+                std::fs::read_to_string(dir.join("layer.json")).map_err(|e| anyhow!("{e}"))
+            }
             ServeSource::Sqlite {
                 pool,
                 cached_root_json,
@@ -728,7 +800,11 @@ fn dispatch_request(
         };
         return match json_res {
             Ok(json) => {
-                let body = if method == "HEAD" { &[][..] } else { json.as_bytes() };
+                let body = if method == "HEAD" {
+                    &[][..]
+                } else {
+                    json.as_bytes()
+                };
                 send_response(stream, "200 OK", "application/json", "", body, keep_alive)
             }
             Err(_) => send_response(
@@ -748,9 +824,7 @@ fn dispatch_request(
                 let p = dir.join(format!("{z}/{x}/{y}.terrain"));
                 std::fs::read(p).ok()
             }
-            ServeSource::Sqlite { pool, .. } => {
-                pool.get().ok().and_then(|r| r.get_tile(z, x, y))
-            }
+            ServeSource::Sqlite { pool, .. } => pool.get().ok().and_then(|r| r.get_tile(z, x, y)),
         };
 
         return if let Some(bytes) = tile_opt {
@@ -760,7 +834,11 @@ fn dispatch_request(
             } else {
                 "Cache-Control: public, max-age=3600\r\n"
             };
-            let body = if method == "HEAD" { &[][..] } else { &bytes[..] };
+            let body = if method == "HEAD" {
+                &[][..]
+            } else {
+                &bytes[..]
+            };
             send_response(
                 stream,
                 "200 OK",
@@ -781,7 +859,14 @@ fn dispatch_request(
         };
     }
 
-    send_response(stream, "404 Not Found", "text/plain", "", b"Not Found", keep_alive)
+    send_response(
+        stream,
+        "404 Not Found",
+        "text/plain",
+        "",
+        b"Not Found",
+        keep_alive,
+    )
 }
 
 fn open_serve_source(path: &Path, label: &str, is_3dtiles: bool) -> Result<ServeSource> {
@@ -798,7 +883,10 @@ fn open_serve_source(path: &Path, label: &str, is_3dtiles: bool) -> Result<Serve
     } else if path.is_file() {
         Some(path.to_path_buf())
     } else {
-        return Err(anyhow!("{label} source '{}' does not exist", path.display()));
+        return Err(anyhow!(
+            "{label} source '{}' does not exist",
+            path.display()
+        ));
     };
 
     if let Some(db) = sqlite_path {
@@ -856,7 +944,10 @@ fn open_imagery_source(path: &Path) -> Result<ImageryServeSource> {
     } else if path.is_file() {
         Some(path.to_path_buf())
     } else {
-        return Err(anyhow!("Imagery source '{}' does not exist", path.display()));
+        return Err(anyhow!(
+            "Imagery source '{}' does not exist",
+            path.display()
+        ));
     };
 
     if let Some(db) = sqlite_path {
@@ -864,7 +955,9 @@ fn open_imagery_source(path: &Path) -> Result<ImageryServeSource> {
         let (count, meta) = {
             let r = pool.get()?;
             let count = r.tile_count();
-            let raw_fmt = r.get_metadata("format").unwrap_or_else(|| "webp".to_string());
+            let raw_fmt = r
+                .get_metadata("format")
+                .unwrap_or_else(|| "webp".to_string());
             let (ext, mime) = imagery_ext_and_mime(&raw_fmt);
             let projection = r
                 .get_metadata("projection")
@@ -1054,7 +1147,11 @@ pub fn run_server(
     let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let mut cfg_parts: Vec<String> = Vec::new();
     if let (Some(u), Some(l)) = (wms_url, wms_layer) {
-        cfg_parts.push(format!("\"wmsUrl\":\"{}\",\"wmsLayer\":\"{}\"", esc(u), esc(l)));
+        cfg_parts.push(format!(
+            "\"wmsUrl\":\"{}\",\"wmsLayer\":\"{}\"",
+            esc(u),
+            esc(l)
+        ));
     }
     if let Some(ref img) = imagery {
         let b = img.meta.bounds;
@@ -1125,7 +1222,9 @@ pub fn run_server(
         );
     }
     if geocoder.is_some() {
-        println!("  Geocoder API       : http://{addr}/api/geocode?q=... | /api/reverse?lon=..&lat=..");
+        println!(
+            "  Geocoder API       : http://{addr}/api/geocode?q=... | /api/reverse?lon=..&lat=.."
+        );
     }
     if let Some(ref cad) = cadastre {
         println!(

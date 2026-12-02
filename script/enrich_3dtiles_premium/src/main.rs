@@ -81,7 +81,13 @@ impl PremiumLinks {
         for entry in std::fs::read_dir(root)? {
             let entry = entry?;
             let path = entry.path();
-            if path.is_dir() && path.file_name().unwrap().to_string_lossy().starts_with("ADRESSE-PREMIUM") {
+            if path.is_dir()
+                && path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("ADRESSE-PREMIUM")
+            {
                 dept_dirs.push(path);
             }
         }
@@ -97,7 +103,10 @@ impl PremiumLinks {
             adr_to_parcelle.len(),
             adr_to_batiment.len()
         ));
-        Ok(Self { adr_to_parcelle, adr_to_batiment })
+        Ok(Self {
+            adr_to_parcelle,
+            adr_to_batiment,
+        })
     }
 
     fn load_dept_links(
@@ -161,7 +170,13 @@ impl PremiumLinks {
         unsafe {
             gdal_sys::GDALAllRegister();
             let c_path = std::ffi::CString::new(path.to_str().unwrap())?;
-            let ds = gdal_sys::GDALOpenEx(c_path.as_ptr(), 0, std::ptr::null(), std::ptr::null(), std::ptr::null());
+            let ds = gdal_sys::GDALOpenEx(
+                c_path.as_ptr(),
+                0,
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+            );
             if ds.is_null() {
                 return Ok(()); // Skip unreadable
             }
@@ -226,7 +241,13 @@ impl PremiumLinks {
         unsafe {
             gdal_sys::GDALAllRegister();
             let c_path = std::ffi::CString::new(path.to_str().unwrap())?;
-            let ds = gdal_sys::GDALOpenEx(c_path.as_ptr(), 0, std::ptr::null(), std::ptr::null(), std::ptr::null());
+            let ds = gdal_sys::GDALOpenEx(
+                c_path.as_ptr(),
+                0,
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+            );
             if ds.is_null() {
                 return Ok(());
             }
@@ -292,7 +313,13 @@ impl PremiumLinks {
         unsafe {
             gdal_sys::GDALAllRegister();
             let c_path = std::ffi::CString::new(path.to_str().unwrap())?;
-            let ds = gdal_sys::GDALOpenEx(c_path.as_ptr(), 0, std::ptr::null(), std::ptr::null(), std::ptr::null());
+            let ds = gdal_sys::GDALOpenEx(
+                c_path.as_ptr(),
+                0,
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+            );
             if ds.is_null() {
                 return Ok(());
             }
@@ -360,8 +387,14 @@ struct AddressInfo {
 
 // --------------------------------------------------------------------------- BDTOPO addresses
 
-fn load_bdtopo_addresses(path: &Path, links: &PremiumLinks) -> Result<HashMap<String, AddressInfo>> {
-    log(&format!("Loading BDTOPO addresses from {}…", path.display()));
+fn load_bdtopo_addresses(
+    path: &Path,
+    links: &PremiumLinks,
+) -> Result<HashMap<String, AddressInfo>> {
+    log(&format!(
+        "Loading BDTOPO addresses from {}…",
+        path.display()
+    ));
     let reader = ParquetRecordBatchReaderBuilder::try_new(std::fs::File::open(path)?)?
         .with_batch_size(100_000)
         .build()?;
@@ -373,43 +406,68 @@ fn load_bdtopo_addresses(path: &Path, links: &PremiumLinks) -> Result<HashMap<St
         let batch = batch?;
         let n = batch.num_rows();
 
-        let cleabs_arr = batch.column_by_name("cleabs")
+        let cleabs_arr = batch
+            .column_by_name("cleabs")
             .or_else(|| batch.column_by_name("identifiant_adresse"))
             .ok_or_else(|| anyhow!("No cleabs/identifiant_adresse column"))?
-            .as_any().downcast_ref::<arrow::array::StringArray>().unwrap();
+            .as_any()
+            .downcast_ref::<arrow::array::StringArray>()
+            .unwrap();
 
-        let numero_arr = batch.column_by_name("numero")
+        let numero_arr = batch
+            .column_by_name("numero")
             .ok_or_else(|| anyhow!("No numero column"))?
-            .as_any().downcast_ref::<arrow::array::Int32Array>().unwrap();
+            .as_any()
+            .downcast_ref::<arrow::array::Int32Array>()
+            .unwrap();
 
-        let suffixe_arr = batch.column_by_name("suffixe")
+        let suffixe_arr = batch
+            .column_by_name("suffixe")
             .ok_or_else(|| anyhow!("No suffixe column"))?
-            .as_any().downcast_ref::<arrow::array::StringArray>().unwrap();
+            .as_any()
+            .downcast_ref::<arrow::array::StringArray>()
+            .unwrap();
 
-        let nom_voie_arr = batch.column_by_name("nom_voie")
+        let nom_voie_arr = batch
+            .column_by_name("nom_voie")
             .ok_or_else(|| anyhow!("No nom_voie column"))?
-            .as_any().downcast_ref::<arrow::array::StringArray>().unwrap();
+            .as_any()
+            .downcast_ref::<arrow::array::StringArray>()
+            .unwrap();
 
-        let lieu_dit_arr = batch.column_by_name("lieu_dit")
+        let lieu_dit_arr = batch
+            .column_by_name("lieu_dit")
             .ok_or_else(|| anyhow!("No lieu_dit column"))?
-            .as_any().downcast_ref::<arrow::array::StringArray>().unwrap();
+            .as_any()
+            .downcast_ref::<arrow::array::StringArray>()
+            .unwrap();
 
-        let nom_commune_arr = batch.column_by_name("nom_commune")
+        let nom_commune_arr = batch
+            .column_by_name("nom_commune")
             .ok_or_else(|| anyhow!("No nom_commune column"))?
-            .as_any().downcast_ref::<arrow::array::StringArray>().unwrap();
+            .as_any()
+            .downcast_ref::<arrow::array::StringArray>()
+            .unwrap();
 
-        let insee_commune_arr = batch.column_by_name("insee_commune")
+        let insee_commune_arr = batch
+            .column_by_name("insee_commune")
             .ok_or_else(|| anyhow!("No insee_commune column"))?
-            .as_any().downcast_ref::<arrow::array::StringArray>().unwrap();
+            .as_any()
+            .downcast_ref::<arrow::array::StringArray>()
+            .unwrap();
 
-        let geom_arr = batch.column_by_name("geom")
+        let geom_arr = batch
+            .column_by_name("geom")
             .ok_or_else(|| anyhow!("No geom column"))?
-            .as_any().downcast_ref::<arrow::array::BinaryArray>().unwrap();
+            .as_any()
+            .downcast_ref::<arrow::array::BinaryArray>()
+            .unwrap();
 
         for i in 0..n {
             let id = cleabs_arr.value(i).to_string();
             // Only keep addresses that have links in ADRESSE-PREMIUM
-            if !links.adr_to_parcelle.contains_key(&id) && !links.adr_to_batiment.contains_key(&id) {
+            if !links.adr_to_parcelle.contains_key(&id) && !links.adr_to_batiment.contains_key(&id)
+            {
                 continue;
             }
 
@@ -423,14 +481,30 @@ fn load_bdtopo_addresses(path: &Path, links: &PremiumLinks) -> Result<HashMap<St
             let geom = geom_arr.value(i);
             let _ = wkb_point(geom); // validate geometry
 
-            let full_num = if numero == 0 { String::new() } else {
+            let full_num = if numero == 0 {
+                String::new()
+            } else {
                 let mut s = numero.to_string();
-                if !suffixe.is_empty() { s.push(' '); s.push_str(suffixe); }
+                if !suffixe.is_empty() {
+                    s.push(' ');
+                    s.push_str(suffixe);
+                }
                 s
             };
-            let street = if nom_voie.is_empty() { lieu_dit } else { nom_voie };
-            let label = [full_num, street.to_string(), format!("{} {}", insee_commune, nom_commune)]
-                .into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+            let street = if nom_voie.is_empty() {
+                lieu_dit
+            } else {
+                nom_voie
+            };
+            let label = [
+                full_num,
+                street.to_string(),
+                format!("{} {}", insee_commune, nom_commune),
+            ]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
 
             addresses.insert(id, AddressInfo { label });
             total += 1;
@@ -448,11 +522,19 @@ fn wkb_point(b: &[u8]) -> (f64, f64) {
     let le = b[0] == 1;
     let rd32 = |s: &[u8]| {
         let a = [s[0], s[1], s[2], s[3]];
-        if le { u32::from_le_bytes(a) } else { u32::from_be_bytes(a) }
+        if le {
+            u32::from_le_bytes(a)
+        } else {
+            u32::from_be_bytes(a)
+        }
     };
     let rd64 = |s: &[u8]| {
         let a: [u8; 8] = s[..8].try_into().unwrap();
-        if le { f64::from_le_bytes(a) } else { f64::from_be_bytes(a) }
+        if le {
+            f64::from_le_bytes(a)
+        } else {
+            f64::from_be_bytes(a)
+        }
     };
     let gtype = rd32(&b[1..5]) & 0xFFFF;
     if gtype % 1000 != 1 {
@@ -483,22 +565,40 @@ impl Archive {
         let con = if path.is_dir() {
             None
         } else {
-            let fl = if writable { OpenFlags::SQLITE_OPEN_READ_WRITE } else { OpenFlags::SQLITE_OPEN_READ_ONLY };
-            Some(Connection::open_with_flags(path, fl | OpenFlags::SQLITE_OPEN_NO_MUTEX)?)
+            let fl = if writable {
+                OpenFlags::SQLITE_OPEN_READ_WRITE
+            } else {
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+            };
+            Some(Connection::open_with_flags(
+                path,
+                fl | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?)
         };
-        Ok(Archive { path: path.to_path_buf(), con })
+        Ok(Archive {
+            path: path.to_path_buf(),
+            con,
+        })
     }
     fn is_dir(&self) -> bool {
         self.con.is_none()
     }
     fn root_tileset(&self) -> Result<Value> {
         match &self.con {
-            None => Ok(serde_json::from_slice(&std::fs::read(self.path.join("tileset.json"))?)?),
+            None => Ok(serde_json::from_slice(&std::fs::read(
+                self.path.join("tileset.json"),
+            )?)?),
             Some(c) => {
                 let s: Option<String> = c
-                    .query_row("SELECT value FROM metadata WHERE name = 'tileset.json'", [], |r| r.get(0))
+                    .query_row(
+                        "SELECT value FROM metadata WHERE name = 'tileset.json'",
+                        [],
+                        |r| r.get(0),
+                    )
                     .optional()?;
-                let s = s.ok_or_else(|| anyhow!("'{}' has no tileset.json metadata", self.path.display()))?;
+                let s = s.ok_or_else(|| {
+                    anyhow!("'{}' has no tileset.json metadata", self.path.display())
+                })?;
                 Ok(serde_json::from_str(&s)?)
             }
         }
@@ -507,7 +607,9 @@ impl Archive {
         let data = match &self.con {
             None => std::fs::read(self.path.join(uri)).ok(),
             Some(c) => c
-                .query_row("SELECT data FROM subtilesets WHERE uri = ?", [uri], |r| r.get::<_, Vec<u8>>(0))
+                .query_row("SELECT data FROM subtilesets WHERE uri = ?", [uri], |r| {
+                    r.get::<_, Vec<u8>>(0)
+                })
                 .optional()?,
         };
         match data {
@@ -555,15 +657,25 @@ fn normpath(p: &str) -> String {
             c => out.push(c),
         }
     }
-    if out.is_empty() { ".".into() } else { out.join("/") }
+    if out.is_empty() {
+        ".".into()
+    } else {
+        out.join("/")
+    }
 }
 
 fn join(base: &str, uri: &str) -> String {
-    if base.is_empty() { normpath(uri) } else { normpath(&format!("{base}/{uri}")) }
+    if base.is_empty() {
+        normpath(uri)
+    } else {
+        normpath(&format!("{base}/{uri}"))
+    }
 }
 
 fn dirname(p: &str) -> String {
-    p.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default()
+    p.rsplit_once('/')
+        .map(|(d, _)| d.to_string())
+        .unwrap_or_default()
 }
 
 // --------------------------------------------------------------------------- GLB helpers
@@ -575,7 +687,11 @@ struct Glb {
 }
 
 fn u32_at(d: &[u8], o: usize) -> Result<u32> {
-    Ok(u32::from_le_bytes(d.get(o..o + 4).ok_or_else(|| anyhow!("truncated GLB"))?.try_into()?))
+    Ok(u32::from_le_bytes(
+        d.get(o..o + 4)
+            .ok_or_else(|| anyhow!("truncated GLB"))?
+            .try_into()?,
+    ))
 }
 
 fn parse_glb(raw: Vec<u8>) -> Result<Glb> {
@@ -584,16 +700,24 @@ fn parse_glb(raw: Vec<u8>) -> Result<Glb> {
         bail!("not a GLB");
     }
     let jlen = u32_at(&data, 12)? as usize;
-    let gltf: Value = serde_json::from_slice(data.get(20..20 + jlen).ok_or_else(|| anyhow!("truncated GLB"))?)?;
+    let gltf: Value = serde_json::from_slice(
+        data.get(20..20 + jlen)
+            .ok_or_else(|| anyhow!("truncated GLB"))?,
+    )?;
     let off = 20 + jlen;
     let blen = u32_at(&data, off)? as usize;
-    let bin = data.get(off + 8..off + 8 + blen).ok_or_else(|| anyhow!("truncated GLB"))?.to_vec();
+    let bin = data
+        .get(off + 8..off + 8 + blen)
+        .ok_or_else(|| anyhow!("truncated GLB"))?
+        .to_vec();
     Ok(Glb { gltf, bin, gz })
 }
 
 fn read_accessor(g: &Glb, idx: usize) -> Result<(Vec<f64>, usize)> {
     let acc = &g.gltf["accessors"][idx];
-    let bv = &g.gltf["bufferViews"][acc["bufferView"].as_u64().ok_or_else(|| anyhow!("no bufferView"))? as usize];
+    let bv = &g.gltf["bufferViews"][acc["bufferView"]
+        .as_u64()
+        .ok_or_else(|| anyhow!("no bufferView"))? as usize];
     let ncomp = match acc["type"].as_str() {
         Some("SCALAR") => 1,
         Some("VEC2") => 2,
@@ -602,7 +726,8 @@ fn read_accessor(g: &Glb, idx: usize) -> Result<(Vec<f64>, usize)> {
         t => bail!("unsupported accessor type {t:?}"),
     };
     let count = acc["count"].as_u64().unwrap_or(0) as usize * ncomp;
-    let start = (bv["byteOffset"].as_u64().unwrap_or(0) + acc["byteOffset"].as_u64().unwrap_or(0)) as usize;
+    let start =
+        (bv["byteOffset"].as_u64().unwrap_or(0) + acc["byteOffset"].as_u64().unwrap_or(0)) as usize;
     let (size, f): (usize, fn(&[u8]) -> f64) = match acc["componentType"].as_u64() {
         Some(5120) => (1, |b| b[0] as i8 as f64),
         Some(5121) => (1, |b| b[0] as f64),
@@ -612,13 +737,21 @@ fn read_accessor(g: &Glb, idx: usize) -> Result<(Vec<f64>, usize)> {
         Some(5126) => (4, |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64),
         t => bail!("unsupported componentType {t:?}"),
     };
-    let bytes = g.bin.get(start..start + count * size).ok_or_else(|| anyhow!("accessor out of range"))?;
+    let bytes = g
+        .bin
+        .get(start..start + count * size)
+        .ok_or_else(|| anyhow!("accessor out of range"))?;
     Ok((bytes.chunks_exact(size).map(f).collect(), ncomp))
 }
 
 fn add_address_property(raw: Vec<u8>, labels: &[String]) -> Result<Vec<u8>> {
-    let Glb { mut gltf, mut bin, gz } = parse_glb(raw)?;
-    let count = gltf["extensions"]["EXT_structural_metadata"]["propertyTables"][0]["count"].as_u64();
+    let Glb {
+        mut gltf,
+        mut bin,
+        gz,
+    } = parse_glb(raw)?;
+    let count =
+        gltf["extensions"]["EXT_structural_metadata"]["propertyTables"][0]["count"].as_u64();
     if count != Some(labels.len() as u64) {
         bail!("feature count mismatch");
     }
@@ -628,7 +761,9 @@ fn add_address_property(raw: Vec<u8>, labels: &[String]) -> Result<Vec<u8>> {
         }
         let off = bin.len();
         bin.extend_from_slice(if payload.is_empty() { &[0] } else { payload });
-        let bvs = gltf["bufferViews"].as_array_mut().ok_or_else(|| anyhow!("no bufferViews"))?;
+        let bvs = gltf["bufferViews"]
+            .as_array_mut()
+            .ok_or_else(|| anyhow!("no bufferViews"))?;
         bvs.push(json!({"buffer": 0, "byteOffset": off, "byteLength": payload.len().max(1)}));
         Ok(bvs.len() - 1)
     };
@@ -645,9 +780,13 @@ fn add_address_property(raw: Vec<u8>, labels: &[String]) -> Result<Vec<u8>> {
         bin.push(0);
     }
     let ext = &mut gltf["extensions"]["EXT_structural_metadata"];
-    let cls = ext["propertyTables"][0]["class"].as_str().ok_or_else(|| anyhow!("no class"))?.to_string();
+    let cls = ext["propertyTables"][0]["class"]
+        .as_str()
+        .ok_or_else(|| anyhow!("no class"))?
+        .to_string();
     ext["schema"]["classes"][&cls]["properties"]["address"] = json!({"type": "STRING"});
-    ext["propertyTables"][0]["properties"]["address"] = json!({"values": bv_vals, "stringOffsets": bv_offs});
+    ext["propertyTables"][0]["properties"]["address"] =
+        json!({"values": bv_vals, "stringOffsets": bv_offs});
     gltf["buffers"][0]["byteLength"] = json!(bin.len());
 
     let mut js = serde_json::to_vec(&gltf)?;
@@ -675,8 +814,17 @@ fn add_address_property(raw: Vec<u8>, labels: &[String]) -> Result<Vec<u8>> {
 // --------------------------------------------------------------------------- Collect tile centers & building IDs
 
 fn collect_tile_centers(arc: &Archive) -> Result<HashMap<Key, [f64; 3]>> {
-    fn walk(arc: &Archive, node: &Value, base: &str, out: &mut HashMap<Key, [f64; 3]>) -> Result<()> {
-        if let Some(uri) = node.get("content").and_then(|c| c.get("uri")).and_then(|u| u.as_str()) {
+    fn walk(
+        arc: &Archive,
+        node: &Value,
+        base: &str,
+        out: &mut HashMap<Key, [f64; 3]>,
+    ) -> Result<()> {
+        if let Some(uri) = node
+            .get("content")
+            .and_then(|c| c.get("uri"))
+            .and_then(|u| u.as_str())
+        {
             let full = join(base, uri);
             if uri.ends_with(".json") {
                 if let Some(sub) = arc.subtileset(&full)? {
@@ -713,18 +861,24 @@ fn extract_building_ids(raw: Vec<u8>, _center: [f64; 3]) -> Result<(Vec<String>,
     let prim = &g.gltf["meshes"][0]["primitives"][0];
 
     // Get _FEATURE_ID_0 for feature IDs
-    let iff = prim["attributes"]["_FEATURE_ID_0"].as_u64().ok_or_else(|| anyhow!("no _FEATURE_ID_0"))? as usize;
+    let iff = prim["attributes"]["_FEATURE_ID_0"]
+        .as_u64()
+        .ok_or_else(|| anyhow!("no _FEATURE_ID_0"))? as usize;
     let (fid_raw, _) = read_accessor(&g, iff)?;
     let fids: Vec<u32> = fid_raw.iter().map(|&v| v as u32).collect();
 
     // Get BATIMENT ID from property table
     let ext = &g.gltf["extensions"]["EXT_structural_metadata"];
     let prop_table = &ext["propertyTables"][0];
-    let bat_id_prop = prop_table["properties"].get("ID").or_else(|| prop_table["properties"].get("id"));
+    let bat_id_prop = prop_table["properties"]
+        .get("ID")
+        .or_else(|| prop_table["properties"].get("id"));
 
     if bat_id_prop.is_none() {
         // Try to find building ID property
-        let props = prop_table["properties"].as_object().ok_or_else(|| anyhow!("no properties"))?;
+        let props = prop_table["properties"]
+            .as_object()
+            .ok_or_else(|| anyhow!("no properties"))?;
         for (k, _v) in props {
             if k.to_lowercase().contains("bat") || k.to_lowercase().contains("id") {
                 // Check if this is the building ID
@@ -734,8 +888,12 @@ fn extract_building_ids(raw: Vec<u8>, _center: [f64; 3]) -> Result<(Vec<String>,
     }
 
     let bat_id_prop = bat_id_prop.unwrap();
-    let bat_vals_bv = bat_id_prop["values"].as_u64().ok_or_else(|| anyhow!("no values bv"))? as usize;
-    let bat_offs_bv = bat_id_prop["stringOffsets"].as_u64().ok_or_else(|| anyhow!("no stringOffsets bv"))? as usize;
+    let bat_vals_bv = bat_id_prop["values"]
+        .as_u64()
+        .ok_or_else(|| anyhow!("no values bv"))? as usize;
+    let bat_offs_bv = bat_id_prop["stringOffsets"]
+        .as_u64()
+        .ok_or_else(|| anyhow!("no stringOffsets bv"))? as usize;
 
     let bat_vals_view = &g.gltf["bufferViews"][bat_vals_bv];
     let bat_offs_view = &g.gltf["bufferViews"][bat_offs_bv];
@@ -748,7 +906,12 @@ fn extract_building_ids(raw: Vec<u8>, _center: [f64; 3]) -> Result<(Vec<String>,
     let bat_vals_bytes = &g.bin[bat_vals_start..bat_vals_start + bat_vals_len];
     let bat_offs_bytes = &g.bin[bat_offs_start..bat_offs_start + bat_offs_len];
 
-    let offsets: Vec<u32> = bat_offs_bytes.as_chunks::<4>().0.iter().map(|&c| u32::from_le_bytes(c)).collect();
+    let offsets: Vec<u32> = bat_offs_bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| u32::from_le_bytes(c))
+        .collect();
     let n = offsets.len() - 1;
 
     let mut building_ids = Vec::with_capacity(n);
@@ -783,9 +946,17 @@ fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    let jobs = args.jobs.unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4));
-    unsafe { libc::nice(5); }
-    rayon::ThreadPoolBuilder::new().num_threads(jobs).build_global()?;
+    let jobs = args.jobs.unwrap_or_else(|| {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+    });
+    unsafe {
+        libc::nice(5);
+    }
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(jobs)
+        .build_global()?;
 
     let src = &args.input;
     let ban_path = &args.adresses_ban;
@@ -839,7 +1010,10 @@ fn main() -> Result<()> {
         .flatten()
         .collect();
     println!();
-    log(&format!("Found building IDs in {} tiles", tile_building_ids.len()));
+    log(&format!(
+        "Found building IDs in {} tiles",
+        tile_building_ids.len()
+    ));
 
     // 5. Match addresses to buildings via ADRESSE-PREMIUM links
     let mut building_to_address: HashMap<String, String> = HashMap::new();
@@ -859,7 +1033,10 @@ fn main() -> Result<()> {
             }
         }
     }
-    log(&format!("Matched {} buildings to addresses", building_to_address.len()));
+    log(&format!(
+        "Matched {} buildings to addresses",
+        building_to_address.len()
+    ));
 
     // 6. Output target
     let dst = if args.in_place {
@@ -867,13 +1044,20 @@ fn main() -> Result<()> {
     } else {
         let d = args.output.clone().unwrap_or_else(|| {
             let stem = src.file_stem().unwrap_or_default().to_string_lossy();
-            let ext = src.extension().map(|x| format!(".{}", x.to_string_lossy())).unwrap_or_default();
+            let ext = src
+                .extension()
+                .map(|x| format!(".{}", x.to_string_lossy()))
+                .unwrap_or_default();
             src.with_file_name(format!("{stem}_premium{ext}"))
         });
         if d.exists() {
             bail!("Output '{}' already exists", d.display());
         }
-        log(&format!("Copying '{}' -> '{}'…", src.display(), d.display()));
+        log(&format!(
+            "Copying '{}' -> '{}'…",
+            src.display(),
+            d.display()
+        ));
         if arc.is_dir() {
             copy_dir(src, &d)?;
         } else {
@@ -894,7 +1078,9 @@ fn main() -> Result<()> {
                 let a = Archive::open(src, false)?;
                 let mut out = Vec::new();
                 for (key, building_ids) in chunk {
-                    let Some(raw) = a.get_tile(*key)? else { continue };
+                    let Some(raw) = a.get_tile(*key)? else {
+                        continue;
+                    };
                     let mut labels = vec![String::new(); building_ids.len()];
                     for (i, bat_id) in building_ids.iter().enumerate() {
                         if let Some(addr_label) = building_to_address.get(bat_id) {
@@ -922,7 +1108,10 @@ fn main() -> Result<()> {
             out_arc.update_tile(*key, data.clone())?;
         }
         written += res.len();
-        print!("\r  pass 2: {written}/{} tiles rewritten", tile_building_ids.len());
+        print!(
+            "\r  pass 2: {written}/{} tiles rewritten",
+            tile_building_ids.len()
+        );
         std::io::stdout().flush().ok();
     }
     println!();
@@ -935,7 +1124,11 @@ fn main() -> Result<()> {
         c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     }
 
-    log(&format!("Done in {:.1} s -> '{}'", t0.elapsed().as_secs_f64(), dst.display()));
+    log(&format!(
+        "Done in {:.1} s -> '{}'",
+        t0.elapsed().as_secs_f64(),
+        dst.display()
+    ));
     log(&format!(
         "View it with: cesium-viewer <terrain> --tiles3d {} --geocoder <addresses.sqlite>",
         dst.display()

@@ -62,7 +62,10 @@ fn extract_dept_from_path(p: &Path) -> Option<String> {
     for comp in p.components() {
         let s = comp.as_os_str().to_string_lossy().to_ascii_uppercase();
         if let Some((_, rest)) = s.split_once("_D") {
-            let code: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            let code: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric())
+                .collect();
             if code.len() == 3 {
                 return Some(code);
             }
@@ -76,7 +79,9 @@ fn find_shapefiles(dir: &Path, target_stem: &str, out: &mut Vec<PathBuf>) -> Res
         let p = e?.path();
         if p.is_dir() {
             find_shapefiles(&p, target_stem, out)?;
-        } else if p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("shp"))
+        } else if p
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("shp"))
             && p.file_stem()
                 .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(target_stem))
         {
@@ -92,13 +97,17 @@ fn main() -> Result<()> {
         bail!("Input '{}' is not a directory", args.input.display());
     }
     if let Some(j) = args.jobs {
-        rayon::ThreadPoolBuilder::new().num_threads(j.max(1)).build_global()?;
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(j.max(1))
+            .build_global()?;
     }
 
-    let wanted_depts: Option<HashSet<String>> = args
-        .dept
-        .as_ref()
-        .map(|s| s.split(',').filter(|x| !x.trim().is_empty()).map(normalize_dept).collect());
+    let wanted_depts: Option<HashSet<String>> = args.dept.as_ref().map(|s| {
+        s.split(',')
+            .filter(|x| !x.trim().is_empty())
+            .map(normalize_dept)
+            .collect()
+    });
 
     let mut shps = Vec::new();
     find_shapefiles(&args.input, &args.layer, &mut shps)?;
@@ -118,21 +127,36 @@ fn main() -> Result<()> {
         .collect();
 
     if selected.is_empty() {
-        bail!("No '{}.SHP' files matched in '{}'", args.layer, args.input.display());
+        bail!(
+            "No '{}.SHP' files matched in '{}'",
+            args.layer,
+            args.input.display()
+        );
     }
-    log(&format!("Matched {} departmental {}.SHP file(s).", selected.len(), args.layer));
+    log(&format!(
+        "Matched {} departmental {}.SHP file(s).",
+        selected.len(),
+        args.layer
+    ));
 
     match args.mode {
         Mode::Symlinks => {
             std::fs::create_dir_all(&args.output)?;
             let mut linked = 0usize;
             for (idx, (dept, shp)) in selected.iter().enumerate() {
-                let stem = shp.file_stem().and_then(|s| s.to_str()).unwrap_or("PARCELLE");
+                let stem = shp
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("PARCELLE");
                 let parent = shp.parent().unwrap_or_else(|| Path::new("."));
                 let out_stem = format!("{stem}_D{dept}_{idx:03}");
                 for entry in std::fs::read_dir(parent)? {
                     let src = entry?.path();
-                    if src.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case(stem)) {
+                    if src
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| s.eq_ignore_ascii_case(stem))
+                    {
                         let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("");
                         let dst = args.output.join(format!("{out_stem}.{ext}"));
                         if dst.exists() || dst.is_symlink() {
@@ -154,14 +178,24 @@ fn main() -> Result<()> {
             ));
         }
         Mode::Gpkg | Mode::Parquet => {
-            let tmp_dir = std::env::temp_dir().join(format!("prep_parcellaire_{}", std::process::id()));
+            let tmp_dir =
+                std::env::temp_dir().join(format!("prep_parcellaire_{}", std::process::id()));
             std::fs::create_dir_all(&tmp_dir)?;
             let parts: Vec<PathBuf> = selected
                 .par_iter()
                 .map(|(dept, shp)| -> Result<PathBuf> {
                     let part = tmp_dir.join(format!("d{dept}.gpkg"));
                     let st = Command::new("ogr2ogr")
-                        .args(["-f", "GPKG", "-t_srs", "EPSG:4326", "-nlt", "PROMOTE_TO_MULTI", "-nln", "parcelles"])
+                        .args([
+                            "-f",
+                            "GPKG",
+                            "-t_srs",
+                            "EPSG:4326",
+                            "-nlt",
+                            "PROMOTE_TO_MULTI",
+                            "-nln",
+                            "parcelles",
+                        ])
                         .arg(&part)
                         .arg(shp)
                         .status()
@@ -208,7 +242,11 @@ fn main() -> Result<()> {
                 }
             }
             let _ = std::fs::remove_dir_all(&tmp_dir);
-            log(&format!("Merged {} departments -> '{}'", parts.len(), args.output.display()));
+            log(&format!(
+                "Merged {} departments -> '{}'",
+                parts.len(),
+                args.output.display()
+            ));
         }
     }
     Ok(())

@@ -60,8 +60,8 @@ impl WatermaskPayload {
                 let h10 = h_halo[halo_idx(x0 + 1, y0)];
                 let h01 = h_halo[halo_idx(x0, y0 + 1)];
                 let h11 = h_halo[halo_idx(x0 + 1, y0 + 1)];
-                let h = (h00 * (1.0 - fx) + h10 * fx) * (1.0 - fy)
-                    + (h01 * (1.0 - fx) + h11 * fx) * fy;
+                let h =
+                    (h00 * (1.0 - fx) + h10 * fx) * (1.0 - fy) + (h01 * (1.0 - fx) + h11 * fx) * fy;
                 mask.push(if h <= threshold_m { 255 } else { 0 });
             }
         }
@@ -403,12 +403,24 @@ pub fn decode_quantized_mesh(bytes: &[u8]) -> Result<DecodedQuantizedMesh> {
     };
 
     let header = QuantizedMeshHeader {
-        center: [read_f64(&mut pos)?, read_f64(&mut pos)?, read_f64(&mut pos)?],
+        center: [
+            read_f64(&mut pos)?,
+            read_f64(&mut pos)?,
+            read_f64(&mut pos)?,
+        ],
         minimum_height: read_f32(&mut pos)?,
         maximum_height: read_f32(&mut pos)?,
-        bounding_sphere_center: [read_f64(&mut pos)?, read_f64(&mut pos)?, read_f64(&mut pos)?],
+        bounding_sphere_center: [
+            read_f64(&mut pos)?,
+            read_f64(&mut pos)?,
+            read_f64(&mut pos)?,
+        ],
         bounding_sphere_radius: read_f64(&mut pos)?,
-        horizon_occlusion_point: [read_f64(&mut pos)?, read_f64(&mut pos)?, read_f64(&mut pos)?],
+        horizon_occlusion_point: [
+            read_f64(&mut pos)?,
+            read_f64(&mut pos)?,
+            read_f64(&mut pos)?,
+        ],
     };
 
     let v_count = read_u32(&mut pos)? as usize;
@@ -529,7 +541,10 @@ pub struct LayerJson {
     pub tiles: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<String>,
-    #[serde(rename = "metadataAvailability", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "metadataAvailability",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub metadata_availability: Option<u8>,
     pub minzoom: u8,
     pub maxzoom: u8,

@@ -77,8 +77,15 @@ impl Default for VectorFieldMap {
             ]),
             ground_max: s(&["ground_elevation_max", "altitude_maximale_sol"]),
             roof_min: s(&["eaves_height", "roof_min_z", "altitude_minimale_toit"]),
-            roof_max: s(&["roof_height", "roof_max_z", "z_max", "altitude_maximale_toit"]),
-            usage: s(&["usage", "class", "building", "subtype", "function", "usage_1"]),
+            roof_max: s(&[
+                "roof_height",
+                "roof_max_z",
+                "z_max",
+                "altitude_maximale_toit",
+            ]),
+            usage: s(&[
+                "usage", "class", "building", "subtype", "function", "usage_1",
+            ]),
             nature: s(&["nature", "type", "category"]),
             nature_detail: s(&["subcategory", "nature_detaillee"]),
             name: s(&["name", "toponyme"]),
@@ -96,7 +103,12 @@ impl Default for VectorFieldMap {
                 "building:levels",
                 "nombre_d_etages",
             ]),
-            year: s(&["year", "start_date", "construction_year", "date_d_apparition"]),
+            year: s(&[
+                "year",
+                "start_date",
+                "construction_year",
+                "date_d_apparition",
+            ]),
         }
     }
 }
@@ -187,10 +199,7 @@ impl LayerKind {
             || lc.contains("construction_surfacique")
         {
             LayerKind::Structure
-        } else if lc.contains("tower")
-            || lc.contains("pylon")
-            || lc.contains("mast")
-        {
+        } else if lc.contains("tower") || lc.contains("pylon") || lc.contains("mast") {
             LayerKind::Tower
         } else if lc.contains("sport") || lc.contains("pitch") || lc.contains("stadium") {
             LayerKind::SportsField
@@ -269,8 +278,7 @@ fn discover_vector_files(inputs: &[PathBuf], include_extra: bool) -> Result<Vec<
 }
 
 fn collect_vector_recursive(dir: &Path, include_extra: bool, out: &mut Vec<PathBuf>) -> Result<()> {
-    let mut entries: Vec<_> = std::fs::read_dir(dir)?
-        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
         let p = e.path();
@@ -309,7 +317,13 @@ fn collect_vector_recursive(dir: &Path, include_extra: bool, out: &mut Vec<PathB
 }
 
 /// Choose realistic PBR roof & wall colors from generic (English/French/OSM) attributes.
-fn classify_colors(kind: LayerKind, usage: &str, nature: &str, roof_mat: &str, wall_mat: &str) -> ([u8; 4], [u8; 4]) {
+fn classify_colors(
+    kind: LayerKind,
+    usage: &str,
+    nature: &str,
+    roof_mat: &str,
+    wall_mat: &str,
+) -> ([u8; 4], [u8; 4]) {
     let u = usage.to_ascii_lowercase();
     let n = nature.to_ascii_lowercase();
     let rm = roof_mat.to_ascii_lowercase();
@@ -319,17 +333,34 @@ fn classify_colors(kind: LayerKind, usage: &str, nature: &str, roof_mat: &str, w
         LayerKind::Tank => return ([155, 178, 195, 255], [190, 200, 208, 255]),
         LayerKind::Tower => return ([148, 158, 170, 255], [134, 144, 156, 255]),
         LayerKind::Structure => {
-            if n.contains("dam") || n.contains("barrage") || n.contains("dike") || n.contains("digue") || n.contains("lock") {
+            if n.contains("dam")
+                || n.contains("barrage")
+                || n.contains("dike")
+                || n.contains("digue")
+                || n.contains("lock")
+            {
                 return ([172, 170, 164, 255], [154, 152, 146, 255]);
             }
             return ([160, 164, 168, 255], [146, 148, 152, 255]);
         }
         LayerKind::SportsField => {
-            if n.contains("pool") || n.contains("swim") || n.contains("bassin") || n.contains("piscine") {
+            if n.contains("pool")
+                || n.contains("swim")
+                || n.contains("bassin")
+                || n.contains("piscine")
+            {
                 return ([68, 148, 206, 255], [190, 198, 206, 255]);
-            } else if n.contains("tennis") || n.contains("track") || n.contains("athl") || n.contains("piste") {
+            } else if n.contains("tennis")
+                || n.contains("track")
+                || n.contains("athl")
+                || n.contains("piste")
+            {
                 return ([184, 102, 68, 255], [160, 90, 62, 255]);
-            } else if n.contains("football") || n.contains("soccer") || n.contains("rugby") || n.contains("grand terrain") {
+            } else if n.contains("football")
+                || n.contains("soccer")
+                || n.contains("rugby")
+                || n.contains("grand terrain")
+            {
                 return ([72, 146, 76, 255], [60, 120, 64, 255]);
             }
             return ([112, 142, 118, 255], [96, 122, 100, 255]);
@@ -337,19 +368,42 @@ fn classify_colors(kind: LayerKind, usage: &str, nature: &str, roof_mat: &str, w
         LayerKind::Building => {}
     }
 
-    let roof = if n.contains("church") || n.contains("cathedral") || n.contains("castle") || n.contains("eglise") || n.contains("église") || n.contains("chapelle") || n.contains("château") || n.contains("chateau") {
+    let roof = if n.contains("church")
+        || n.contains("cathedral")
+        || n.contains("castle")
+        || n.contains("eglise")
+        || n.contains("église")
+        || n.contains("chapelle")
+        || n.contains("château")
+        || n.contains("chateau")
+    {
         [105, 118, 134, 255] // heritage slate
     } else if rm.contains("tile") || rm.contains("tuile") || rm.contains("terracotta") {
         [176, 92, 68, 255] // terracotta tiles
     } else if rm.contains("slate") || rm.contains("ardoise") {
         [88, 98, 112, 255] // slate grey-blue
-    } else if rm.contains("zinc") || rm.contains("metal") || rm.contains("métal") || rm.contains("steel") || rm.contains("tôle") {
+    } else if rm.contains("zinc")
+        || rm.contains("metal")
+        || rm.contains("métal")
+        || rm.contains("steel")
+        || rm.contains("tôle")
+    {
         [148, 156, 165, 255] // metallic grey
     } else if rm.contains("concrete") || rm.contains("béton") || rm.contains("beton") {
         [162, 160, 155, 255] // flat concrete roof
-    } else if u.contains("industrial") || u.contains("industriel") || u.contains("warehouse") || u.contains("commercial") || u.contains("agricultural") || u.contains("agricole") {
+    } else if u.contains("industrial")
+        || u.contains("industriel")
+        || u.contains("warehouse")
+        || u.contains("commercial")
+        || u.contains("agricultural")
+        || u.contains("agricole")
+    {
         [142, 148, 156, 255] // industrial/commercial metal roof
-    } else if u.contains("religious") || u.contains("religieux") || u.contains("sport") || u.contains("public") {
+    } else if u.contains("religious")
+        || u.contains("religieux")
+        || u.contains("sport")
+        || u.contains("public")
+    {
         [120, 132, 146, 255]
     } else {
         [164, 98, 76, 255] // warm roof default
@@ -361,7 +415,12 @@ fn classify_colors(kind: LayerKind, usage: &str, nature: &str, roof_mat: &str, w
         [204, 158, 134, 255]
     } else if wm.contains("wood") || wm.contains("timber") || wm.contains("bois") {
         [176, 142, 108, 255]
-    } else if wm.contains("metal") || wm.contains("métal") || wm.contains("glass") || u.contains("industrial") || u.contains("industriel") {
+    } else if wm.contains("metal")
+        || wm.contains("métal")
+        || wm.contains("glass")
+        || u.contains("industrial")
+        || u.contains("industriel")
+    {
         [204, 208, 214, 255]
     } else {
         [232, 226, 214, 255] // warm plaster/concrete facade
@@ -463,7 +522,10 @@ unsafe fn extract_points_with_z(
     }
 }
 
-unsafe fn extract_polygons_from_geom(geom: sys::OGRGeometryH, out_polys: &mut Vec<Vec<Vec<(f64, f64)>>>) {
+unsafe fn extract_polygons_from_geom(
+    geom: sys::OGRGeometryH,
+    out_polys: &mut Vec<Vec<Vec<(f64, f64)>>>,
+) {
     let raw_type = (sys::OGR_G_GetGeometryType(geom) as u32) & 0xff;
     match raw_type {
         3 => {
@@ -603,7 +665,13 @@ impl OpenedBatiFile {
             let mut zs = [0.0_f64; 4];
             if !to_wgs84_ct.is_null() {
                 unsafe {
-                    sys::OCTTransform(to_wgs84_ct, 4, xs.as_mut_ptr(), ys.as_mut_ptr(), zs.as_mut_ptr());
+                    sys::OCTTransform(
+                        to_wgs84_ct,
+                        4,
+                        xs.as_mut_ptr(),
+                        ys.as_mut_ptr(),
+                        zs.as_mut_ptr(),
+                    );
                 }
             }
             let w = xs.iter().copied().fold(f64::INFINITY, f64::min);
@@ -751,7 +819,11 @@ impl OpenedBatiFile {
                                 continue;
                             }
                             if let Some(b) = clip_bbox {
-                                if lon_c < b.west || lon_c > b.east || lat_c < b.south || lat_c > b.north {
+                                if lon_c < b.west
+                                    || lon_c > b.east
+                                    || lat_c < b.south
+                                    || lat_c > b.north
+                                {
                                     continue;
                                 }
                             }
@@ -788,48 +860,76 @@ impl OpenedBatiFile {
                         }
                     } else {
                         let floors = get_opt_int(feat, idx_etages);
-                        let hauteur = get_opt_double(feat, idx_hauteur)
-                            .filter(|&h| h >= 1.5)
-                            .or(if floors > 0 { Some(floors as f64 * 3.0) } else { None });
+                        let hauteur = get_opt_double(feat, idx_hauteur).filter(|&h| h >= 1.5).or(
+                            if floors > 0 {
+                                Some(floors as f64 * 3.0)
+                            } else {
+                                None
+                            },
+                        );
                         let sol_min = get_opt_double(feat, idx_alt_sol_min);
                         let sol_max = get_opt_double(feat, idx_alt_sol_max);
                         let toit_min = get_opt_double(feat, idx_alt_toit_min);
                         let toit_max = get_opt_double(feat, idx_alt_toit_max);
 
-                        let base_ortho = if matches!(self.kind, LayerKind::Structure | LayerKind::SportsField) {
-                            let (mut z_sum, mut z_cnt) = (0.0, 0usize);
-                            extract_valid_z_mean(geom, &mut z_sum, &mut z_cnt);
-                            if z_cnt > 0 { Some(z_sum / z_cnt as f64) } else { None }
-                        } else {
-                            sol_min.or(sol_max).or_else(|| {
-                                match (toit_min.or(toit_max), hauteur) {
-                                    (Some(t), Some(h)) => Some(t - h),
-                                    _ => {
-                                        // Fallback to 3D geometry vertex Z (e.g. CityGML / 3D GeoJSON)
-                                        let (mut z_sum, mut z_cnt) = (0.0, 0usize);
-                                        extract_valid_z_mean(geom, &mut z_sum, &mut z_cnt);
-                                        if z_cnt > 0 { Some(z_sum / z_cnt as f64) } else { None }
-                                    }
+                        let base_ortho =
+                            if matches!(self.kind, LayerKind::Structure | LayerKind::SportsField) {
+                                let (mut z_sum, mut z_cnt) = (0.0, 0usize);
+                                extract_valid_z_mean(geom, &mut z_sum, &mut z_cnt);
+                                if z_cnt > 0 {
+                                    Some(z_sum / z_cnt as f64)
+                                } else {
+                                    None
                                 }
-                            })
-                        };
+                            } else {
+                                sol_min.or(sol_max).or_else(|| {
+                                    match (toit_min.or(toit_max), hauteur) {
+                                        (Some(t), Some(h)) => Some(t - h),
+                                        _ => {
+                                            // Fallback to 3D geometry vertex Z (e.g. CityGML / 3D GeoJSON)
+                                            let (mut z_sum, mut z_cnt) = (0.0, 0usize);
+                                            extract_valid_z_mean(geom, &mut z_sum, &mut z_cnt);
+                                            if z_cnt > 0 {
+                                                Some(z_sum / z_cnt as f64)
+                                            } else {
+                                                None
+                                            }
+                                        }
+                                    }
+                                })
+                            };
 
                         if let Some(z_base_o) = base_ortho {
                             let nature_raw = get_opt_string(feat, idx_nature);
                             let nature_det = get_opt_string(feat, idx_nature_det);
-                            let nature = if !nature_det.is_empty() { nature_det } else { nature_raw };
+                            let nature = if !nature_det.is_empty() {
+                                nature_det
+                            } else {
+                                nature_raw
+                            };
                             let usage = {
                                 let u = get_opt_string(feat, idx_usage);
-                                if !u.is_empty() { u } else { get_opt_string(feat, idx_name) }
+                                if !u.is_empty() {
+                                    u
+                                } else {
+                                    get_opt_string(feat, idx_name)
+                                }
                             };
 
                             let (z_eaves_o, z_top_o) = match self.kind {
                                 LayerKind::SportsField => (z_base_o + 0.45, z_base_o + 0.45),
                                 LayerKind::Structure => {
                                     let nl = nature.to_ascii_lowercase();
-                                    let thick = if nl.contains("dam") || nl.contains("barrage") || nl.contains("dike") || nl.contains("digue") {
+                                    let thick = if nl.contains("dam")
+                                        || nl.contains("barrage")
+                                        || nl.contains("dike")
+                                        || nl.contains("digue")
+                                    {
                                         4.0
-                                    } else if nl.contains("bridge") || nl.contains("pont") || nl.contains("viaduc") {
+                                    } else if nl.contains("bridge")
+                                        || nl.contains("pont")
+                                        || nl.contains("viaduc")
+                                    {
                                         2.2
                                     } else {
                                         1.5
@@ -859,11 +959,7 @@ impl OpenedBatiFile {
                                 let roof_mat = get_opt_string(feat, idx_roof_mat);
                                 let wall_mat = get_opt_string(feat, idx_wall_mat);
                                 let (roof_rgba, wall_rgba) = classify_colors(
-                                    self.kind,
-                                    &usage,
-                                    &nature,
-                                    &roof_mat,
-                                    &wall_mat,
+                                    self.kind, &usage, &nature, &roof_mat, &wall_mat,
                                 );
 
                                 polys.clear();
@@ -896,20 +992,26 @@ impl OpenedBatiFile {
                                         continue;
                                     }
                                     if let Some(b) = clip_bbox {
-                                        if lon_c < b.west || lon_c > b.east || lat_c < b.south || lat_c > b.north {
+                                        if lon_c < b.west
+                                            || lon_c > b.east
+                                            || lat_c < b.south
+                                            || lat_c > b.north
+                                        {
                                             continue;
                                         }
                                     }
 
                                     let area_deg2 = ring_signed_area(ext).abs();
                                     let m_per_deg_lat = 111_320.0;
-                                    let m_per_deg_lon = 111_320.0 * lat_c.to_radians().cos().abs().max(0.1);
+                                    let m_per_deg_lon =
+                                        111_320.0 * lat_c.to_radians().cos().abs().max(0.1);
                                     let approx_area_m2 = area_deg2 * m_per_deg_lat * m_per_deg_lon;
                                     if approx_area_m2 < 4.0 {
                                         continue;
                                     }
 
-                                    let geoid_n = geoid.map_or(0.0, |g| g.undulation_m(lon_c, lat_c));
+                                    let geoid_n =
+                                        geoid.map_or(0.0, |g| g.undulation_m(lon_c, lat_c));
                                     let skirt = if self.kind == LayerKind::SportsField {
                                         0.8
                                     } else {
@@ -1004,8 +1106,7 @@ fn bridge_hole(outer: &mut Vec<(f64, f64)>, hole: &[(f64, f64)]) {
     // Find rightmost vertex M of hole
     let mut hm_idx = 0usize;
     for i in 1..hole.len() {
-        if hole[i].0 > hole[hm_idx].0
-            || (hole[i].0 == hole[hm_idx].0 && hole[i].1 > hole[hm_idx].1)
+        if hole[i].0 > hole[hm_idx].0 || (hole[i].0 == hole[hm_idx].0 && hole[i].1 > hole[hm_idx].1)
         {
             hm_idx = i;
         }
@@ -1091,7 +1192,9 @@ fn bridge_hole(outer: &mut Vec<(f64, f64)>, hole: &[(f64, f64)]) {
 }
 
 /// Triangulate a 2D polygon with optional holes (returns `(merged_vertices, triangle_indices)`).
-pub fn triangulate_polygon_with_holes(rings: &[Vec<(f64, f64)>]) -> (Vec<(f64, f64)>, Vec<[usize; 3]>) {
+pub fn triangulate_polygon_with_holes(
+    rings: &[Vec<(f64, f64)>],
+) -> (Vec<(f64, f64)>, Vec<[usize; 3]>) {
     if rings.is_empty() || rings[0].len() < 3 {
         return (Vec::new(), Vec::new());
     }
@@ -1399,8 +1502,14 @@ impl TileMeshBuilder {
         }
         let m_w = (0.5 * (q[3].0 + q[0].0), 0.5 * (q[3].1 + q[0].1));
         let m_e = (0.5 * (q[1].0 + q[2].0), 0.5 * (q[1].1 + q[2].1));
-        let r0_ll = (m_w.0 + 0.15 * (m_e.0 - m_w.0), m_w.1 + 0.15 * (m_e.1 - m_w.1));
-        let r1_ll = (m_w.0 + 0.85 * (m_e.0 - m_w.0), m_w.1 + 0.85 * (m_e.1 - m_w.1));
+        let r0_ll = (
+            m_w.0 + 0.15 * (m_e.0 - m_w.0),
+            m_w.1 + 0.15 * (m_e.1 - m_w.1),
+        );
+        let r1_ll = (
+            m_w.0 + 0.85 * (m_e.0 - m_w.0),
+            m_w.1 + 0.85 * (m_e.1 - m_w.1),
+        );
 
         let p0 = geodetic_to_ecef(q[0].0, q[0].1, b.z_eaves);
         let p1 = geodetic_to_ecef(q[1].0, q[1].1, b.z_eaves);
@@ -1540,10 +1649,16 @@ impl TileMeshBuilder {
         let use_u16_fid = self.features.len() <= u16::MAX as usize;
         let (bv_fid, fid_comp_type) = if use_u16_fid {
             let fids_u16: Vec<u16> = self.feature_ids.iter().map(|&id| id as u16).collect();
-            (push_bv(bytemuck::cast_slice(&fids_u16), Some(34962)), 5123u32)
+            (
+                push_bv(bytemuck::cast_slice(&fids_u16), Some(34962)),
+                5123u32,
+            )
         } else {
             let fids_f32: Vec<f32> = self.feature_ids.iter().map(|&id| id as f32).collect();
-            (push_bv(bytemuck::cast_slice(&fids_f32), Some(34962)), 5126u32)
+            (
+                push_bv(bytemuck::cast_slice(&fids_f32), Some(34962)),
+                5126u32,
+            )
         };
 
         // Helper to pack a STRING column for EXT_structural_metadata
@@ -1563,8 +1678,7 @@ impl TileMeshBuilder {
             (bv_vals, bv_offs)
         };
 
-        let (bv_type_v, bv_type_o) =
-            pack_str_col(self.features.iter().map(|f| f.kind).collect());
+        let (bv_type_v, bv_type_o) = pack_str_col(self.features.iter().map(|f| f.kind).collect());
         let (bv_usage_v, bv_usage_o) =
             pack_str_col(self.features.iter().map(|f| f.usage.as_str()).collect());
         let (bv_nature_v, bv_nature_o) =
@@ -1779,7 +1893,8 @@ struct EncodedTileInfo {
 pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
     let t0 = Instant::now();
     let files = discover_vector_files(&cfg.inputs, cfg.include_extra)?;
-    let geoid_model: Option<Arc<GeoidModel>> = if cfg.apply_wgs84_geoid || cfg.geoid_grid.is_some() {
+    let geoid_model: Option<Arc<GeoidModel>> = if cfg.apply_wgs84_geoid || cfg.geoid_grid.is_some()
+    {
         Some(GeoidModel::load(cfg.geoid_grid.as_deref())?)
     } else {
         None
@@ -1793,7 +1908,9 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
         .workers
         .unwrap_or_else(|| avail_cpus.saturating_sub(2).max(1))
         .max(1);
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build()?;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .build()?;
 
     let mut opened_files: Vec<OpenedBatiFile> = Vec::with_capacity(files.len());
     for f in &files {
@@ -1897,7 +2014,13 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
         let mut child_nodes = Vec::new();
         if let Some(chs) = children_map.get(&coord) {
             for &ch in chs {
-                child_nodes.push(build_node(ch, leaf_zoom, uri_prefix, tile_map, children_map));
+                child_nodes.push(build_node(
+                    ch,
+                    leaf_zoom,
+                    uri_prefix,
+                    tile_map,
+                    children_map,
+                ));
             }
         }
 
@@ -1927,10 +2050,7 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
             });
             let [cx, cy, cz] = info.center_ecef;
             transform = Some([
-                1.0, 0.0, 0.0, 0.0,
-                0.0, 1.0, 0.0, 0.0,
-                0.0, 0.0, 1.0, 0.0,
-                cx, cy, cz, 1.0,
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, cx, cy, cz, 1.0,
             ]);
         }
         for cn in &child_nodes {
@@ -2032,13 +2152,25 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                     let mut h_max = f64::NEG_INFINITY;
                     for &i in &idxs {
                         let b = &mc_buildings[i];
-                        if b.z_bot < h_min { h_min = b.z_bot; }
-                        if b.z_top > h_max { h_max = b.z_top; }
+                        if b.z_bot < h_min {
+                            h_min = b.z_bot;
+                        }
+                        if b.z_top > h_max {
+                            h_max = b.z_top;
+                        }
                         for &(lon, lat) in &b.rings[0] {
-                            if lon < w { w = lon; }
-                            if lon > e { e = lon; }
-                            if lat < s { s = lat; }
-                            if lat > n { n = lat; }
+                            if lon < w {
+                                w = lon;
+                            }
+                            if lon > e {
+                                e = lon;
+                            }
+                            if lat < s {
+                                s = lat;
+                            }
+                            if lat > n {
+                                n = lat;
+                            }
                         }
                     }
                     let center_ecef =
@@ -2094,7 +2226,8 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                 HashMap::with_capacity(sub_tiles.len());
             let mut children_map: HashMap<TileCoord, Vec<TileCoord>> = HashMap::new();
             let mut sub_roots: Vec<TileCoord> = Vec::new();
-            let mut visited: std::collections::HashSet<TileCoord> = std::collections::HashSet::new();
+            let mut visited: std::collections::HashSet<TileCoord> =
+                std::collections::HashSet::new();
 
             for &t in &sub_tiles {
                 tile_map.insert(t.coord, t);
@@ -2355,7 +2488,12 @@ mod tests {
     #[test]
     fn earcut_triangulates_courtyard_building_and_builds_valid_glb() {
         // Square building with central courtyard hole
-        let outer = vec![(6.0, 44.5), (6.0005, 44.5), (6.0005, 44.5004), (6.0, 44.5004)];
+        let outer = vec![
+            (6.0, 44.5),
+            (6.0005, 44.5),
+            (6.0005, 44.5004),
+            (6.0, 44.5004),
+        ];
         let hole = vec![
             (6.00015, 44.5001),
             (6.00015, 44.5003),
@@ -2363,7 +2501,12 @@ mod tests {
             (6.00035, 44.5001),
         ];
         let (verts, tris) = triangulate_polygon_with_holes(&[outer.clone(), hole.clone()]);
-        assert_eq!(tris.len(), 8, "Hollow square must yield 8 roof triangles, got {}", tris.len());
+        assert_eq!(
+            tris.len(),
+            8,
+            "Hollow square must yield 8 roof triangles, got {}",
+            tris.len()
+        );
         assert!(verts.len() >= 8);
 
         let b = BuildingFeature {
@@ -2441,7 +2584,10 @@ mod tests {
         let glb = mb.encode_glb().unwrap();
         assert_eq!(&glb[0..4], b"glTF");
         assert_eq!(u32::from_le_bytes(glb[4..8].try_into().unwrap()), 2);
-        assert_eq!(u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize, glb.len());
+        assert_eq!(
+            u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize,
+            glb.len()
+        );
         // Verify EXT_mesh_features + EXT_structural_metadata JSON chunk
         let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         let json_str = std::str::from_utf8(&glb[20..20 + json_len]).unwrap();

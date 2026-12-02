@@ -44,8 +44,8 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::sync_channel;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -203,8 +203,13 @@ fn resolve_geoid_dir(cli_dir: Option<&Path>, config_path: Option<&Path>) -> Path
         .unwrap_or_else(|| PathBuf::from("cesium-tiler.toml"));
     if cfg.is_file() {
         if let Some(p) = read_geoid_grid_from_toml(&cfg) {
-            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("gtx")) {
-                return p.parent().unwrap_or_else(|| Path::new("geoids")).to_path_buf();
+            if p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("tif") || e.eq_ignore_ascii_case("gtx"))
+            {
+                return p
+                    .parent()
+                    .unwrap_or_else(|| Path::new("geoids"))
+                    .to_path_buf();
             }
             return p;
         }
@@ -212,13 +217,21 @@ fn resolve_geoid_dir(cli_dir: Option<&Path>, config_path: Option<&Path>) -> Path
     PathBuf::from("geoids")
 }
 
-fn ensure_french_geoids(geoid_dir: &Path, connections: usize, parallel_downloads: usize) -> Result<()> {
+fn ensure_french_geoids(
+    geoid_dir: &Path,
+    connections: usize,
+    parallel_downloads: usize,
+) -> Result<()> {
     std::fs::create_dir_all(geoid_dir)?;
     let mut missing: Vec<(String, PathBuf)> = Vec::new();
     let mut present = 0usize;
     for &name in FRENCH_GEOID_GRIDS {
         let dst = geoid_dir.join(name);
-        if dst.is_file() && std::fs::metadata(&dst).map(|m| m.len() > 0).unwrap_or(false) {
+        if dst.is_file()
+            && std::fs::metadata(&dst)
+                .map(|m| m.len() > 0)
+                .unwrap_or(false)
+        {
             present += 1;
         } else {
             missing.push((format!("https://cdn.proj.org/{name}"), dst));
@@ -231,7 +244,12 @@ fn ensure_french_geoids(geoid_dir: &Path, connections: usize, parallel_downloads
         missing.len()
     ));
     if !missing.is_empty() {
-        download_batch(&missing, connections.min(2), parallel_downloads.min(2), None)?;
+        download_batch(
+            &missing,
+            connections.min(2),
+            parallel_downloads.min(2),
+            None,
+        )?;
     }
     Ok(())
 }
@@ -326,20 +344,14 @@ fn download_bdtopo_hydro(
     let items: Vec<(String, PathBuf)> = wanted
         .iter()
         .map(|f| {
-            log_line(&format!(
-                "  -> {} ({})",
-                f.filename,
-                format_bytes(f.length)
-            ));
+            log_line(&format!("  -> {} ({})", f.filename, format_bytes(f.length)));
             (f.url.clone(), out_dir.join(&f.filename))
         })
         .collect();
     download_batch(&items, connections, parallel_downloads, None)?;
     log_line(&format!(
         "Hydrography ready in: {}",
-        std::fs::canonicalize(&out_dir)
-            .unwrap_or(out_dir)
-            .display()
+        std::fs::canonicalize(&out_dir).unwrap_or(out_dir).display()
     ));
     Ok(())
 }
@@ -360,7 +372,10 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let connections = cli.connections.clamp(1, 16);
     let parallel_downloads = cli.parallel_downloads.max(1);
-    let convert_workers = cli.convert_workers.unwrap_or_else(default_convert_workers).max(1);
+    let convert_workers = cli
+        .convert_workers
+        .unwrap_or_else(default_convert_workers)
+        .max(1);
     let do_estimate = !cli.no_estimate;
     let base_dir = match cli.output_dir {
         Some(ref p) => {
@@ -482,10 +497,7 @@ fn main() -> Result<()> {
 
             let res = if let Some(ref rname) = cli.resource {
                 let low = rname.to_ascii_lowercase();
-                if let Some(exact) = catalog
-                    .iter()
-                    .find(|r| r.name.eq_ignore_ascii_case(rname))
-                {
+                if let Some(exact) = catalog.iter().find(|r| r.name.eq_ignore_ascii_case(rname)) {
                     exact.clone()
                 } else {
                     let partial: Vec<&Resource> = catalog
@@ -510,7 +522,10 @@ fn main() -> Result<()> {
                 }
             };
 
-            log_line(&format!("Inspecting official metadata for '{}'...", res.name));
+            log_line(&format!(
+                "Inspecting official metadata for '{}'...",
+                res.name
+            ));
             let meta = fetch_resource_meta(&res.name)?;
             println!("\n--- {} ({}) ---", meta.title, meta.name);
             if !meta.subtitle.is_empty() {
@@ -546,21 +561,17 @@ fn main() -> Result<()> {
 
             // 1. Official format
             let cli_fmt = cli.format_api.as_deref().or(cli.format_vec.as_deref());
-            let chosen_fmt = match choose_format_interactive(
-                &meta,
-                &res.category,
-                cli_fmt,
-                do_estimate,
-            ) {
-                FormatPick::Back => {
-                    if cli.resource.is_some() {
-                        return Ok(());
+            let chosen_fmt =
+                match choose_format_interactive(&meta, &res.category, cli_fmt, do_estimate) {
+                    FormatPick::Back => {
+                        if cli.resource.is_some() {
+                            return Ok(());
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                FormatPick::All => None,
-                FormatPick::One(f) => Some(f),
-            };
+                    FormatPick::All => None,
+                    FormatPick::One(f) => Some(f),
+                };
 
             // 2. Geographic territory / zones
             let Some(chosen_zones) = choose_zones_interactive(&meta, cli.zone.as_deref()) else {
@@ -741,7 +752,10 @@ fn main() -> Result<()> {
             println!("  Resource        : {} ({})", res.name, res.title);
             println!(
                 "  Format          : {}",
-                chosen_fmt.as_ref().map(|f| f.term.as_str()).unwrap_or("all")
+                chosen_fmt
+                    .as_ref()
+                    .map(|f| f.term.as_str())
+                    .unwrap_or("all")
             );
             println!(
                 "  Sub-resources   : {}  ({total_files} file(s))",
@@ -1144,7 +1158,11 @@ fn main() -> Result<()> {
             if job.dispatched {
                 continue;
             }
-            if worker_err.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            if worker_err
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some()
+            {
                 break;
             }
             let ready = job.urls.iter().zip(job.paths.iter()).all(|(u, p)| {
@@ -1233,7 +1251,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("cesium-tiler.toml");
         std::fs::write(&p, "[paths]\ngeoid_grid = \"./custom_geoids\" # comment\n").unwrap();
-        assert_eq!(read_geoid_grid_from_toml(&p), Some(PathBuf::from("./custom_geoids")));
+        assert_eq!(
+            read_geoid_grid_from_toml(&p),
+            Some(PathBuf::from("./custom_geoids"))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

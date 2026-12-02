@@ -45,18 +45,29 @@ impl GeoidGrid {
         let c_path = CString::new(path_str)?;
         let ds = unsafe { sys::GDALOpen(c_path.as_ptr(), sys::GDALAccess::GA_ReadOnly) };
         if ds.is_null() {
-            return Err(anyhow!("GDALOpen failed for geoid grid '{}'", path.display()));
+            return Err(anyhow!(
+                "GDALOpen failed for geoid grid '{}'",
+                path.display()
+            ));
         }
 
         let res = (|| -> Result<Self> {
             let width = unsafe { sys::GDALGetRasterXSize(ds) } as usize;
             let height = unsafe { sys::GDALGetRasterYSize(ds) } as usize;
             if width < 2 || height < 2 {
-                return Err(anyhow!("Geoid grid '{}' has invalid dimensions {}x{}", path.display(), width, height));
+                return Err(anyhow!(
+                    "Geoid grid '{}' has invalid dimensions {}x{}",
+                    path.display(),
+                    width,
+                    height
+                ));
             }
             let mut gt = [0.0_f64; 6];
             if unsafe { sys::GDALGetGeoTransform(ds, gt.as_mut_ptr()) } != sys::CPLErr::CE_None {
-                return Err(anyhow!("Geoid grid '{}' has no geotransform", path.display()));
+                return Err(anyhow!(
+                    "Geoid grid '{}' has no geotransform",
+                    path.display()
+                ));
             }
             let band = unsafe { sys::GDALGetRasterBand(ds, 1) };
             if band.is_null() {
@@ -64,7 +75,11 @@ impl GeoidGrid {
             }
             let mut has_nd: c_int = 0;
             let nd_val = unsafe { sys::GDALGetRasterNoDataValue(band, &mut has_nd) };
-            let nodata = if has_nd != 0 { Some(nd_val as f32) } else { None };
+            let nodata = if has_nd != 0 {
+                Some(nd_val as f32)
+            } else {
+                None
+            };
 
             let mut data = vec![0.0_f32; width * height];
             let io_err = unsafe {
@@ -84,7 +99,10 @@ impl GeoidGrid {
                 )
             };
             if io_err != sys::CPLErr::CE_None {
-                return Err(anyhow!("GDALRasterIO failed reading geoid grid '{}'", path.display()));
+                return Err(anyhow!(
+                    "GDALRasterIO failed reading geoid grid '{}'",
+                    path.display()
+                ));
             }
 
             let min_x = gt[0].min(gt[0] + width as f64 * gt[1]);
@@ -143,7 +161,11 @@ impl GeoidGrid {
         let col = (lon - self.gt[0]) / self.gt[1] - 0.5;
         let row = (lat_deg - self.gt[3]) / self.gt[5] - 0.5;
 
-        if col < -0.5 || col > (self.width as f64 - 0.5) || row < -0.5 || row > (self.height as f64 - 0.5) {
+        if col < -0.5
+            || col > (self.width as f64 - 0.5)
+            || row < -0.5
+            || row > (self.height as f64 - 0.5)
+        {
             return None;
         }
 
@@ -210,14 +232,12 @@ const KNOWN_GRID_NAMES: &[&str] = &[
 ];
 
 fn is_geoid_file(p: &Path) -> bool {
-    p.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "tif" | "tiff" | "gtx" | "byn" | "grd" | "pgm"
-            )
-        })
+    p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "tif" | "tiff" | "gtx" | "byn" | "grd" | "pgm"
+        )
+    })
 }
 
 impl GeoidModel {
@@ -240,11 +260,16 @@ impl GeoidModel {
                 for f in entries {
                     match GeoidGrid::from_gdal(&f) {
                         Ok(g) => grids.push(g),
-                        Err(e) => log::warn!("Skipping unreadable geoid file '{}': {e}", f.display()),
+                        Err(e) => {
+                            log::warn!("Skipping unreadable geoid file '{}': {e}", f.display())
+                        }
                     }
                 }
                 if grids.is_empty() {
-                    return Err(anyhow!("No readable geoid grids found in '{}'", p.display()));
+                    return Err(anyhow!(
+                        "No readable geoid grids found in '{}'",
+                        p.display()
+                    ));
                 }
             } else {
                 grids.push(GeoidGrid::from_gdal(p)?);
@@ -415,10 +440,9 @@ pub fn builtin_undulation_m(lon_deg: f64, lat_deg: f64) -> f64 {
     let c2 = cos_p * cos_p;
     // Dominant degree-2 and degree-3 geoid waves (North Atlantic high, Indian Ocean low,
     // Western Pacific high, Americas low)
-    let n2 = 22.0 * c2 * (2.0 * (lam + 0.25)).cos()
-        + 15.0 * sin_p * cos_p * (lam - 0.35).cos();
-    let n3 = -28.0 * c2 * cos_p * (3.0 * (lam - 1.35)).cos()
-        + 18.0 * c2 * (2.0 * (lam - 2.35)).cos();
+    let n2 = 22.0 * c2 * (2.0 * (lam + 0.25)).cos() + 15.0 * sin_p * cos_p * (lam - 0.35).cos();
+    let n3 =
+        -28.0 * c2 * cos_p * (3.0 * (lam - 1.35)).cos() + 18.0 * c2 * (2.0 * (lam - 2.35)).cos();
     let n_zonal = -8.0 * (1.5 * sin_p * sin_p - 0.5) + 12.0 * sin_p;
     (n2 + n3 + n_zonal).clamp(-107.0, 86.0)
 }
@@ -442,7 +466,10 @@ mod tests {
             "Alps geoid N={alps} out of range"
         );
         // Alps geoid must be noticeably higher than Paris / Nord
-        assert!(alps > paris + 4.0, "Expected Alps ({alps}) > Paris ({paris})");
+        assert!(
+            alps > paris + 4.0,
+            "Expected Alps ({alps}) > Paris ({paris})"
+        );
         // Guyane (~-53°E, 4.5°N): ≈ -34 m
         let guyane = builtin_undulation_m(-53.0, 4.5);
         assert!((-38.0..=-30.0).contains(&guyane), "Guyane N={guyane}");

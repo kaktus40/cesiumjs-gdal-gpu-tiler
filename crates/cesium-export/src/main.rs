@@ -772,7 +772,25 @@ fn write_postgis_cadastre_sql(conn: &Connection, path: &Path) -> Result<()> {
         ))
     })?;
     for row in rows {
-        let (id, idu, label, numero, section, feuille, code_dep, code_com, nom_com, lon, lat, area_m2, min_lon, max_lon, min_lat, max_lat, wkb) = row?;
+        let (
+            id,
+            idu,
+            label,
+            numero,
+            section,
+            feuille,
+            code_dep,
+            code_com,
+            nom_com,
+            lon,
+            lat,
+            area_m2,
+            min_lon,
+            max_lon,
+            min_lat,
+            max_lat,
+            wkb,
+        ) = row?;
         // Convert WKB to PostGIS EWKB format
         let ewkb_hex = format!("\\x{}", hex::encode(&wkb));
         writeln!(
@@ -959,24 +977,31 @@ fn export_archive(cli: &Cli, cancel_flag: &Arc<AtomicBool>) -> Result<ExportStat
         let meta = |name: &str| get_metadata(&conn, name).unwrap_or_default();
         let layer = {
             let v = meta("layer");
-            if v.is_empty() { "parcelles".to_string() } else { v }
+            if v.is_empty() {
+                "parcelles".to_string()
+            } else {
+                v
+            }
         };
         let feature_id = {
             let v = meta("feature_id");
-            if v.is_empty() { "idu".to_string() } else { v }
+            if v.is_empty() {
+                "idu".to_string()
+            } else {
+                v
+            }
         };
         let minzoom = meta("minzoom").parse::<u8>().unwrap_or(0);
         let maxzoom = meta("maxzoom").parse::<u8>().unwrap_or(14);
         let count = meta("count").parse::<u64>().unwrap_or(0);
         let bounds = meta("bounds");
         let bounds_parts: Vec<&str> = bounds.split(',').map(str::trim).collect();
-        let bounds_json = if bounds_parts.len() == 4
-            && bounds_parts.iter().all(|p| p.parse::<f64>().is_ok())
-        {
-            format!("[{}]", bounds_parts.join(","))
-        } else {
-            "[-180.0,-85.0,180.0,85.0]".to_string()
-        };
+        let bounds_json =
+            if bounds_parts.len() == 4 && bounds_parts.iter().all(|p| p.parse::<f64>().is_ok()) {
+                format!("[{}]", bounds_parts.join(","))
+            } else {
+                "[-180.0,-85.0,180.0,85.0]".to_string()
+            };
         let manifest = format!(
             "{{\"type\":\"cadastre\",\"url\":\"/{{z}}/{{x}}/{{y}}.pbf\",\"layer\":{},\"featureId\":{},\"minzoom\":{},\"maxzoom\":{},\"bounds\":{},\"count\":{},\"tileScheme\":\"xyz\",\"sourceScheme\":\"tms\"}}",
             json_quote(&layer),
@@ -996,11 +1021,23 @@ fn export_archive(cli: &Cli, cancel_flag: &Arc<AtomicBool>) -> Result<ExportStat
     } else if is_3dtiles {
         let json = get_metadata(&conn, "tileset.json")
             .ok_or_else(|| anyhow!("Missing 'tileset.json' in SQLite metadata table"))?;
-        (false, "tileset.json", json, "glb".to_string(), String::new())
+        (
+            false,
+            "tileset.json",
+            json,
+            "glb".to_string(),
+            String::new(),
+        )
     } else if is_terrain {
         let json = get_metadata(&conn, "layer.json")
             .ok_or_else(|| anyhow!("Missing 'layer.json' in SQLite metadata table"))?;
-        (false, "layer.json", json, "terrain".to_string(), String::new())
+        (
+            false,
+            "layer.json",
+            json,
+            "terrain".to_string(),
+            String::new(),
+        )
     } else if let Some(fmt_raw) = get_metadata(&conn, "format") {
         let meta = read_imagery_meta(&conn, &fmt_raw)?;
         let minzoom = cli.min_zoom.unwrap_or(meta.min_zoom);
@@ -1313,10 +1350,7 @@ fn export_archive(cli: &Cli, cancel_flag: &Arc<AtomicBool>) -> Result<ExportStat
         let dst = cli.output.join("cadastre.sqlite");
         if !(cli.resume && dst.exists()) {
             std::fs::copy(&cli.input, &dst).with_context(|| {
-                format!(
-                    "Failed to copy cadastral database to '{}'",
-                    dst.display()
-                )
+                format!("Failed to copy cadastral database to '{}'", dst.display())
             })?;
         }
         true
@@ -1375,10 +1409,7 @@ fn main() -> Result<()> {
             (stats.tiles_exported + stats.tiles_skipped) as f64 / stats.elapsed_secs.max(1e-6)
         );
         if cli.web_config {
-            println!(
-                "  Web server configs written in '{}'",
-                cli.output.display()
-            );
+            println!("  Web server configs written in '{}'", cli.output.display());
         }
         if stats.geocoder_db {
             println!(
@@ -1485,10 +1516,16 @@ mod tests {
         .unwrap();
         conn.execute("INSERT INTO metadata VALUES ('format', 'webp')", [])
             .unwrap();
-        conn.execute("INSERT INTO metadata VALUES ('projection', 'EPSG:3857')", [])
-            .unwrap();
-        conn.execute("INSERT INTO metadata VALUES ('bounds', '2.0,48.5,2.6,49.0')", [])
-            .unwrap();
+        conn.execute(
+            "INSERT INTO metadata VALUES ('projection', 'EPSG:3857')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO metadata VALUES ('bounds', '2.0,48.5,2.6,49.0')",
+            [],
+        )
+        .unwrap();
         conn.execute(
             "INSERT INTO tiles VALUES (12, 2075, 2689, ?1)",
             params![b"RIFF\x00\x00\x00\x00WEBP".as_slice()],
@@ -1496,7 +1533,7 @@ mod tests {
         .unwrap();
         drop(conn);
 
-let cli = Cli {
+        let cli = Cli {
             input: db_path,
             output: out_dir.clone(),
             min_zoom: None,
@@ -1548,18 +1585,18 @@ let cli = Cli {
             ("bounds", "2.0,48.5,2.6,49.0"),
             ("count", "42"),
         ] {
-            conn.execute(
-                "INSERT INTO metadata VALUES (?1, ?2)",
-                params![k, v],
-            )
-            .unwrap();
+            conn.execute("INSERT INTO metadata VALUES (?1, ?2)", params![k, v])
+                .unwrap();
         }
         let mut enc = GzEncoder::new(Vec::new(), Compression::default());
         enc.write_all(b"synthetic-mvt-payload").unwrap();
         let gz = enc.finish().unwrap();
         // TMS row 1 at z=2 -> XYZ y=2.
-        conn.execute("INSERT INTO tiles VALUES (2, 2, 1, ?1)", params![gz.as_slice()])
-            .unwrap();
+        conn.execute(
+            "INSERT INTO tiles VALUES (2, 2, 1, ?1)",
+            params![gz.as_slice()],
+        )
+        .unwrap();
         drop(conn);
 
         let cli = Cli {

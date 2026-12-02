@@ -7,11 +7,11 @@
 //! 3. Built-in defaults
 
 use anyhow::{anyhow, Context, Result};
+use cesium_tiler_core::gdal_io::gdal_version_summary;
+use cesium_tiler_core::gpu::{list_adapters, AdapterSummary};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use cesium_tiler_core::gdal_io::gdal_version_summary;
-use cesium_tiler_core::gpu::{list_adapters, AdapterSummary};
 
 /// Resource allocation preset balancing maximum throughput vs workstation responsiveness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +104,11 @@ impl HardwareProfile {
                     .iter()
                     .position(|a| a.device_type.eq_ignore_ascii_case("IntegratedGpu"))
             })
-            .or(if self.adapters.is_empty() { None } else { Some(0) })
+            .or(if self.adapters.is_empty() {
+                None
+            } else {
+                Some(0)
+            })
     }
 
     pub fn print_report(&self) {
@@ -118,7 +122,10 @@ impl HardwareProfile {
         );
         match (self.total_ram_gib, self.available_ram_gib) {
             (Some(tot), Some(avail)) => {
-                println!("  Memory (RAM) : {:.1} GiB total ({:.1} GiB available)", tot, avail);
+                println!(
+                    "  Memory (RAM) : {:.1} GiB total ({:.1} GiB available)",
+                    tot, avail
+                );
             }
             (Some(tot), None) => println!("  Memory (RAM) : {:.1} GiB total", tot),
             _ => println!("  Memory (RAM) : unknown"),
@@ -474,7 +481,10 @@ impl TinConfig {
                 "imagery.quality" => cfg.imagery_quality = parse_toml_u8(val)?.clamp(1, 100),
                 "imagery.scheme" => {
                     let s = parse_toml_string(val)?.to_ascii_lowercase();
-                    if !matches!(s.as_str(), "webmercator" | "mercator" | "epsg:3857" | "geodetic" | "epsg:4326") {
+                    if !matches!(
+                        s.as_str(),
+                        "webmercator" | "mercator" | "epsg:3857" | "geodetic" | "epsg:4326"
+                    ) {
                         return Err(anyhow!(
                             "Line {}: imagery.scheme must be 'webmercator' or 'geodetic'",
                             line_no + 1
@@ -502,7 +512,11 @@ impl TinConfig {
                 "server.wms_layer" => cfg.wms_layer = parse_toml_opt_string(val)?,
 
                 other => {
-                    log::warn!("Line {}: ignoring unknown configuration key '{}'", line_no + 1, other);
+                    log::warn!(
+                        "Line {}: ignoring unknown configuration key '{}'",
+                        line_no + 1,
+                        other
+                    );
                 }
             }
         }
@@ -522,21 +536,34 @@ impl TinConfig {
             _ => "unknown".to_string(),
         };
         let disk_desc = match (hw.disk_free_gib, hw.disk_total_gib) {
-            (Some(f), Some(t)) => format!("{f:.1} GiB free / {t:.1} GiB total on {}", hw.disk_path.display()),
+            (Some(f), Some(t)) => format!(
+                "{f:.1} GiB free / {t:.1} GiB total on {}",
+                hw.disk_path.display()
+            ),
             _ => format!("unknown on {}", hw.disk_path.display()),
         };
 
-        out.push_str("# =============================================================================\n");
+        out.push_str(
+            "# =============================================================================\n",
+        );
         out.push_str("#  cesium-tiler configuration file (cesium-tiler.toml)\n");
-        out.push_str("#  Generated automatically by `cesium-tiler init` after host hardware inspection.\n");
-        out.push_str("# =============================================================================\n");
+        out.push_str(
+            "#  Generated automatically by `cesium-tiler init` after host hardware inspection.\n",
+        );
+        out.push_str(
+            "# =============================================================================\n",
+        );
         out.push_str("#\n");
         out.push_str("# HOW PRECEDENCE WORKS:\n");
-        out.push_str("#   1. Any CLI flag passed to a command overrides the matching setting below\n");
+        out.push_str(
+            "#   1. Any CLI flag passed to a command overrides the matching setting below\n",
+        );
         out.push_str("#      for that single invocation only.\n");
         out.push_str("#   2. `cesium-tiler` automatically loads `./cesium-tiler.toml` from the current directory,\n");
         out.push_str("#      or you can pass `--config /path/to/custom.toml`.\n");
-        out.push_str("#   3. Setting an optional string/numeric key to \"\" (or 0 where noted) leaves\n");
+        out.push_str(
+            "#   3. Setting an optional string/numeric key to \"\" (or 0 where noted) leaves\n",
+        );
         out.push_str("#      that setting unset / automatic.\n");
         out.push_str("#\n");
         out.push_str("# HOST HARDWARE DETECTED AT GENERATION TIME:\n");
@@ -560,7 +587,9 @@ impl TinConfig {
             }
         }
         if hw.detected_geoids.is_empty() {
-            out.push_str("#   Geoids   : none found in ./geoids/ (built-in offline WGS84 fallback)\n");
+            out.push_str(
+                "#   Geoids   : none found in ./geoids/ (built-in offline WGS84 fallback)\n",
+            );
         } else {
             out.push_str(&format!(
                 "#   Geoids   : {} in ./geoids/ ({})\n",
@@ -568,22 +597,36 @@ impl TinConfig {
                 hw.detected_geoids.join(", ")
             ));
         }
-        out.push_str("# =============================================================================\n\n");
+        out.push_str(
+            "# =============================================================================\n\n",
+        );
 
         // --- [hardware] ---
         out.push_str("[hardware]\n\n");
 
         out.push_str("# Resource allocation preset recorded by the wizard.\n");
-        out.push_str("#   \"workstation\" : leaves CPU, GPU, and disk I/O headroom for desktop work.\n");
-        out.push_str("#   \"balanced\"    : near-full speed while keeping 1 CPU core free for the OS.\n");
-        out.push_str("#   \"dedicated\"   : consumes 100% of CPU/GPU/I/O for headless/overnight servers.\n");
+        out.push_str(
+            "#   \"workstation\" : leaves CPU, GPU, and disk I/O headroom for desktop work.\n",
+        );
+        out.push_str(
+            "#   \"balanced\"    : near-full speed while keeping 1 CPU core free for the OS.\n",
+        );
+        out.push_str(
+            "#   \"dedicated\"   : consumes 100% of CPU/GPU/I/O for headless/overnight servers.\n",
+        );
         out.push_str("#   \"custom\"      : manually tuned parameters below.\n");
-        out.push_str("# Re-run `cesium-tiler init --profile <name>` to regenerate for another preset.\n");
+        out.push_str(
+            "# Re-run `cesium-tiler init --profile <name>` to regenerate for another preset.\n",
+        );
         out.push_str(&format!("profile = \"{}\"\n\n", self.profile.as_str()));
 
         out.push_str("# Run the RTIN tessellation and pyramid reduction on CPU instead of GPU.\n");
-        out.push_str("#   false (recommended when a Vulkan/Metal/DX12 GPU is present): ~10x faster.\n");
-        out.push_str("#   true  : bit-exact CPU reference path (useful on headless servers without GPU).\n");
+        out.push_str(
+            "#   false (recommended when a Vulkan/Metal/DX12 GPU is present): ~10x faster.\n",
+        );
+        out.push_str(
+            "#   true  : bit-exact CPU reference path (useful on headless servers without GPU).\n",
+        );
         out.push_str("# CLI override: --cpu-only   (or --gpu to force GPU if true here)\n");
         out.push_str(&format!("cpu_only = {}\n\n", self.cpu_only));
 
@@ -628,22 +671,35 @@ impl TinConfig {
             hw.logical_cores, r_ws, r_ded
         ));
         out.push_str("# CLI override: --gdal-readers <N>\n");
-        out.push_str(&format!("gdal_readers = {}\n\n", self.gdal_readers.unwrap_or(0)));
+        out.push_str(&format!(
+            "gdal_readers = {}\n\n",
+            self.gdal_readers.unwrap_or(0)
+        ));
 
         out.push_str("# Tiles per GPU super-tile batch (must be a power-of-4 square: 64 = 8x8, 256 = 16x16).\n");
-        out.push_str("#   256 (recommended, ~154 MiB VRAM): best GPU occupancy and fewest GDAL I/O calls.\n");
-        out.push_str("#   64  (~40 MiB VRAM): lower memory footprint for low-VRAM GPUs or small datasets.\n");
+        out.push_str(
+            "#   256 (recommended, ~154 MiB VRAM): best GPU occupancy and fewest GDAL I/O calls.\n",
+        );
+        out.push_str(
+            "#   64  (~40 MiB VRAM): lower memory footprint for low-VRAM GPUs or small datasets.\n",
+        );
         out.push_str("# CLI override: --batch-size <64|256>\n");
         out.push_str(&format!("batch_size = {}\n\n", self.batch_size));
 
         out.push_str("# Lower OS CPU scheduling priority (nice +15) and Linux disk I/O priority (ionice idle).\n");
         out.push_str("#   true  : keeps desktop/IDE/browser completely responsive during multi-hour builds.\n");
-        out.push_str("#   false : normal OS priority for maximum throughput on dedicated machines.\n");
+        out.push_str(
+            "#   false : normal OS priority for maximum throughput on dedicated machines.\n",
+        );
         out.push_str("# CLI override: --low-priority   (or --no-low-priority)\n");
         out.push_str(&format!("low_priority = {}\n\n", self.low_priority));
 
-        out.push_str("# Pause in milliseconds inserted between GPU super-tiles to reduce laptop fan noise\n");
-        out.push_str("# and prevent desktop compositor stutter while working alongside a GPU build.\n");
+        out.push_str(
+            "# Pause in milliseconds inserted between GPU super-tiles to reduce laptop fan noise\n",
+        );
+        out.push_str(
+            "# and prevent desktop compositor stutter while working alongside a GPU build.\n",
+        );
         out.push_str("#   0 : maximum GPU throughput   |   2..10 : quieter laptop / smoother UI\n");
         out.push_str("# CLI override: --gpu-yield-ms <MS>\n");
         out.push_str(&format!("gpu_yield_ms = {}\n\n", self.gpu_yield_ms));
@@ -654,19 +710,26 @@ impl TinConfig {
         out.push_str("# Default output directory used when `-o / --output` is omitted or given as a bare filename.\n");
         out.push_str(&format!("# Host disk status: {disk_desc}\n"));
         out.push_str("# CLI override: -o / --output <PATH>\n");
-        out.push_str(&format!("output_dir = \"{}\"\n\n", escape_toml(&self.output_dir)));
+        out.push_str(&format!(
+            "output_dir = \"{}\"\n\n",
+            escape_toml(&self.output_dir)
+        ));
 
         out.push_str("# Default storage container format for `build` and `build-3dtiles`.\n");
         out.push_str("#   \"sqlite\" (recommended): single ACID file (16 KiB pages, WAL, instant --resume,\n");
         out.push_str("#            zero inode exhaustion, directly servable by `cesium-viewer` or unpacked via `cesium-export`).\n");
-        out.push_str("#   \"dir\"    : static filesystem tree ({z}/{x}/{y}.terrain + layer.json).\n");
+        out.push_str(
+            "#   \"dir\"    : static filesystem tree ({z}/{x}/{y}.terrain + layer.json).\n",
+        );
         out.push_str("# CLI override: --format <sqlite|dir>\n");
         out.push_str(&format!("format = \"{}\"\n\n", escape_toml(&self.format)));
 
         out.push_str("# Path to an external GDAL geoid undulation grid file or directory (e.g. \"./geoids\").\n");
         out.push_str("# Note: Geoid grids (RAF20, RAC23, EGM2008, etc.) are official external PROJ/national\n");
         out.push_str("# rasters — they are NOT generated by cesium-tiler. Leave \"\" for automatic discovery of\n");
-        out.push_str("# ./geoids/ and system PROJ paths, falling back to the built-in offline model.\n");
+        out.push_str(
+            "# ./geoids/ and system PROJ paths, falling back to the built-in offline model.\n",
+        );
         if hw.detected_geoids.is_empty() {
             out.push_str("# Host status: no files currently in ./geoids/ (built-in offline model will be used).\n");
         } else {
@@ -686,8 +749,12 @@ impl TinConfig {
         out.push_str("[terrain]\n\n");
 
         out.push_str("# Automatically build a unified multi-resolution GDAL VRT from all input files/folders.\n");
-        out.push_str("# Within each CRS, coarser layers are placed first so finer DEMs (e.g. 1 m) cleanly\n");
-        out.push_str("# overlay coarser fallbacks (e.g. 25 m). Set false only for a single pre-built VRT.\n");
+        out.push_str(
+            "# Within each CRS, coarser layers are placed first so finer DEMs (e.g. 1 m) cleanly\n",
+        );
+        out.push_str(
+            "# overlay coarser fallbacks (e.g. 25 m). Set false only for a single pre-built VRT.\n",
+        );
         out.push_str("# CLI override: --no-auto-vrt   (or --auto-vrt)\n");
         out.push_str(&format!("auto_vrt = {}\n\n", self.auto_vrt));
 
@@ -697,14 +764,18 @@ impl TinConfig {
 
         out.push_str("# Maximum TMS zoom level (0 = automatic from source DEM resolution).\n");
         out.push_str("# Implications: each +1 zoom level multiplies tile count, disk size, and build time by ~4x!\n");
-        out.push_str("#   z=14 (~14 m/sample): ideal for 25 m DEMs   |   z=16 (~3.4 m): 5 m DEMs\n");
+        out.push_str(
+            "#   z=14 (~14 m/sample): ideal for 25 m DEMs   |   z=16 (~3.4 m): 5 m DEMs\n",
+        );
         out.push_str("#   z=17 (~1.7 m/sample): compact 1 m builds   |   z=18 (~0.85 m): full 1 m LiDAR detail\n");
         out.push_str("# CLI override: --max-zoom <Z>\n");
         out.push_str(&format!("max_zoom = {}\n\n", self.max_zoom.unwrap_or(0)));
 
         out.push_str("# Maximum vertical geometric error in meters at z_max (doubles at each coarser zoom level).\n");
         out.push_str("# Implications: smaller values preserve finer relief at the cost of more triangles & bytes.\n");
-        out.push_str("#   0.5 m : ultra-crisp alpine / engineering   |   1.0 m : balanced national 1 m\n");
+        out.push_str(
+            "#   0.5 m : ultra-crisp alpine / engineering   |   1.0 m : balanced national 1 m\n",
+        );
         out.push_str("#   1.5..2.0 m : compact storage on large territories\n");
         out.push_str("# CLI override: --max-error <METERS>\n");
         out.push_str(&format!("max_error = {:.2}\n\n", self.max_error));
@@ -713,7 +784,10 @@ impl TinConfig {
         out.push_str("#   \"max\"    (Martini, recommended): fast, compact meshes with tight practical error.\n");
         out.push_str("#   \"strict\" (Evans additive bound): mathematically guaranteed upper error bound (denser).\n");
         out.push_str("# CLI override: --error-mode <max|strict>\n");
-        out.push_str(&format!("error_mode = \"{}\"\n\n", escape_toml(&self.error_mode)));
+        out.push_str(&format!(
+            "error_mode = \"{}\"\n\n",
+            escape_toml(&self.error_mode)
+        ));
 
         out.push_str("# Optional 2nd-order absolute vertical breakline filter in meters (0.0 disables, recommended).\n");
         out.push_str("# When > 0, sharp ridges/cliffs exceeding this curvature are forced into the mesh even\n");
@@ -721,26 +795,40 @@ impl TinConfig {
         out.push_str("# CLI override: --feature-d2-abs <METERS>\n");
         out.push_str(&format!("feature_d2_abs = {:.2}\n\n", self.feature_d2_abs));
 
-        out.push_str("# Optional 2nd-order slope breakline filter in m/m (0.0 disables, recommended).\n");
+        out.push_str(
+            "# Optional 2nd-order slope breakline filter in m/m (0.0 disables, recommended).\n",
+        );
         out.push_str("# Guarded by 0.5 * max_error so sub-tolerance micro-noise never bloats high-zoom tiles.\n");
         out.push_str("# CLI override: --feature-d2-slope <M_PER_M>\n");
-        out.push_str(&format!("feature_d2_slope = {:.2}\n\n", self.feature_d2_slope));
+        out.push_str(&format!(
+            "feature_d2_slope = {:.2}\n\n",
+            self.feature_d2_slope
+        ));
 
         out.push_str("# Use 1D adaptive RTIN borders instead of forcing all 256 perimeter vertices per tile.\n");
         out.push_str("#   true  (recommended): 3x-5x smaller tiles on flat/rolling terrain, crack-free across\n");
         out.push_str("#         same-zoom neighbors (z <= 5 always keeps curved borders for the 3D globe).\n");
-        out.push_str("#   false : forces all 256 border vertices on every tile (heavier archives).\n");
+        out.push_str(
+            "#   false : forces all 256 border vertices on every tile (heavier archives).\n",
+        );
         out.push_str("# CLI override: --adaptive-borders   (or --force-borders)\n");
         out.push_str(&format!("adaptive_borders = {}\n\n", self.adaptive_borders));
 
         out.push_str("# Vertical datum conversion applied to DEM elevations.\n");
         out.push_str("#   \"wgs84\"    (recommended for CesiumJS): converts orthometric MSL heights to WGS84\n");
-        out.push_str("#              ellipsoidal heights using geoid grids (h_WGS84 = H_ortho + N).\n");
+        out.push_str(
+            "#              ellipsoidal heights using geoid grids (h_WGS84 = H_ortho + N).\n",
+        );
         out.push_str("#   \"preserve\" : keeps raw input elevation values untouched.\n");
         out.push_str("# CLI override: --vertical-datum <wgs84|preserve>\n");
-        out.push_str(&format!("vertical_datum = \"{}\"\n\n", escape_toml(&self.vertical_datum)));
+        out.push_str(&format!(
+            "vertical_datum = \"{}\"\n\n",
+            escape_toml(&self.vertical_datum)
+        ));
 
-        out.push_str("# Constant vertical offset in meters added to every vertex height (default: 0.0).\n");
+        out.push_str(
+            "# Constant vertical offset in meters added to every vertex height (default: 0.0).\n",
+        );
         out.push_str("# CLI override: --vertical-shift <METERS>\n");
         out.push_str(&format!("vertical_shift = {:.3}\n\n", self.vertical_shift));
 
@@ -758,7 +846,9 @@ impl TinConfig {
             None => out.push_str("watermask_below = \"\"\n\n"),
         }
 
-        out.push_str("# Optional OGR vector water polygon layer (.parquet, .fgb, .gpkg, .shp, .geojson)\n");
+        out.push_str(
+            "# Optional OGR vector water polygon layer (.parquet, .fgb, .gpkg, .shp, .geojson)\n",
+        );
         out.push_str("# burned into Cesium Extension 2 watermask for inland lakes & rivers (\"\" disables).\n");
         out.push_str("# CLI override: --watermask-vector <PATH>\n");
         out.push_str(&format!(
@@ -768,7 +858,9 @@ impl TinConfig {
 
         out.push_str("# Cesium Extension 4 subtree metadata cadence (0 disables).\n");
         out.push_str("#   10 (recommended for national/large pyramids): embeds subtree availability every 10\n");
-        out.push_str("#      zoom levels so layer.json stays < 2 KiB instead of tens of megabytes.\n");
+        out.push_str(
+            "#      zoom levels so layer.json stays < 2 KiB instead of tens of megabytes.\n",
+        );
         out.push_str("# CLI override: --metadata-availability <N>\n");
         out.push_str(&format!(
             "metadata_availability = {}\n\n",
@@ -779,25 +871,35 @@ impl TinConfig {
         out.push_str("# CLI override: --no-gzip   (or --gzip)\n");
         out.push_str(&format!("gzip = {}\n\n", self.gzip));
 
-        out.push_str("# Gzip compression level (1..=12 with libdeflate, 1..=9 with flate2 fallback).\n");
+        out.push_str(
+            "# Gzip compression level (1..=12 with libdeflate, 1..=9 with flate2 fallback).\n",
+        );
         out.push_str("#   6 (default): fast balanced compression   |   9..12 : ~5-8% smaller archives on multi-core CPUs\n");
         out.push_str("# CLI override: --gzip-level <1..12>\n");
         out.push_str(&format!("gzip_level = {}\n\n", self.gzip_level));
 
-        out.push_str("# Automatically resume from `.tin_checkpoint.bin` when an interrupted build exists.\n");
+        out.push_str(
+            "# Automatically resume from `.tin_checkpoint.bin` when an interrupted build exists.\n",
+        );
         out.push_str("# CLI override: --resume   (or --no-resume)\n");
         out.push_str(&format!("resume = {}\n\n", self.resume));
 
         // --- [tiles3d] ---
         out.push_str("[tiles3d]\n\n");
 
-        out.push_str("# Leaf quadtree zoom level for OGC 3D Tiles 1.1 (`cesium-tiler build-3dtiles`).\n");
-        out.push_str("#   14 (recommended): ~2.2 km x 1.6 km leaf tiles, optimal draw-call balance.\n");
+        out.push_str(
+            "# Leaf quadtree zoom level for OGC 3D Tiles 1.1 (`cesium-tiler build-3dtiles`).\n",
+        );
+        out.push_str(
+            "#   14 (recommended): ~2.2 km x 1.6 km leaf tiles, optimal draw-call balance.\n",
+        );
         out.push_str("# CLI override: --leaf-zoom <Z>\n");
         out.push_str(&format!("leaf_zoom = {}\n\n", self.leaf_zoom));
 
         out.push_str("# Number of additive multi-LOD hierarchy levels (refine = \"ADD\").\n");
-        out.push_str("#   3 (recommended): z=12 landmarks -> z=13 major structures -> z=14 all buildings.\n");
+        out.push_str(
+            "#   3 (recommended): z=12 landmarks -> z=13 major structures -> z=14 all buildings.\n",
+        );
         out.push_str("# CLI override: --lod-levels <N>\n");
         out.push_str(&format!("lod_levels = {}\n\n", self.lod_levels));
 
@@ -805,7 +907,9 @@ impl TinConfig {
         out.push_str("# CLI override: --skirt-depth <METERS>\n");
         out.push_str(&format!("skirt_depth = {:.2}\n\n", self.skirt_depth));
 
-        out.push_str("# Vertical datum policy for 3D Tiles objects (must match terrain vertical_datum!).\n");
+        out.push_str(
+            "# Vertical datum policy for 3D Tiles objects (must match terrain vertical_datum!).\n",
+        );
         out.push_str("# CLI override: --vertical-datum <wgs84|preserve>\n");
         out.push_str(&format!(
             "vertical_datum = \"{}\"\n\n",
@@ -841,7 +945,9 @@ impl TinConfig {
         ));
 
         out.push_str("# Lossy compression quality for WebP / JPEG imagery tiles (1..=100; ignored for PNG).\n");
-        out.push_str("#   75..82 (recommended): visually crisp aerial orthoimagery with compact storage.\n");
+        out.push_str(
+            "#   75..82 (recommended): visually crisp aerial orthoimagery with compact storage.\n",
+        );
         out.push_str("#   85..92 : near-lossless archival quality (~1.5x-2x larger).\n");
         out.push_str("# CLI override: --quality <1..100>\n");
         out.push_str(&format!("quality = {}\n\n", self.imagery_quality));
@@ -859,10 +965,16 @@ impl TinConfig {
         out.push_str("# CLI override: --min-zoom <Z>\n");
         out.push_str(&format!("min_zoom = {}\n\n", self.imagery_min_zoom));
 
-        out.push_str("# Finest imagery zoom level (0 = automatic from source raster pixel resolution).\n");
-        out.push_str("# Implications: each +1 zoom level multiplies tile count and disk size by ~4x!\n");
+        out.push_str(
+            "# Finest imagery zoom level (0 = automatic from source raster pixel resolution).\n",
+        );
+        out.push_str(
+            "# Implications: each +1 zoom level multiplies tile count and disk size by ~4x!\n",
+        );
         out.push_str("#   z=15 (~4.8 m/px): 5 m ortho   |   z=17 (~1.2 m/px): 50 cm ortho\n");
-        out.push_str("#   z=18 (~0.6 m/px): compact 20 cm   |   z=19 (~0.3 m/px): full 20 cm detail\n");
+        out.push_str(
+            "#   z=18 (~0.6 m/px): compact 20 cm   |   z=19 (~0.3 m/px): full 20 cm detail\n",
+        );
         out.push_str("# CLI override: --max-zoom <Z>\n");
         out.push_str(&format!(
             "max_zoom = {}\n\n",
@@ -873,7 +985,9 @@ impl TinConfig {
         out.push_str("# CLI override: --tile-size <256|512>\n");
         out.push_str(&format!("tile_size = {}\n\n", self.imagery_tile_size));
 
-        out.push_str("# Treat exact pure-black RGB (0, 0, 0) pixels as transparent NoData collars.\n");
+        out.push_str(
+            "# Treat exact pure-black RGB (0, 0, 0) pixels as transparent NoData collars.\n",
+        );
         out.push_str("# Enable for older orthoimagery tiles with black unmasked borders.\n");
         out.push_str("# CLI override: --nodata-black   (or --no-nodata-black)\n");
         out.push_str(&format!("nodata_black = {}\n\n", self.imagery_nodata_black));
@@ -885,7 +999,9 @@ impl TinConfig {
         out.push_str("# CLI override (`cesium-viewer`): --host <ADDR>\n");
         out.push_str(&format!("host = \"{}\"\n\n", escape_toml(&self.host)));
 
-        out.push_str("# TCP port for standalone `cesium-viewer` (embedded CesiumJS viewer + tile server).\n");
+        out.push_str(
+            "# TCP port for standalone `cesium-viewer` (embedded CesiumJS viewer + tile server).\n",
+        );
         out.push_str("# CLI override (`cesium-viewer`): --port <PORT>\n");
         out.push_str(&format!("port = {}\n\n", self.port));
 
@@ -946,7 +1062,10 @@ pub fn run_init_wizard(
                 .preferred_gpu_index()
                 .map(|i| i.to_string())
                 .unwrap_or_else(|| "a".to_string());
-            let ans = prompt_line("      Choose GPU index, 'a' (auto), or 'c' (cpu)", &def_choice)?;
+            let ans = prompt_line(
+                "      Choose GPU index, 'a' (auto), or 'c' (cpu)",
+                &def_choice,
+            )?;
             match ans.trim().to_ascii_lowercase().as_str() {
                 "c" | "cpu" => {
                     cfg.cpu_only = true;
@@ -1031,7 +1150,8 @@ pub fn run_init_wizard(
                     "      Low OS CPU/IO priority? (y/n)",
                     if cfg.low_priority { "y" } else { "n" },
                 )?;
-                cfg.low_priority = lp.trim().eq_ignore_ascii_case("y") || lp.trim().eq_ignore_ascii_case("true");
+                cfg.low_priority =
+                    lp.trim().eq_ignore_ascii_case("y") || lp.trim().eq_ignore_ascii_case("true");
                 let yms = prompt_line(
                     "      GPU yield pause between super-tiles in ms (0..20)",
                     &cfg.gpu_yield_ms.to_string(),
@@ -1054,7 +1174,10 @@ pub fn run_init_wizard(
         hw.disk_free_gib = free_g;
         hw.disk_total_gib = tot_g;
         if let Some(f) = free_g {
-            println!("      -> Available space on '{}': {:.1} GiB", cfg.output_dir, f);
+            println!(
+                "      -> Available space on '{}': {:.1} GiB",
+                cfg.output_dir, f
+            );
         }
 
         let fmt = prompt_line("      Default storage format (sqlite / dir)", &cfg.format)?;
@@ -1079,7 +1202,8 @@ pub fn run_init_wizard(
             "      Enable 1D adaptive borders (3x-5x smaller archives)? (y/n)",
             if cfg.adaptive_borders { "y" } else { "n" },
         )?;
-        cfg.adaptive_borders = !ab.trim().eq_ignore_ascii_case("n") && !ab.trim().eq_ignore_ascii_case("false");
+        cfg.adaptive_borders =
+            !ab.trim().eq_ignore_ascii_case("n") && !ab.trim().eq_ignore_ascii_case("false");
 
         let vd = prompt_line(
             "      Vertical datum (wgs84 for CesiumJS / preserve raw heights)",
@@ -1102,7 +1226,10 @@ pub fn run_init_wizard(
 
         // Step 5: Embedded HTTP server defaults
         println!("\n[5/5] Embedded HTTP server & viewer defaults:");
-        let host = prompt_line("      Server bind host (127.0.0.1 local / 0.0.0.0 LAN)", &cfg.host)?;
+        let host = prompt_line(
+            "      Server bind host (127.0.0.1 local / 0.0.0.0 LAN)",
+            &cfg.host,
+        )?;
         if !host.trim().is_empty() {
             cfg.host = host.trim().to_string();
         }
@@ -1122,28 +1249,48 @@ pub fn run_init_wizard(
         std::fs::create_dir_all(parent)?;
     }
     let toml_text = cfg.render_didactic_toml(&hw);
-    std::fs::write(output_path, &toml_text)
-        .with_context(|| format!("Failed to write configuration file '{}'", output_path.display()))?;
+    std::fs::write(output_path, &toml_text).with_context(|| {
+        format!(
+            "Failed to write configuration file '{}'",
+            output_path.display()
+        )
+    })?;
 
     println!("\nConfiguration written to '{}'.", output_path.display());
-    println!("  Profile  : {} (workers={:?}, gdal_readers={:?}, low_priority={}, gpu_yield={}ms)",
-        cfg.profile.as_str(), cfg.workers, cfg.gdal_readers, cfg.low_priority, cfg.gpu_yield_ms);
-    println!("  Compute  : {}", if cfg.cpu_only {
-        "CPU-only".to_string()
-    } else {
-        format!("GPU ({})", cfg.gpu_adapter.as_deref().unwrap_or("auto"))
-    });
+    println!(
+        "  Profile  : {} (workers={:?}, gdal_readers={:?}, low_priority={}, gpu_yield={}ms)",
+        cfg.profile.as_str(),
+        cfg.workers,
+        cfg.gdal_readers,
+        cfg.low_priority,
+        cfg.gpu_yield_ms
+    );
+    println!(
+        "  Compute  : {}",
+        if cfg.cpu_only {
+            "CPU-only".to_string()
+        } else {
+            format!("GPU ({})", cfg.gpu_adapter.as_deref().unwrap_or("auto"))
+        }
+    );
     println!("  Output   : {} (format={})", cfg.output_dir, cfg.format);
     println!("\nUsage:");
     println!("  `cesium-tiler` automatically loads `./cesium-tiler.toml` when present (or pass `--config <path>`).");
     println!("  Any CLI flag overrides the file for that single run, e.g.:");
-    println!("    cesium-tiler build -i ./dem/ -o {}/terrain.sqlite --max-zoom 17 --no-low-priority", cfg.output_dir);
+    println!(
+        "    cesium-tiler build -i ./dem/ -o {}/terrain.sqlite --max-zoom 17 --no-low-priority",
+        cfg.output_dir
+    );
 
     Ok(())
 }
 
 /// Resolve an output path using `[paths].output_dir` when `--output` is omitted or a bare filename.
-pub fn resolve_output_path(cli_output: Option<PathBuf>, cfg: &TinConfig, default_stem: &str) -> PathBuf {
+pub fn resolve_output_path(
+    cli_output: Option<PathBuf>,
+    cfg: &TinConfig,
+    default_stem: &str,
+) -> PathBuf {
     match cli_output {
         Some(p) => {
             // If the user explicitly passed a path with a directory component, use it as-is.
@@ -1359,7 +1506,9 @@ fn parse_toml_bool(val: &str) -> Result<bool> {
 }
 
 fn parse_toml_usize(val: &str) -> Result<usize> {
-    val.trim().parse::<usize>().map_err(|e| anyhow!("Invalid integer '{val}': {e}"))
+    val.trim()
+        .parse::<usize>()
+        .map_err(|e| anyhow!("Invalid integer '{val}': {e}"))
 }
 
 fn parse_toml_opt_usize(val: &str) -> Result<Option<usize>> {
@@ -1372,15 +1521,21 @@ fn parse_toml_opt_usize(val: &str) -> Result<Option<usize>> {
 }
 
 fn parse_toml_u64(val: &str) -> Result<u64> {
-    val.trim().parse::<u64>().map_err(|e| anyhow!("Invalid u64 '{val}': {e}"))
+    val.trim()
+        .parse::<u64>()
+        .map_err(|e| anyhow!("Invalid u64 '{val}': {e}"))
 }
 
 fn parse_toml_u16(val: &str) -> Result<u16> {
-    val.trim().parse::<u16>().map_err(|e| anyhow!("Invalid u16 '{val}': {e}"))
+    val.trim()
+        .parse::<u16>()
+        .map_err(|e| anyhow!("Invalid u16 '{val}': {e}"))
 }
 
 fn parse_toml_u8(val: &str) -> Result<u8> {
-    val.trim().parse::<u8>().map_err(|e| anyhow!("Invalid u8 '{val}': {e}"))
+    val.trim()
+        .parse::<u8>()
+        .map_err(|e| anyhow!("Invalid u8 '{val}': {e}"))
 }
 
 fn parse_toml_opt_u8(val: &str) -> Result<Option<u8>> {
@@ -1393,7 +1548,9 @@ fn parse_toml_opt_u8(val: &str) -> Result<Option<u8>> {
 }
 
 fn parse_toml_f32(val: &str) -> Result<f32> {
-    val.trim().parse::<f32>().map_err(|e| anyhow!("Invalid f32 '{val}': {e}"))
+    val.trim()
+        .parse::<f32>()
+        .map_err(|e| anyhow!("Invalid f32 '{val}': {e}"))
 }
 
 fn parse_toml_opt_f32(val: &str) -> Result<Option<f32>> {
@@ -1405,7 +1562,9 @@ fn parse_toml_opt_f32(val: &str) -> Result<Option<f32>> {
 }
 
 fn parse_toml_f64(val: &str) -> Result<f64> {
-    val.trim().parse::<f64>().map_err(|e| anyhow!("Invalid f64 '{val}': {e}"))
+    val.trim()
+        .parse::<f64>()
+        .map_err(|e| anyhow!("Invalid f64 '{val}': {e}"))
 }
 
 #[cfg(test)]
@@ -1453,16 +1612,23 @@ mod tests {
         assert!(rendered.contains("CLI override: --tile-format"));
         assert!(rendered.contains("fr_ign_RAF20.tif"));
 
-        let parsed = TinConfig::parse_toml(&rendered).expect("generated cesium-tiler.toml must parse cleanly");
+        let parsed = TinConfig::parse_toml(&rendered)
+            .expect("generated cesium-tiler.toml must parse cleanly");
         assert_eq!(parsed.profile, ResourceProfile::Workstation);
-        assert_eq!(parsed.gpu_adapter.as_deref(), Some("NVIDIA GeForce RTX 5060"));
+        assert_eq!(
+            parsed.gpu_adapter.as_deref(),
+            Some("NVIDIA GeForce RTX 5060")
+        );
         assert_eq!(parsed.workers, Some(14));
         assert_eq!(parsed.gdal_readers, Some(4));
         assert!(parsed.low_priority);
         assert_eq!(parsed.gpu_yield_ms, 2);
         assert_eq!(parsed.max_zoom, Some(17));
         assert_eq!(parsed.watermask_below, Some(0.5));
-        assert_eq!(parsed.watermask_vector.as_deref(), Some("hydro/water.parquet"));
+        assert_eq!(
+            parsed.watermask_vector.as_deref(),
+            Some("hydro/water.parquet")
+        );
         assert_eq!(parsed.imagery_tile_format, "jpeg");
         assert_eq!(parsed.imagery_quality, 88);
         assert_eq!(parsed.imagery_scheme, "geodetic");

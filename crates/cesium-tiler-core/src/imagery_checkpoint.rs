@@ -139,7 +139,10 @@ impl ImageryCheckpoint {
         let mut magic = [0u8; 8];
         cur.read_exact(&mut magic)?;
         if &magic != MAGIC {
-            return Err(anyhow!("Invalid imagery checkpoint magic in '{}'", path.display()));
+            return Err(anyhow!(
+                "Invalid imagery checkpoint magic in '{}'",
+                path.display()
+            ));
         }
 
         let z_min = r8(&mut cur)?;
@@ -247,7 +250,9 @@ mod tests {
         assert_eq!(loaded.levels[0].tiles_written, 37_613);
         assert_eq!(loaded.fifo[0].len(), 1);
         assert_eq!(loaded.fifo[0][0].arrived, 2);
-        assert!(loaded.fifo[0][0].quads[0].as_ref().is_some_and(|q| q.len() == 256 * 256 * 4));
+        assert!(loaded.fifo[0][0].quads[0]
+            .as_ref()
+            .is_some_and(|q| q.len() == 256 * 256 * 4));
         assert!(loaded.fifo[0][0].quads[1].is_none());
     }
 }

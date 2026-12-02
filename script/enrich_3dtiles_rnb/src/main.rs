@@ -136,7 +136,11 @@ fn encode_glb(gltf: &Value, bin: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn extract_feature_ids(g: &Glb) -> Vec<String> {
-    let Some(meta) = g.gltf.get("extensions").and_then(|e| e.get("EXT_structural_metadata")) else {
+    let Some(meta) = g
+        .gltf
+        .get("extensions")
+        .and_then(|e| e.get("EXT_structural_metadata"))
+    else {
         return Vec::new();
     };
     let Some(tables) = meta.get("propertyTables").and_then(|t| t.as_array()) else {
@@ -151,10 +155,18 @@ fn extract_feature_ids(g: &Glb) -> Vec<String> {
     let Some(prop) = id_prop else {
         return Vec::new();
     };
-    let Some(vals_bv) = prop.get("values").and_then(|v| v.as_u64()).map(|v| v as usize) else {
+    let Some(vals_bv) = prop
+        .get("values")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+    else {
         return Vec::new();
     };
-    let Some(offs_bv) = prop.get("stringOffsets").and_then(|v| v.as_u64()).map(|v| v as usize) else {
+    let Some(offs_bv) = prop
+        .get("stringOffsets")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+    else {
         return Vec::new();
     };
     let Some(bvs) = g.gltf.get("bufferViews").and_then(|v| v.as_array()) else {
@@ -251,7 +263,10 @@ fn append_string_property(
     Ok(())
 }
 
-fn enrich_glb(raw: Vec<u8>, db: &HashMap<String, BuildingAttrs>) -> Result<Option<(Vec<u8>, usize)>> {
+fn enrich_glb(
+    raw: Vec<u8>,
+    db: &HashMap<String, BuildingAttrs>,
+) -> Result<Option<(Vec<u8>, usize)>> {
     let (data, was_gz) = gunzip_if(raw)?;
     let mut g = parse_glb(&data)?;
     let ids = extract_feature_ids(&g);
@@ -297,8 +312,8 @@ fn enrich_glb(raw: Vec<u8>, db: &HashMap<String, BuildingAttrs>) -> Result<Optio
         .unwrap_or("building")
         .to_string();
 
-    let existing: HashSet<String> = g.gltf["extensions"]["EXT_structural_metadata"]["propertyTables"][0]
-        ["properties"]
+    let existing: HashSet<String> = g.gltf["extensions"]["EXT_structural_metadata"]
+        ["propertyTables"][0]["properties"]
         .as_object()
         .map(|m: &Map<String, Value>| m.keys().cloned().collect())
         .unwrap_or_default();
@@ -342,7 +357,13 @@ fn col_strings(rb: &arrow::record_batch::RecordBatch, name: &str) -> Result<Vec<
         .downcast_ref::<StringArray>()
         .ok_or_else(|| anyhow!("Failed string cast for '{name}'"))?;
     Ok((0..sa.len())
-        .map(|i| if sa.is_null(i) { None } else { Some(sa.value(i).trim().to_string()) })
+        .map(|i| {
+            if sa.is_null(i) {
+                None
+            } else {
+                Some(sa.value(i).trim().to_string())
+            }
+        })
         .collect())
 }
 
@@ -355,7 +376,11 @@ fn projection(b: &ParquetRecordBatchReaderBuilder<File>, wanted: &[&str]) -> Pro
     ProjectionMask::roots(sd, roots)
 }
 
-fn load_batiment(path: &Path, needed: &HashSet<String>, db: &mut HashMap<String, BuildingAttrs>) -> Result<()> {
+fn load_batiment(
+    path: &Path,
+    needed: &HashSet<String>,
+    db: &mut HashMap<String, BuildingAttrs>,
+) -> Result<()> {
     let b = ParquetRecordBatchReaderBuilder::try_new(File::open(path)?)?;
     let wanted = [
         "cleabs",
@@ -367,25 +392,68 @@ fn load_batiment(path: &Path, needed: &HashSet<String>, db: &mut HashMap<String,
         "identifiants_rnb",
         "bbox",
     ];
-    let avail: HashSet<String> = b.schema().fields().iter().map(|f| f.name().clone()).collect();
-    let active: Vec<&str> = wanted.iter().copied().filter(|c| avail.contains(*c)).collect();
+    let avail: HashSet<String> = b
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| f.name().clone())
+        .collect();
+    let active: Vec<&str> = wanted
+        .iter()
+        .copied()
+        .filter(|c| avail.contains(*c))
+        .collect();
     let mask = projection(&b, &active);
     let reader = b.with_projection(mask).with_batch_size(200_000).build()?;
     let mut hits = 0usize;
     for rb in reader {
         let rb = rb?;
         let ids = col_strings(&rb, "cleabs")?;
-        let usages = if avail.contains("usage_1") { Some(col_strings(&rb, "usage_1")?) } else { None };
-        let logts = if avail.contains("nombre_de_logements") { Some(col_strings(&rb, "nombre_de_logements")?) } else { None };
-        let etags = if avail.contains("nombre_d_etages") { Some(col_strings(&rb, "nombre_d_etages")?) } else { None };
-        let murs = if avail.contains("materiaux_des_murs") { Some(col_strings(&rb, "materiaux_des_murs")?) } else { None };
-        let toits = if avail.contains("materiaux_de_la_toiture") { Some(col_strings(&rb, "materiaux_de_la_toiture")?) } else { None };
-        let rnbs = if avail.contains("identifiants_rnb") { Some(col_strings(&rb, "identifiants_rnb")?) } else { None };
-        let bbox_col = rb.column_by_name("bbox").and_then(|c| c.as_any().downcast_ref::<StructArray>());
-        let bbox_f = |name: &str| -> Option<&Float64Array> {
-            bbox_col?.column_by_name(name)?.as_any().downcast_ref::<Float64Array>()
+        let usages = if avail.contains("usage_1") {
+            Some(col_strings(&rb, "usage_1")?)
+        } else {
+            None
         };
-        let (xmin, ymin, xmax, ymax) = (bbox_f("xmin"), bbox_f("ymin"), bbox_f("xmax"), bbox_f("ymax"));
+        let logts = if avail.contains("nombre_de_logements") {
+            Some(col_strings(&rb, "nombre_de_logements")?)
+        } else {
+            None
+        };
+        let etags = if avail.contains("nombre_d_etages") {
+            Some(col_strings(&rb, "nombre_d_etages")?)
+        } else {
+            None
+        };
+        let murs = if avail.contains("materiaux_des_murs") {
+            Some(col_strings(&rb, "materiaux_des_murs")?)
+        } else {
+            None
+        };
+        let toits = if avail.contains("materiaux_de_la_toiture") {
+            Some(col_strings(&rb, "materiaux_de_la_toiture")?)
+        } else {
+            None
+        };
+        let rnbs = if avail.contains("identifiants_rnb") {
+            Some(col_strings(&rb, "identifiants_rnb")?)
+        } else {
+            None
+        };
+        let bbox_col = rb
+            .column_by_name("bbox")
+            .and_then(|c| c.as_any().downcast_ref::<StructArray>());
+        let bbox_f = |name: &str| -> Option<&Float64Array> {
+            bbox_col?
+                .column_by_name(name)?
+                .as_any()
+                .downcast_ref::<Float64Array>()
+        };
+        let (xmin, ymin, xmax, ymax) = (
+            bbox_f("xmin"),
+            bbox_f("ymin"),
+            bbox_f("xmax"),
+            bbox_f("ymax"),
+        );
 
         for (i, id_opt) in ids.iter().enumerate() {
             let Some(id) = id_opt else { continue };
@@ -394,15 +462,30 @@ fn load_batiment(path: &Path, needed: &HashSet<String>, db: &mut HashMap<String,
             }
             hits += 1;
             let entry = db.entry(id.clone()).or_default();
-            if let Some(v) = usages.as_ref().and_then(|c| c[i].as_ref()) { entry.usage = v.clone(); }
-            if let Some(v) = logts.as_ref().and_then(|c| c[i].as_ref()) { entry.logements = v.clone(); }
-            if let Some(v) = etags.as_ref().and_then(|c| c[i].as_ref()) { entry.etages = v.clone(); }
-            if let Some(v) = murs.as_ref().and_then(|c| c[i].as_ref()) { entry.mat_murs = v.clone(); }
-            if let Some(v) = toits.as_ref().and_then(|c| c[i].as_ref()) { entry.mat_toits = v.clone(); }
-            if let Some(v) = rnbs.as_ref().and_then(|c| c[i].as_ref()) { entry.rnb_id = v.clone(); }
+            if let Some(v) = usages.as_ref().and_then(|c| c[i].as_ref()) {
+                entry.usage = v.clone();
+            }
+            if let Some(v) = logts.as_ref().and_then(|c| c[i].as_ref()) {
+                entry.logements = v.clone();
+            }
+            if let Some(v) = etags.as_ref().and_then(|c| c[i].as_ref()) {
+                entry.etages = v.clone();
+            }
+            if let Some(v) = murs.as_ref().and_then(|c| c[i].as_ref()) {
+                entry.mat_murs = v.clone();
+            }
+            if let Some(v) = toits.as_ref().and_then(|c| c[i].as_ref()) {
+                entry.mat_toits = v.clone();
+            }
+            if let Some(v) = rnbs.as_ref().and_then(|c| c[i].as_ref()) {
+                entry.rnb_id = v.clone();
+            }
             if let (Some(x0), Some(y0), Some(x1), Some(y1)) = (xmin, ymin, xmax, ymax) {
                 if !x0.is_null(i) && !y0.is_null(i) && !x1.is_null(i) && !y1.is_null(i) {
-                    entry.center_lon_lat = Some(((x0.value(i) + x1.value(i)) * 0.5, (y0.value(i) + y1.value(i)) * 0.5));
+                    entry.center_lon_lat = Some((
+                        (x0.value(i) + x1.value(i)) * 0.5,
+                        (y0.value(i) + y1.value(i)) * 0.5,
+                    ));
                 }
             }
         }
@@ -411,7 +494,11 @@ fn load_batiment(path: &Path, needed: &HashSet<String>, db: &mut HashMap<String,
     Ok(())
 }
 
-fn load_rnb_links(path: &Path, needed: &HashSet<String>, db: &mut HashMap<String, BuildingAttrs>) -> Result<()> {
+fn load_rnb_links(
+    path: &Path,
+    needed: &HashSet<String>,
+    db: &mut HashMap<String, BuildingAttrs>,
+) -> Result<()> {
     let b = ParquetRecordBatchReaderBuilder::try_new(File::open(path)?)?;
     let mask = projection(&b, &["identifiant_rnb", "liens_vers_batiment"]);
     let reader = b.with_projection(mask).with_batch_size(200_000).build()?;
@@ -421,7 +508,9 @@ fn load_rnb_links(path: &Path, needed: &HashSet<String>, db: &mut HashMap<String
         let rnbs = col_strings(&rb, "identifiant_rnb")?;
         let bats = col_strings(&rb, "liens_vers_batiment")?;
         for (r_opt, b_opt) in rnbs.iter().zip(bats.iter()) {
-            let (Some(rnb), Some(bat)) = (r_opt, b_opt) else { continue };
+            let (Some(rnb), Some(bat)) = (r_opt, b_opt) else {
+                continue;
+            };
             if !needed.contains(bat) {
                 continue;
             }
@@ -432,15 +521,27 @@ fn load_rnb_links(path: &Path, needed: &HashSet<String>, db: &mut HashMap<String
             }
         }
     }
-    log(&format!("  batiment_rnb_lien_bdtopo.parquet: added {hits} RNB links"));
+    log(&format!(
+        "  batiment_rnb_lien_bdtopo.parquet: added {hits} RNB links"
+    ));
     Ok(())
 }
 
-fn load_address_links(path: &Path, needed: &HashSet<String>, db: &mut HashMap<String, BuildingAttrs>) -> Result<()> {
+fn load_address_links(
+    path: &Path,
+    needed: &HashSet<String>,
+    db: &mut HashMap<String, BuildingAttrs>,
+) -> Result<()> {
     let b = ParquetRecordBatchReaderBuilder::try_new(File::open(path)?)?;
     let mask = projection(
         &b,
-        &["lien_vers_objet_support", "numero", "suffixe", "nom_voie", "nom_commune"],
+        &[
+            "lien_vers_objet_support",
+            "numero",
+            "suffixe",
+            "nom_voie",
+            "nom_commune",
+        ],
     );
     let reader = b.with_projection(mask).with_batch_size(200_000).build()?;
     let mut hits = 0usize;
@@ -452,7 +553,9 @@ fn load_address_links(path: &Path, needed: &HashSet<String>, db: &mut HashMap<St
         let voies = col_strings(&rb, "nom_voie")?;
         let comms = col_strings(&rb, "nom_commune")?;
         for i in 0..bats.len() {
-            let Some(bat) = bats[i].as_ref() else { continue };
+            let Some(bat) = bats[i].as_ref() else {
+                continue;
+            };
             if !needed.contains(bat) {
                 continue;
             }
@@ -460,8 +563,17 @@ fn load_address_links(path: &Path, needed: &HashSet<String>, db: &mut HashMap<St
             let suf = sufs[i].as_deref().unwrap_or("");
             let voie = voies[i].as_deref().unwrap_or("");
             let comm = comms[i].as_deref().unwrap_or("");
-            let left = format!("{num} {suf} {voie}").split_whitespace().collect::<Vec<_>>().join(" ");
-            let label = if comm.is_empty() { left } else if left.is_empty() { comm.to_string() } else { format!("{left}, {comm}") };
+            let left = format!("{num} {suf} {voie}")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let label = if comm.is_empty() {
+                left
+            } else if left.is_empty() {
+                comm.to_string()
+            } else {
+                format!("{left}, {comm}")
+            };
             if label.is_empty() {
                 continue;
             }
@@ -472,11 +584,16 @@ fn load_address_links(path: &Path, needed: &HashSet<String>, db: &mut HashMap<St
             }
         }
     }
-    log(&format!("  lien_adresse_vers_bdtopo.parquet: linked {hits} addresses"));
+    log(&format!(
+        "  lien_adresse_vers_bdtopo.parquet: linked {hits} addresses"
+    ));
     Ok(())
 }
 
-fn fill_addresses_from_geocoder(geo_path: &Path, db: &mut HashMap<String, BuildingAttrs>) -> Result<()> {
+fn fill_addresses_from_geocoder(
+    geo_path: &Path,
+    db: &mut HashMap<String, BuildingAttrs>,
+) -> Result<()> {
     let gcon = Connection::open_with_flags(
         geo_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -499,9 +616,16 @@ fn fill_addresses_from_geocoder(geo_path: &Path, db: &mut HashMap<String, Buildi
         };
         let cos_lat = lat.to_radians().cos().max(0.1);
         let mut best: Option<(f64, String)> = None;
-        let rows = stmt.query_map(params![lon + d_deg, lon - d_deg, lat + d_deg, lat - d_deg], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?, r.get::<_, f64>(2)?))
-        })?;
+        let rows = stmt.query_map(
+            params![lon + d_deg, lon - d_deg, lat + d_deg, lat - d_deg],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, f64>(1)?,
+                    r.get::<_, f64>(2)?,
+                ))
+            },
+        )?;
         for row in rows {
             let (lbl, alon, alat) = row?;
             let d2 = ((alon - lon) * cos_lat).powi(2) + (alat - lat).powi(2);
@@ -514,7 +638,9 @@ fn fill_addresses_from_geocoder(geo_path: &Path, db: &mut HashMap<String, Buildi
             filled += 1;
         }
     }
-    log(&format!("  geocoder fallback: filled {filled} missing addresses"));
+    log(&format!(
+        "  geocoder fallback: filled {filled} missing addresses"
+    ));
     Ok(())
 }
 
@@ -524,8 +650,14 @@ fn default_out_path(input: &Path) -> PathBuf {
     if input.is_dir() {
         PathBuf::from(format!("{}_rnb", input.display()))
     } else {
-        let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("tiles3d");
-        let ext = input.extension().and_then(|s| s.to_str()).unwrap_or("sqlite");
+        let stem = input
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("tiles3d");
+        let ext = input
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("sqlite");
         input.with_file_name(format!("{stem}_rnb.{ext}"))
     }
 }
@@ -559,21 +691,38 @@ fn collect_dir_glbs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 fn main() -> Result<()> {
     let args = Args::parse();
     if let Some(j) = args.jobs {
-        rayon::ThreadPoolBuilder::new().num_threads(j.max(1)).build_global()?;
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(j.max(1))
+            .build_global()?;
     }
     let started = Instant::now();
 
     let target = if args.in_place {
         args.input.clone()
     } else {
-        let out = args.output.clone().unwrap_or_else(|| default_out_path(&args.input));
+        let out = args
+            .output
+            .clone()
+            .unwrap_or_else(|| default_out_path(&args.input));
         if args.input.is_dir() {
-            log(&format!("Copying directory '{}' -> '{}'...", args.input.display(), out.display()));
-            if out.exists() { std::fs::remove_dir_all(&out)?; }
+            log(&format!(
+                "Copying directory '{}' -> '{}'...",
+                args.input.display(),
+                out.display()
+            ));
+            if out.exists() {
+                std::fs::remove_dir_all(&out)?;
+            }
             copy_dir_all(&args.input, &out)?;
         } else {
-            log(&format!("Copying archive '{}' -> '{}'...", args.input.display(), out.display()));
-            if let Some(p) = out.parent() { std::fs::create_dir_all(p)?; }
+            log(&format!(
+                "Copying archive '{}' -> '{}'...",
+                args.input.display(),
+                out.display()
+            ));
+            if let Some(p) = out.parent() {
+                std::fs::create_dir_all(p)?;
+            }
             std::fs::copy(&args.input, &out)?;
         }
         out
@@ -582,7 +731,10 @@ fn main() -> Result<()> {
     if target.is_dir() {
         let mut glbs = Vec::new();
         collect_dir_glbs(&target, &mut glbs)?;
-        log(&format!("Pass 1: scanning {} GLB files for building IDs...", glbs.len()));
+        log(&format!(
+            "Pass 1: scanning {} GLB files for building IDs...",
+            glbs.len()
+        ));
         let ids: HashSet<String> = glbs
             .par_iter()
             .flat_map(|p| {
@@ -598,10 +750,18 @@ fn main() -> Result<()> {
 
         let mut db = HashMap::with_capacity(ids.len());
         load_batiment(&args.batiment, &ids, &mut db)?;
-        if let Some(ref p) = args.rnb { load_rnb_links(p, &ids, &mut db)?; }
-        if let Some(ref p) = args.lien_adresse { load_address_links(p, &ids, &mut db)?; }
-    if let Some(ref p) = args.geocoder { fill_addresses_from_geocoder(p, &mut db)?; }
-        if let Some(ref p) = args.geocoder { fill_addresses_from_geocoder(p, &mut db)?; }
+        if let Some(ref p) = args.rnb {
+            load_rnb_links(p, &ids, &mut db)?;
+        }
+        if let Some(ref p) = args.lien_adresse {
+            load_address_links(p, &ids, &mut db)?;
+        }
+        if let Some(ref p) = args.geocoder {
+            fill_addresses_from_geocoder(p, &mut db)?;
+        }
+        if let Some(ref p) = args.geocoder {
+            fill_addresses_from_geocoder(p, &mut db)?;
+        }
 
         log("Pass 3: rewriting GLB tiles in parallel...");
         let total_matched: usize = glbs
@@ -613,23 +773,36 @@ fn main() -> Result<()> {
                 Some(n)
             })
             .sum();
-        log(&format!("Done in {:.1}s: enriched {total_matched} features in '{}'", started.elapsed().as_secs_f64(), target.display()));
+        log(&format!(
+            "Done in {:.1}s: enriched {total_matched} features in '{}'",
+            started.elapsed().as_secs_f64(),
+            target.display()
+        ));
         return Ok(());
     }
 
-    let con = Connection::open_with_flags(&target, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .with_context(|| format!("Cannot open '{}'", target.display()))?;
+    let con = Connection::open_with_flags(
+        &target,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("Cannot open '{}'", target.display()))?;
     let keys: Vec<TileKey> = {
         let mut stmt = con.prepare("SELECT zoom_level, tile_column, tile_row FROM tiles")?;
-        let res = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        let res = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         res
     };
 
-    log(&format!("Pass 1: scanning {} SQLite GLB tiles for building IDs...", keys.len()));
+    log(&format!(
+        "Pass 1: scanning {} SQLite GLB tiles for building IDs...",
+        keys.len()
+    ));
     let mut tiles_data: Vec<(TileKey, Vec<u8>)> = Vec::with_capacity(keys.len());
     {
-        let mut stmt = con.prepare("SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?")?;
+        let mut stmt = con.prepare(
+            "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=?",
+        )?;
         for k in keys {
             let blob: Vec<u8> = stmt.query_row(params![k.0, k.1, k.2], |r| r.get(0))?;
             tiles_data.push((k, blob));
@@ -649,9 +822,15 @@ fn main() -> Result<()> {
 
     let mut db = HashMap::with_capacity(ids.len());
     load_batiment(&args.batiment, &ids, &mut db)?;
-    if let Some(ref p) = args.rnb { load_rnb_links(p, &ids, &mut db)?; }
-    if let Some(ref p) = args.lien_adresse { load_address_links(p, &ids, &mut db)?; }
-    if let Some(ref p) = args.geocoder { fill_addresses_from_geocoder(p, &mut db)?; }
+    if let Some(ref p) = args.rnb {
+        load_rnb_links(p, &ids, &mut db)?;
+    }
+    if let Some(ref p) = args.lien_adresse {
+        load_address_links(p, &ids, &mut db)?;
+    }
+    if let Some(ref p) = args.geocoder {
+        fill_addresses_from_geocoder(p, &mut db)?;
+    }
 
     log("Pass 3: rewriting GLB tiles in parallel...");
     let updates: Vec<(TileKey, Vec<u8>, usize)> = tiles_data
@@ -666,7 +845,9 @@ fn main() -> Result<()> {
     let tx = con.unchecked_transaction()?;
     let mut total_matched = 0usize;
     {
-        let mut upd = tx.prepare("UPDATE tiles SET tile_data=? WHERE zoom_level=? AND tile_column=? AND tile_row=?")?;
+        let mut upd = tx.prepare(
+            "UPDATE tiles SET tile_data=? WHERE zoom_level=? AND tile_column=? AND tile_row=?",
+        )?;
         for (k, bytes, n) in &updates {
             upd.execute(params![bytes, k.0, k.1, k.2])?;
             total_matched += *n;
@@ -674,7 +855,10 @@ fn main() -> Result<()> {
     }
     tx.execute(
         "INSERT OR REPLACE INTO metadata(name, value) VALUES('rnb_enrichment', ?)",
-        [json!({ "enriched_features": total_matched, "tiles_updated": updates.len() }).to_string()],
+        [
+            json!({ "enriched_features": total_matched, "tiles_updated": updates.len() })
+                .to_string(),
+        ],
     )?;
     tx.commit()?;
     log(&format!(

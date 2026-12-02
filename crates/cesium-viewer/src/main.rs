@@ -84,7 +84,9 @@ fn load_server_section(path: &Path) -> Result<ServerFileConfig> {
             continue;
         }
         if line.starts_with('[') && line.ends_with(']') {
-            in_server = line[1..line.len() - 1].trim().eq_ignore_ascii_case("server");
+            in_server = line[1..line.len() - 1]
+                .trim()
+                .eq_ignore_ascii_case("server");
             continue;
         }
         if !in_server {
@@ -133,8 +135,12 @@ fn strip_comment(line: &str) -> &str {
 }
 
 fn unquote(s: &str) -> String {
-    if s.len() >= 2 && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\''))) {
-        s[1..s.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\")
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        s[1..s.len() - 1]
+            .replace("\\\"", "\"")
+            .replace("\\\\", "\\")
     } else {
         s.to_string()
     }
@@ -170,9 +176,7 @@ fn main() -> Result<()> {
     let mut tiles3d_paths: Vec<(String, PathBuf)> = Vec::new();
     for raw in &cli.tiles3d {
         let (name, path) = match raw.split_once('=') {
-            Some((n, p)) if !n.is_empty() && !p.is_empty() => {
-                (n.to_string(), PathBuf::from(p))
-            }
+            Some((n, p)) if !n.is_empty() && !p.is_empty() => (n.to_string(), PathBuf::from(p)),
             _ => {
                 let p = PathBuf::from(raw);
                 (default_source_name(&p), p)

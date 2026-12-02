@@ -66,7 +66,11 @@ fn is_vrt_ext(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn collect_rasters_recursive(dir: &Path, rasters: &mut Vec<PathBuf>, vrts: &mut Vec<PathBuf>) -> Result<()> {
+fn collect_rasters_recursive(
+    dir: &Path,
+    rasters: &mut Vec<PathBuf>,
+    vrts: &mut Vec<PathBuf>,
+) -> Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)
         .with_context(|| format!("Failed to read directory '{}'", dir.display()))?
         .collect::<std::io::Result<Vec<_>>>()?;
@@ -100,13 +104,30 @@ pub fn infer_srs_from_path(path: &Path) -> Option<&'static str> {
         Some("EPSG:2154")
     } else if s.contains("RGFG95") || s.contains("UTM22") || s.contains("U22N") {
         Some("EPSG:2972")
-    } else if s.contains("RGM04") || s.contains("UTM38S") || s.contains("U38S") || s.contains("MAYO") {
+    } else if s.contains("RGM04")
+        || s.contains("UTM38S")
+        || s.contains("U38S")
+        || s.contains("MAYO")
+    {
         Some("EPSG:4471")
-    } else if s.contains("RGR92") || s.contains("UTM40S") || s.contains("U40S") || s.contains("REUN") {
+    } else if s.contains("RGR92")
+        || s.contains("UTM40S")
+        || s.contains("U40S")
+        || s.contains("REUN")
+    {
         Some("EPSG:2975")
-    } else if s.contains("RGSPM06") || s.contains("UTM21") || s.contains("U21N") || s.contains("STPM") {
+    } else if s.contains("RGSPM06")
+        || s.contains("UTM21")
+        || s.contains("U21N")
+        || s.contains("STPM")
+    {
         Some("EPSG:4467")
-    } else if s.contains("RGAF09") || s.contains("UTM20") || s.contains("U20N") || s.contains("GUAD") || s.contains("MART") {
+    } else if s.contains("RGAF09")
+        || s.contains("UTM20")
+        || s.contains("U20N")
+        || s.contains("GUAD")
+        || s.contains("MART")
+    {
         Some("EPSG:5490")
     } else if s.contains("RGWF96") || s.contains("UTM01S") || s.contains("U01S") {
         Some("EPSG:32701")
@@ -126,7 +147,10 @@ fn probe_file_srs_and_nodata(path: &Path) -> Result<(Option<String>, Option<f64>
     )?;
     let ds = unsafe { sys::GDALOpen(c_path.as_ptr(), sys::GDALAccess::GA_ReadOnly) };
     if ds.is_null() {
-        return Err(anyhow!("GDALOpen failed while probing '{}'", path.display()));
+        return Err(anyhow!(
+            "GDALOpen failed while probing '{}'",
+            path.display()
+        ));
     }
 
     let proj_ptr = unsafe { sys::GDALGetProjectionRef(ds) };
@@ -659,7 +683,8 @@ fn prepare_systematic_vrt_impl(
                 if tier_files.len() > CHUNK_SIZE_TILES * 2 {
                     let mut chunk_vrts = Vec::new();
                     for (ci, chunk) in tier_files.chunks(CHUNK_SIZE_TILES).enumerate() {
-                        let cvrt = vrt_dir.join(format!("zone_{gi:02}_tier_{ti:02}_chunk_{ci:04}.vrt"));
+                        let cvrt =
+                            vrt_dir.join(format!("zone_{gi:02}_tier_{ti:02}_chunk_{ci:04}.vrt"));
                         run_gdal_build_vrt(&cvrt, chunk, &leaf_opts)?;
                         if let Ok(cm) = DemMetadata::open(&cvrt) {
                             chunk_bounds_4326.push(cm.bounds_4326);

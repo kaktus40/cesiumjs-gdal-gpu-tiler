@@ -87,13 +87,7 @@ pub fn select_resource_interactive(
     loop {
         let mut menu_items: Vec<String> = cat_order
             .iter()
-            .map(|c| {
-                format!(
-                    "{}  [{} resource(s)]",
-                    category_label(c),
-                    by_cat[c].len()
-                )
-            })
+            .map(|c| format!("{}  [{} resource(s)]", category_label(c), by_cat[c].len()))
             .collect();
         let all_idx = menu_items.len();
         menu_items.push(format!("Full catalog ({} resources)", resources.len()));
@@ -237,7 +231,11 @@ pub fn choose_format_interactive(
             _ => None,
         };
         if let Some(al) = alias {
-            if let Some(f) = meta.formats.iter().find(|f| f.term.eq_ignore_ascii_case(al)) {
+            if let Some(f) = meta
+                .formats
+                .iter()
+                .find(|f| f.term.eq_ignore_ascii_case(al))
+            {
                 return FormatPick::One(f.clone());
             }
         }
@@ -245,7 +243,10 @@ pub fn choose_format_interactive(
 
     if meta.formats.len() == 1 {
         let f = &meta.formats[0];
-        log_line(&format!("Only one format available: {} ({})", f.term, f.label));
+        log_line(&format!(
+            "Only one format available: {} ({})",
+            f.term, f.label
+        ));
         return FormatPick::One(f.clone());
     }
 
@@ -269,7 +270,10 @@ pub fn choose_format_interactive(
 
     let mut fmt_vols: HashMap<String, String> = HashMap::new();
     if do_estimate && ordered.len() <= 6 {
-        log_line(&format!("Estimating per-format volumes for {}...", meta.name));
+        log_line(&format!(
+            "Estimating per-format volumes for {}...",
+            meta.name
+        ));
         for f in &ordered {
             fmt_vols.insert(
                 f.term.clone(),
@@ -305,7 +309,10 @@ pub fn choose_format_interactive(
 
 /// Resolve zone/territory specifications (`FRA`, `FXX`, `DROM`, `METRO`, `D005,D075`, `05,75`, `2A`, name).
 /// Returns `None` on back/cancel, `Some(vec![])` for all zones, or `Some(codes)`.
-pub fn choose_zones_interactive(meta: &ResourceMeta, cli_zone: Option<&str>) -> Option<Vec<String>> {
+pub fn choose_zones_interactive(
+    meta: &ResourceMeta,
+    cli_zone: Option<&str>,
+) -> Option<Vec<String>> {
     if meta.zones.len() <= 1 {
         return Some(meta.zones.iter().map(|z| z.term.clone()).collect());
     }
@@ -390,18 +397,21 @@ pub fn choose_zones_interactive(meta: &ResourceMeta, cli_zone: Option<&str>) -> 
         return Some(resolve_spec(spec));
     }
 
-    println!("\nAvailable territories / zones ({} total):", meta.zones.len());
+    println!(
+        "\nAvailable territories / zones ({} total):",
+        meta.zones.len()
+    );
     if let Some(z) = zone_map.get("FRA") {
         println!("  - {:<8} : {}", "FRA", z.label);
     }
     if let Some(z) = zone_map.get("FXX") {
         println!("  - {:<8} : {}", "FXX", z.label);
     }
-    if meta
-        .zones
-        .iter()
-        .any(|z| DROM_PREFIXES.iter().any(|p| z.term.to_ascii_uppercase().starts_with(p)))
-    {
+    if meta.zones.iter().any(|z| {
+        DROM_PREFIXES
+            .iter()
+            .any(|p| z.term.to_ascii_uppercase().starts_with(p))
+    }) {
         println!("  - {:<8} : French Overseas Territories (DROM/COM)", "DROM");
     }
     let dept_cnt = meta
@@ -420,7 +430,12 @@ pub fn choose_zones_interactive(meta: &ResourceMeta, cli_zone: Option<&str>) -> 
             println!("  - {:<8} : {}", z.term, z.label);
         }
     } else {
-        let sample: Vec<&str> = meta.zones.iter().take(12).map(|z| z.term.as_str()).collect();
+        let sample: Vec<&str> = meta
+            .zones
+            .iter()
+            .take(12)
+            .map(|z| z.term.as_str())
+            .collect();
         println!(
             "  Example codes: {}... (or type a name: paris, alpes, lyon, 05, 75)",
             sample.join(", ")
@@ -507,8 +522,16 @@ pub fn filter_subresources_interactive(
                 ch.to_ascii_uppercase()
             } else {
                 channels.sort_by(|a, b| {
-                    let ra = if matches!(a.as_str(), "RVB" | "MNT") { 0u8 } else { 1 };
-                    let rb = if matches!(b.as_str(), "RVB" | "MNT") { 0u8 } else { 1 };
+                    let ra = if matches!(a.as_str(), "RVB" | "MNT") {
+                        0u8
+                    } else {
+                        1
+                    };
+                    let rb = if matches!(b.as_str(), "RVB" | "MNT") {
+                        0u8
+                    } else {
+                        1
+                    };
                     ra.cmp(&rb).then_with(|| a.cmp(b))
                 });
                 if do_estimate {
@@ -522,8 +545,7 @@ pub fn filter_subresources_interactive(
                             .filter(|e| e.channel.as_deref() == Some(c.as_str()))
                             .cloned()
                             .collect();
-                        let n_zones: HashSet<&str> =
-                            sub.iter().map(|e| e.zone.as_str()).collect();
+                        let n_zones: HashSet<&str> = sub.iter().map(|e| e.zone.as_str()).collect();
                         let vol_s = if do_estimate {
                             let (eb, ex, ns, nt) = estimate_entries_volume(&sub, 3, true);
                             format!(" | {}", format_volume_estimate(eb, ex, ns, nt))
@@ -599,7 +621,12 @@ pub fn filter_subresources_interactive(
                     } else {
                         String::new()
                     };
-                    format!("{:<8} ({} zone(s), {} ed.{vol_s})", r, n_zones.len(), sub.len())
+                    format!(
+                        "{:<8} ({} zone(s), {} ed.{vol_s})",
+                        r,
+                        n_zones.len(),
+                        sub.len()
+                    )
                 })
                 .collect();
             let all_idx = opts.len();
@@ -696,23 +723,24 @@ pub fn filter_subresources_interactive(
         years.reverse();
 
         type GroupKey = (String, Option<String>, Option<String>, Option<String>);
-        let make_groups = |items: &[SubResourceEntry]| -> BTreeMap<GroupKey, Vec<SubResourceEntry>> {
-            let mut g: BTreeMap<GroupKey, Vec<SubResourceEntry>> = BTreeMap::new();
-            for e in items {
-                let k = (
-                    if e.zone.is_empty() {
-                        e.title.clone()
-                    } else {
-                        e.zone.clone()
-                    },
-                    e.resolution.clone(),
-                    e.channel.clone(),
-                    e.theme.clone(),
-                );
-                g.entry(k).or_default().push(e.clone());
-            }
-            g
-        };
+        let make_groups =
+            |items: &[SubResourceEntry]| -> BTreeMap<GroupKey, Vec<SubResourceEntry>> {
+                let mut g: BTreeMap<GroupKey, Vec<SubResourceEntry>> = BTreeMap::new();
+                for e in items {
+                    let k = (
+                        if e.zone.is_empty() {
+                            e.title.clone()
+                        } else {
+                            e.zone.clone()
+                        },
+                        e.resolution.clone(),
+                        e.channel.clone(),
+                        e.theme.clone(),
+                    );
+                    g.entry(k).or_default().push(e.clone());
+                }
+                g
+            };
 
         let mut grouped = make_groups(&cur);
         let has_dups = grouped.values().any(|v| v.len() > 1);
@@ -729,7 +757,9 @@ pub fn filter_subresources_interactive(
                     .iter()
                     .filter(|e| e.edition_date.starts_with(y.as_str()))
                     .count();
-                opts.push(format!("{y:<7} - Only {y} edition ({cnt} delivery/deliveries)"));
+                opts.push(format!(
+                    "{y:<7} - Only {y} edition ({cnt} delivery/deliveries)"
+                ));
             }
             let all_idx = opts.len();
             opts.push(format!(
@@ -772,9 +802,9 @@ pub fn filter_subresources_interactive(
         for ((z, res, _, _), cands) in grouped {
             if category == "mnt_altimetrie"
                 && existing_zones.contains(&(res.clone(), z.to_ascii_uppercase()))
-                && !cands.iter().any(|c| {
-                    existing_geotiff_dir.is_some_and(|d| d.join(&c.title).is_dir())
-                })
+                && !cands
+                    .iter()
+                    .any(|c| existing_geotiff_dir.is_some_and(|d| d.join(&c.title).is_dir()))
             {
                 continue;
             }
@@ -852,7 +882,9 @@ pub fn expand_layer_selection(spec: &str) -> Vec<String> {
 }
 
 /// Interactive vector layer picker displaying exact `gpf_dl:length` byte sizes for each layer.
-pub fn choose_layers_interactive(layer_sizes: &BTreeMap<String, Option<u64>>) -> Option<Vec<String>> {
+pub fn choose_layers_interactive(
+    layer_sizes: &BTreeMap<String, Option<u64>>,
+) -> Option<Vec<String>> {
     let available: Vec<String> = layer_sizes.keys().cloned().collect();
     println!(
         "\nAvailable vector layers ({} detected from API):",

@@ -36,18 +36,98 @@ const SUPPORTED_EXT: &[&str] = &["parquet", "gpkg", "fgb", "geojson", "json", "s
 
 /// Ordered, case-insensitive attribute aliases (first match wins).
 const ALIASES: &[(&str, &[&str])] = &[
-    ("label", &["label", "full_address", "display_name", "adresse", "address"]),
-    ("housenumber", &["numero", "housenumber", "house_number", "addr:housenumber", "number", "num"]),
-    ("suffix", &["suffixe", "rep", "repetition", "indice_de_repetition", "suffix", "unit"]),
-    ("street", &["nom_voie", "street", "addr:street", "voie", "nom_afnor", "road", "thoroughfare", "toponyme", "nom_toponyme", "name", "nom", "nature_detaillee", "nature"]),
-    ("locality", &["lieu_dit", "nom_ld", "addr:place", "place", "hamlet"]),
-    ("postcode", &["code_postal", "postcode", "postal_code", "addr:postcode", "zip", "zipcode", "cp"]),
-    ("city", &["nom_commune", "city", "addr:city", "commune", "municipality", "town", "village", "locality_name"]),
+    (
+        "label",
+        &[
+            "label",
+            "full_address",
+            "display_name",
+            "adresse",
+            "address",
+        ],
+    ),
+    (
+        "housenumber",
+        &[
+            "numero",
+            "housenumber",
+            "house_number",
+            "addr:housenumber",
+            "number",
+            "num",
+        ],
+    ),
+    (
+        "suffix",
+        &[
+            "suffixe",
+            "rep",
+            "repetition",
+            "indice_de_repetition",
+            "suffix",
+            "unit",
+        ],
+    ),
+    (
+        "street",
+        &[
+            "nom_voie",
+            "street",
+            "addr:street",
+            "voie",
+            "nom_afnor",
+            "road",
+            "thoroughfare",
+            "toponyme",
+            "nom_toponyme",
+            "name",
+            "nom",
+            "nature_detaillee",
+            "nature",
+        ],
+    ),
+    (
+        "locality",
+        &["lieu_dit", "nom_ld", "addr:place", "place", "hamlet"],
+    ),
+    (
+        "postcode",
+        &[
+            "code_postal",
+            "postcode",
+            "postal_code",
+            "addr:postcode",
+            "zip",
+            "zipcode",
+            "cp",
+        ],
+    ),
+    (
+        "city",
+        &[
+            "nom_commune",
+            "city",
+            "addr:city",
+            "commune",
+            "municipality",
+            "town",
+            "village",
+            "locality_name",
+        ],
+    ),
     ("lon", &["lon", "longitude", "lng", "long", "x"]),
     ("lat", &["lat", "latitude", "y"]),
 ];
 /// Attribute keys (everything except lon/lat), in ALIASES order.
-const KEYS: [&str; 7] = ["label", "housenumber", "suffix", "street", "locality", "postcode", "city"];
+const KEYS: [&str; 7] = [
+    "label",
+    "housenumber",
+    "suffix",
+    "street",
+    "locality",
+    "postcode",
+    "city",
+];
 
 #[derive(Parser)]
 #[command(
@@ -91,12 +171,20 @@ fn resolve_fields(names: &[String], overrides: &HashMap<String, String>) -> Resu
     for (key, cands) in ALIASES {
         if let Some(want) = overrides.get(*key) {
             let Some(col) = lower.get(&want.to_lowercase()) else {
-                bail!("--field {key}={want}: column not found (available: {})", names.join(", "));
+                bail!(
+                    "--field {key}={want}: column not found (available: {})",
+                    names.join(", ")
+                );
             };
             out.insert(key, Some((*col).clone()));
             continue;
         }
-        out.insert(key, cands.iter().find_map(|c| lower.get(*c).map(|s| (*s).clone())));
+        out.insert(
+            key,
+            cands
+                .iter()
+                .find_map(|c| lower.get(*c).map(|s| (*s).clone())),
+        );
     }
     Ok(out)
 }
@@ -138,12 +226,20 @@ fn make_row(rec: &[Option<&str>; 7], ignore: &HashSet<String>) -> Option<Row> {
     }
     let postcode = clean(rec[5]);
     let city = clean(rec[6]);
-    let full_num = if num.is_empty() { String::new() } else { format!("{num} {suffix}").trim().to_string() };
+    let full_num = if num.is_empty() {
+        String::new()
+    } else {
+        format!("{num} {suffix}").trim().to_string()
+    };
     let mut label = clean(rec[0]);
     if label.is_empty() {
         let left = format!("{full_num} {street}").trim().to_string();
         let right = format!("{postcode} {city}").trim().to_string();
-        label = [left, right].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ");
+        label = [left, right]
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ");
     }
     if label.is_empty() {
         return None;
@@ -181,7 +277,9 @@ fn fold_fuzzy(s: &str) -> String {
 }
 
 fn ext_of(p: &Path) -> String {
-    p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+    p.extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
 }
 
 fn rglob(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -209,7 +307,12 @@ fn discover(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
                 .into_iter()
                 .filter(|f| {
                     SUPPORTED_EXT.contains(&ext_of(f).as_str())
-                        && !f.file_name().unwrap_or_default().to_string_lossy().to_lowercase().starts_with("lien_")
+                        && !f
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_lowercase()
+                            .starts_with("lien_")
                 })
                 .collect();
             sel.sort();
@@ -250,11 +353,24 @@ fn geoparquet_geom_column(path: &Path) -> Result<Option<String>> {
         return Ok(None);
     }
     let b = ParquetRecordBatchReaderBuilder::try_new(File::open(path)?)?;
-    let Some(geo) = b.schema().metadata().get("geo") else { return Ok(None) };
+    let Some(geo) = b.schema().metadata().get("geo") else {
+        return Ok(None);
+    };
     let g: serde_json::Value = serde_json::from_str(geo)?;
-    let col = g.get("primary_column").and_then(|v| v.as_str()).unwrap_or("geometry").to_string();
-    let info = g.get("columns").and_then(|c| c.get(&col)).cloned().unwrap_or_default();
-    let enc = info.get("encoding").and_then(|v| v.as_str()).unwrap_or("WKB");
+    let col = g
+        .get("primary_column")
+        .and_then(|v| v.as_str())
+        .unwrap_or("geometry")
+        .to_string();
+    let info = g
+        .get("columns")
+        .and_then(|c| c.get(&col))
+        .cloned()
+        .unwrap_or_default();
+    let enc = info
+        .get("encoding")
+        .and_then(|v| v.as_str())
+        .unwrap_or("WKB");
     if !enc.eq_ignore_ascii_case("WKB") {
         return Ok(None);
     }
@@ -265,8 +381,14 @@ fn geoparquet_geom_column(path: &Path) -> Result<Option<String>> {
             Some(v) if !v.is_null() => v.to_string(),
             _ => String::new(),
         };
-        let auth = id.get("authority").and_then(|v| v.as_str()).unwrap_or("").to_uppercase();
-        if !((auth == "EPSG" && code == "4326") || (auth == "OGC" && code.eq_ignore_ascii_case("CRS84"))) {
+        let auth = id
+            .get("authority")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_uppercase();
+        if !((auth == "EPSG" && code == "4326")
+            || (auth == "OGC" && code.eq_ignore_ascii_case("CRS84")))
+        {
             return Ok(None);
         }
     }
@@ -284,11 +406,19 @@ fn wkb_point(b: &[u8]) -> (f64, f64) {
         *pos += 1;
         let rd32 = |s: &[u8]| {
             let a = [s[0], s[1], s[2], s[3]];
-            if le { u32::from_le_bytes(a) } else { u32::from_be_bytes(a) }
+            if le {
+                u32::from_le_bytes(a)
+            } else {
+                u32::from_be_bytes(a)
+            }
         };
         let rd64 = |s: &[u8]| {
             let a: [u8; 8] = s[..8].try_into().unwrap();
-            if le { f64::from_le_bytes(a) } else { f64::from_be_bytes(a) }
+            if le {
+                f64::from_le_bytes(a)
+            } else {
+                f64::from_be_bytes(a)
+            }
         };
         let raw_type = rd32(&b[*pos..*pos + 4]);
         *pos += 4;
@@ -308,50 +438,63 @@ fn wkb_point(b: &[u8]) -> (f64, f64) {
             + usize::from(has_ewkb_m || matches!(iso / 1000, 2 | 3));
         let stride = dims * 8;
 
-        let read_pts = |pos: &mut usize, n: usize, sx: &mut f64, sy: &mut f64, cnt: &mut usize| -> bool {
-            let need = n.saturating_mul(stride);
-            if *pos + need > b.len() {
-                return false;
-            }
-            for _ in 0..n {
-                let x = rd64(&b[*pos..*pos + 8]);
-                let y = rd64(&b[*pos + 8..*pos + 16]);
-                if x.is_finite() && y.is_finite() {
-                    *sx += x;
-                    *sy += y;
-                    *cnt += 1;
+        let read_pts =
+            |pos: &mut usize, n: usize, sx: &mut f64, sy: &mut f64, cnt: &mut usize| -> bool {
+                let need = n.saturating_mul(stride);
+                if *pos + need > b.len() {
+                    return false;
                 }
-                *pos += stride;
-            }
-            true
-        };
+                for _ in 0..n {
+                    let x = rd64(&b[*pos..*pos + 8]);
+                    let y = rd64(&b[*pos + 8..*pos + 16]);
+                    if x.is_finite() && y.is_finite() {
+                        *sx += x;
+                        *sy += y;
+                        *cnt += 1;
+                    }
+                    *pos += stride;
+                }
+                true
+            };
 
         match base {
             1 => read_pts(pos, 1, sx, sy, cnt),
             2 => {
-                if *pos + 4 > b.len() { return false; }
+                if *pos + 4 > b.len() {
+                    return false;
+                }
                 let n = rd32(&b[*pos..*pos + 4]) as usize;
                 *pos += 4;
                 read_pts(pos, n, sx, sy, cnt)
             }
             3 => {
-                if *pos + 4 > b.len() { return false; }
+                if *pos + 4 > b.len() {
+                    return false;
+                }
                 let nr = rd32(&b[*pos..*pos + 4]) as usize;
                 *pos += 4;
                 for _ in 0..nr {
-                    if *pos + 4 > b.len() { return false; }
+                    if *pos + 4 > b.len() {
+                        return false;
+                    }
                     let n = rd32(&b[*pos..*pos + 4]) as usize;
                     *pos += 4;
-                    if !read_pts(pos, n, sx, sy, cnt) { return false; }
+                    if !read_pts(pos, n, sx, sy, cnt) {
+                        return false;
+                    }
                 }
                 true
             }
             4..=7 => {
-                if *pos + 4 > b.len() { return false; }
+                if *pos + 4 > b.len() {
+                    return false;
+                }
                 let ng = rd32(&b[*pos..*pos + 4]) as usize;
                 *pos += 4;
                 for _ in 0..ng {
-                    if !parse_geom(b, pos, sx, sy, cnt) { return false; }
+                    if !parse_geom(b, pos, sx, sy, cnt) {
+                        return false;
+                    }
                 }
                 true
             }
@@ -370,8 +513,19 @@ fn wkb_point(b: &[u8]) -> (f64, f64) {
 
 fn to_strings(a: &ArrayRef) -> Result<Vec<Option<String>>> {
     let s = arrow::compute::cast(a, &DataType::Utf8)?;
-    let s = s.as_any().downcast_ref::<StringArray>().ok_or_else(|| anyhow!("cast to string failed"))?;
-    Ok((0..s.len()).map(|i| if s.is_null(i) { None } else { Some(s.value(i).to_string()) }).collect())
+    let s = s
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .ok_or_else(|| anyhow!("cast to string failed"))?;
+    Ok((0..s.len())
+        .map(|i| {
+            if s.is_null(i) {
+                None
+            } else {
+                Some(s.value(i).to_string())
+            }
+        })
+        .collect())
 }
 
 fn read_geoparquet(
@@ -382,7 +536,12 @@ fn read_geoparquet(
     sink: &mut dyn FnMut(Batch) -> Result<()>,
 ) -> Result<()> {
     let b = ParquetRecordBatchReaderBuilder::try_new(File::open(path)?)?;
-    let names: Vec<String> = b.schema().fields().iter().map(|f| f.name().clone()).collect();
+    let names: Vec<String> = b
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| f.name().clone())
+        .collect();
     let fields = resolve_fields(&names, overrides)?;
     log(&format!(
         "  GeoParquet fast path ({} rows) | mapping: {}",
@@ -396,29 +555,53 @@ fn read_geoparquet(
         .filter(|&i| wanted.contains(sd.root_schema().get_fields()[i].name()))
         .collect();
     let mask = ProjectionMask::roots(sd, roots);
-    let reader = b.with_projection(mask).with_batch_size(batch_rows).build()?;
+    let reader = b
+        .with_projection(mask)
+        .with_batch_size(batch_rows)
+        .build()?;
     for rb in reader {
         let rb = rb?;
         let n = rb.num_rows();
-        let g = rb.column_by_name(geom_col).ok_or_else(|| anyhow!("geometry column missing"))?;
-        let (lon, lat): (Vec<f64>, Vec<f64>) = if let Some(a) = g.as_any().downcast_ref::<BinaryArray>() {
-            (0..a.len())
-                .into_par_iter()
-                .map(|i| if a.is_null(i) { (f64::NAN, f64::NAN) } else { wkb_point(a.value(i)) })
-                .unzip()
-        } else if let Some(a) = g.as_any().downcast_ref::<LargeBinaryArray>() {
-            (0..a.len())
-                .into_par_iter()
-                .map(|i| if a.is_null(i) { (f64::NAN, f64::NAN) } else { wkb_point(a.value(i)) })
-                .unzip()
-        } else {
-            let c = arrow::compute::cast(g, &DataType::Binary)?;
-            let a = c.as_any().downcast_ref::<BinaryArray>().unwrap();
-            (0..a.len())
-                .into_par_iter()
-                .map(|i| if a.is_null(i) { (f64::NAN, f64::NAN) } else { wkb_point(a.value(i)) })
-                .unzip()
-        };
+        let g = rb
+            .column_by_name(geom_col)
+            .ok_or_else(|| anyhow!("geometry column missing"))?;
+        let (lon, lat): (Vec<f64>, Vec<f64>) =
+            if let Some(a) = g.as_any().downcast_ref::<BinaryArray>() {
+                (0..a.len())
+                    .into_par_iter()
+                    .map(|i| {
+                        if a.is_null(i) {
+                            (f64::NAN, f64::NAN)
+                        } else {
+                            wkb_point(a.value(i))
+                        }
+                    })
+                    .unzip()
+            } else if let Some(a) = g.as_any().downcast_ref::<LargeBinaryArray>() {
+                (0..a.len())
+                    .into_par_iter()
+                    .map(|i| {
+                        if a.is_null(i) {
+                            (f64::NAN, f64::NAN)
+                        } else {
+                            wkb_point(a.value(i))
+                        }
+                    })
+                    .unzip()
+            } else {
+                let c = arrow::compute::cast(g, &DataType::Binary)?;
+                let a = c.as_any().downcast_ref::<BinaryArray>().unwrap();
+                (0..a.len())
+                    .into_par_iter()
+                    .map(|i| {
+                        if a.is_null(i) {
+                            (f64::NAN, f64::NAN)
+                        } else {
+                            wkb_point(a.value(i))
+                        }
+                    })
+                    .unzip()
+            };
         debug_assert_eq!(lon.len(), n);
         let mut cols = Vec::with_capacity(KEYS.len());
         for k in KEYS {
@@ -435,7 +618,8 @@ fn read_geoparquet(
 // --------------------------------------------------------------------------- CSV
 
 fn parse_f(s: Option<&str>) -> f64 {
-    s.and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(f64::NAN)
+    s.and_then(|v| v.trim().parse::<f64>().ok())
+        .unwrap_or(f64::NAN)
 }
 
 fn read_csv(
@@ -445,16 +629,37 @@ fn read_csv(
     sink: &mut dyn FnMut(Batch) -> Result<()>,
 ) -> Result<()> {
     // Sniff delimiter on the header line.
-    let head = std::fs::read(path)?.into_iter().take_while(|&c| c != b'\n').collect::<Vec<u8>>();
-    let delim = b",;\t|".iter().copied().max_by_key(|d| head.iter().filter(|c| *c == d).count()).unwrap();
-    let mut rdr = csv::ReaderBuilder::new().delimiter(delim).flexible(true).from_path(path)?;
+    let head = std::fs::read(path)?
+        .into_iter()
+        .take_while(|&c| c != b'\n')
+        .collect::<Vec<u8>>();
+    let delim = b",;\t|"
+        .iter()
+        .copied()
+        .max_by_key(|d| head.iter().filter(|c| *c == d).count())
+        .unwrap();
+    let mut rdr = csv::ReaderBuilder::new()
+        .delimiter(delim)
+        .flexible(true)
+        .from_path(path)?;
     let names: Vec<String> = rdr.headers()?.iter().map(|s| s.to_string()).collect();
     let fields = resolve_fields(&names, overrides)?;
-    log(&format!("  CSV layer '{}' | mapping: {}", path.display(), mapping_str(&fields)));
-    let idx = |k: &str| fields[k].as_ref().and_then(|c| names.iter().position(|n| n == c));
+    log(&format!(
+        "  CSV layer '{}' | mapping: {}",
+        path.display(),
+        mapping_str(&fields)
+    ));
+    let idx = |k: &str| {
+        fields[k]
+            .as_ref()
+            .and_then(|c| names.iter().position(|n| n == c))
+    };
     let (ilon, ilat) = (idx("lon"), idx("lat"));
     if ilon.is_none() || ilat.is_none() {
-        bail!("CSV '{}': no lon/lat columns found (use --field lon=... --field lat=...)", path.display());
+        bail!(
+            "CSV '{}': no lon/lat columns found (use --field lon=... --field lat=...)",
+            path.display()
+        );
     }
     let kidx: Vec<Option<usize>> = KEYS.iter().map(|k| idx(k)).collect();
     let new_batch = || Batch {
@@ -510,9 +715,13 @@ fn read_geojson(
     batch_rows: usize,
     sink: &mut dyn FnMut(Batch) -> Result<()>,
 ) -> Result<()> {
-    let root: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(File::open(path)?))
-        .with_context(|| format!("parsing GeoJSON '{}'", path.display()))?;
-    let feats = root.get("features").and_then(|f| f.as_array()).ok_or_else(|| anyhow!("not a FeatureCollection"))?;
+    let root: serde_json::Value =
+        serde_json::from_reader(std::io::BufReader::new(File::open(path)?))
+            .with_context(|| format!("parsing GeoJSON '{}'", path.display()))?;
+    let feats = root
+        .get("features")
+        .and_then(|f| f.as_array())
+        .ok_or_else(|| anyhow!("not a FeatureCollection"))?;
     let mut names: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
     for f in feats.iter().take(1000) {
@@ -525,16 +734,28 @@ fn read_geojson(
         }
     }
     let fields = resolve_fields(&names, overrides)?;
-    log(&format!("  GeoJSON '{}' ({} features) | mapping: {}", path.display(), feats.len(), mapping_str(&fields)));
+    log(&format!(
+        "  GeoJSON '{}' ({} features) | mapping: {}",
+        path.display(),
+        feats.len(),
+        mapping_str(&fields)
+    ));
     for chunk in feats.chunks(batch_rows.max(1)) {
         let mut b = Batch {
             lon: Vec::new(),
             lat: Vec::new(),
-            cols: KEYS.iter().map(|k| fields[k].as_ref().map(|_| Vec::new())).collect(),
+            cols: KEYS
+                .iter()
+                .map(|k| fields[k].as_ref().map(|_| Vec::new()))
+                .collect(),
         };
         for f in chunk {
             let props = f.get("properties");
-            let prop = |c: &Option<String>| c.as_ref().and_then(|c| props.and_then(|p| p.get(c))).and_then(value_str);
+            let prop = |c: &Option<String>| {
+                c.as_ref()
+                    .and_then(|c| props.and_then(|p| p.get(c)))
+                    .and_then(value_str)
+            };
             let mut acc = (0.0, 0.0, 0usize);
             if let Some(c) = f.get("geometry").and_then(|g| g.get("coordinates")) {
                 coords_mean(c, &mut acc);
@@ -542,7 +763,10 @@ fn read_geojson(
             let (x, y) = if acc.2 > 0 {
                 (acc.0 / acc.2 as f64, acc.1 / acc.2 as f64)
             } else {
-                (parse_f(prop(&fields["lon"]).as_deref()), parse_f(prop(&fields["lat"]).as_deref()))
+                (
+                    parse_f(prop(&fields["lon"]).as_deref()),
+                    parse_f(prop(&fields["lat"]).as_deref()),
+                )
             };
             b.lon.push(x);
             b.lat.push(y);
@@ -582,7 +806,10 @@ fn main() -> Result<()> {
     ignore.remove("");
     let bbox = match &args.bbox {
         Some(s) => {
-            let v: Vec<f64> = s.split(',').map(|x| x.trim().parse::<f64>()).collect::<Result<_, _>>()?;
+            let v: Vec<f64> = s
+                .split(',')
+                .map(|x| x.trim().parse::<f64>())
+                .collect::<Result<_, _>>()?;
             if v.len() != 4 {
                 bail!("--bbox expects west,south,east,north");
             }
@@ -623,7 +850,12 @@ fn main() -> Result<()> {
     )?;
 
     let (mut total, mut scanned) = (0i64, 0usize);
-    let (mut w, mut s, mut e, mut n) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    let (mut w, mut s, mut e, mut n) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
     for f in &files {
         log(&format!("Reading '{}'", f.display()));
         let mut sink = |b: Batch| -> Result<()> {
@@ -633,7 +865,8 @@ fn main() -> Result<()> {
                 let mut st = tx.prepare_cached("INSERT INTO addresses VALUES (?,?,?,?,?,?,?,?)")?;
                 for i in 0..b.len() {
                     let (x, y) = (b.lon[i], b.lat[i]);
-                    let mut ok = x.is_finite() && y.is_finite() && x.abs() <= 180.0 && y.abs() <= 90.0;
+                    let mut ok =
+                        x.is_finite() && y.is_finite() && x.abs() <= 180.0 && y.abs() <= 90.0;
                     if let Some(bb) = &bbox {
                         ok &= x >= bb[0] && x <= bb[2] && y >= bb[1] && y <= bb[3];
                     }
@@ -642,14 +875,19 @@ fn main() -> Result<()> {
                     }
                     (w, e, s, n) = (w.min(x), e.max(x), s.min(y), n.max(y));
                     let rec: [Option<&str>; 7] = std::array::from_fn(|k| b.get(k, i));
-                    let Some(r) = make_row(&rec, &ignore) else { continue };
+                    let Some(r) = make_row(&rec, &ignore) else {
+                        continue;
+                    };
                     total += 1;
                     st.execute(params![total, r.0, r.1, r.2, r.3, r.4, x, y])?;
                 }
             }
             tx.commit()?;
             let dt = t0.elapsed().as_secs_f64().max(1e-6);
-            print!("\r  {scanned} scanned -> {total} addresses ({:.0}/s)", total as f64 / dt);
+            print!(
+                "\r  {scanned} scanned -> {total} addresses ({:.0}/s)",
+                total as f64 / dt
+            );
             std::io::stdout().flush().ok();
             Ok(())
         };
@@ -706,7 +944,12 @@ fn main() -> Result<()> {
     )?;
     let sources = files
         .iter()
-        .map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned())
+        .map(|f| {
+            f.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect::<Vec<_>>()
         .join(";");
     let meta = [
@@ -715,7 +958,10 @@ fn main() -> Result<()> {
         ("count", total.to_string()),
         ("bounds", format!("{w:.7},{s:.7},{e:.7},{n:.7}")),
         ("sources", sources),
-        ("created", chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()),
+        (
+            "created",
+            chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
+        ),
     ];
     for (k, v) in &meta {
         con.execute("INSERT INTO metadata VALUES (?, ?)", params![k, v])?;
@@ -729,6 +975,9 @@ fn main() -> Result<()> {
         out.display(),
         t0.elapsed().as_secs_f64()
     ));
-    log(&format!("Use it with: cesium-viewer <terrain> --geocoder {}", out.display()));
+    log(&format!(
+        "Use it with: cesium-viewer <terrain> --geocoder {}",
+        out.display()
+    ));
     Ok(())
 }

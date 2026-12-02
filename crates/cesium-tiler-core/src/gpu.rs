@@ -215,8 +215,9 @@ impl GpuContext {
         let adapter_limits = adapter.limits();
         limits.max_storage_buffers_per_shader_stage =
             adapter_limits.max_storage_buffers_per_shader_stage.min(16);
-        limits.max_storage_buffer_binding_size =
-            adapter_limits.max_storage_buffer_binding_size.min(512 * 1024 * 1024);
+        limits.max_storage_buffer_binding_size = adapter_limits
+            .max_storage_buffer_binding_size
+            .min(512 * 1024 * 1024);
         limits.max_buffer_size = adapter_limits.max_buffer_size.min(512 * 1024 * 1024);
         limits.max_compute_workgroup_storage_size =
             adapter_limits.max_compute_workgroup_storage_size.min(32768);
@@ -300,8 +301,9 @@ impl GpuContext {
             })
         };
 
-        let rw_io =
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+        let rw_io = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC;
         let stg = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
 
         let h_slots = [
@@ -683,7 +685,11 @@ impl GpuContext {
 
     /// Reduce the active pool slot into the opposite ping-pong slot completely in VRAM
     /// (zero allocations, zero CPU transfer).
-    pub fn pool_reduce_in_vram(&self, pool: &mut GpuBatchPool, jobs: &[GpuReduceJob]) -> Result<()> {
+    pub fn pool_reduce_in_vram(
+        &self,
+        pool: &mut GpuBatchPool,
+        jobs: &[GpuReduceJob],
+    ) -> Result<()> {
         if jobs.is_empty() || jobs.len() > pool.capacity {
             return Err(anyhow!(
                 "Invalid reduce job count {} (capacity {})",

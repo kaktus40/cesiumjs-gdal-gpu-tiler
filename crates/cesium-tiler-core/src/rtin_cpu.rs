@@ -174,10 +174,16 @@ pub fn compute_forced_mask_cpu(
                 let hc = h_halo[halo_idx(ix, iy)];
 
                 // 4 axes = 8 directions
-                let d0 = (hc - 0.5 * (h_halo[halo_idx(ix + 1, iy)] + h_halo[halo_idx(ix - 1, iy)])).abs();
-                let d1 = (hc - 0.5 * (h_halo[halo_idx(ix, iy + 1)] + h_halo[halo_idx(ix, iy - 1)])).abs();
-                let d2 = (hc - 0.5 * (h_halo[halo_idx(ix + 1, iy + 1)] + h_halo[halo_idx(ix - 1, iy - 1)])).abs();
-                let d3 = (hc - 0.5 * (h_halo[halo_idx(ix + 1, iy - 1)] + h_halo[halo_idx(ix - 1, iy + 1)])).abs();
+                let d0 = (hc - 0.5 * (h_halo[halo_idx(ix + 1, iy)] + h_halo[halo_idx(ix - 1, iy)]))
+                    .abs();
+                let d1 = (hc - 0.5 * (h_halo[halo_idx(ix, iy + 1)] + h_halo[halo_idx(ix, iy - 1)]))
+                    .abs();
+                let d2 = (hc
+                    - 0.5 * (h_halo[halo_idx(ix + 1, iy + 1)] + h_halo[halo_idx(ix - 1, iy - 1)]))
+                .abs();
+                let d3 = (hc
+                    - 0.5 * (h_halo[halo_idx(ix + 1, iy - 1)] + h_halo[halo_idx(ix - 1, iy + 1)]))
+                .abs();
 
                 let max_abs = d0.max(d1).max(d2).max(d3);
                 let max_slope = (2.0 * d0 / dx_safe)

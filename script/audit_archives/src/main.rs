@@ -95,7 +95,11 @@ fn inspect_glb_props(raw: &[u8]) -> Option<(usize, Vec<String>)> {
         off += 8 + clen;
     }
     let g = gltf?;
-    let tbl = g.get("extensions")?.get("EXT_structural_metadata")?.get("propertyTables")?.get(0)?;
+    let tbl = g
+        .get("extensions")?
+        .get("EXT_structural_metadata")?
+        .get("propertyTables")?
+        .get(0)?;
     let count = tbl.get("count")?.as_u64()? as usize;
     let props = tbl.get("properties")?.as_object()?;
     let bvs = g.get("bufferViews")?.as_array()?;
@@ -103,7 +107,9 @@ fn inspect_glb_props(raw: &[u8]) -> Option<(usize, Vec<String>)> {
     for (k, v) in props {
         if let (Some(vbv), Some(obv)) = (
             v.get("values").and_then(|x| x.as_u64()).map(|x| x as usize),
-            v.get("stringOffsets").and_then(|x| x.as_u64()).map(|x| x as usize),
+            v.get("stringOffsets")
+                .and_then(|x| x.as_u64())
+                .map(|x| x as usize),
         ) {
             if let (Some(vv), Some(ov)) = (bvs.get(vbv), bvs.get(obv)) {
                 let vl = vv.get("byteLength").and_then(|x| x.as_u64()).unwrap_or(0) as usize;
@@ -150,8 +156,11 @@ fn audit_one(path: &Path, deep: bool, sample_glb: usize, verify_magic: bool) -> 
     .with_context(|| format!("Cannot open '{}'", path.display()))?;
 
     let tables: Vec<String> = {
-        let mut s = con.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")?;
-        let res = s.query_map([], |r| r.get(0))?.collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut s =
+            con.prepare("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")?;
+        let res = s
+            .query_map([], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         res
     };
 
@@ -168,7 +177,18 @@ fn audit_one(path: &Path, deep: bool, sample_glb: usize, verify_magic: bool) -> 
     println!("Profile : {profile}");
     println!("Tables  : {}", tables.join(", "));
 
-    for k in ["name", "format", "version", "count", "bounds", "scheme", "minzoom", "maxzoom", "address_enrichment", "rnb_enrichment"] {
+    for k in [
+        "name",
+        "format",
+        "version",
+        "count",
+        "bounds",
+        "scheme",
+        "minzoom",
+        "maxzoom",
+        "address_enrichment",
+        "rnb_enrichment",
+    ] {
         if let Some(v) = meta.get(k) {
             println!("  {k:20}: {v}");
         }
@@ -193,12 +213,20 @@ fn audit_one(path: &Path, deep: bool, sample_glb: usize, verify_magic: bool) -> 
         let mut empty_tiles = 0i64;
         println!("  Zoom pyramid:");
         for row in s.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
         })? {
             let (z, cnt, bytes, emp) = row?;
             total_tiles += cnt;
             empty_tiles += emp;
-            println!("    z={z:2} : {cnt:10} tiles | {:>10} | empty={emp}", format_bytes(bytes as u64));
+            println!(
+                "    z={z:2} : {cnt:10} tiles | {:>10} | empty={emp}",
+                format_bytes(bytes as u64)
+            );
         }
         println!("  Total tiles         : {total_tiles} (empty={empty_tiles})");
     }
@@ -213,7 +241,10 @@ fn audit_one(path: &Path, deep: bool, sample_glb: usize, verify_magic: bool) -> 
         let blobs: Vec<Vec<u8>> = s
             .query_map([], |r| r.get(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        let parsed: Vec<(usize, Vec<String>)> = blobs.par_iter().filter_map(|b| inspect_glb_props(b)).collect();
+        let parsed: Vec<(usize, Vec<String>)> = blobs
+            .par_iter()
+            .filter_map(|b| inspect_glb_props(b))
+            .collect();
         let mut feat_total = 0usize;
         let mut prop_tiles: BTreeMap<String, usize> = BTreeMap::new();
         for (c, props) in &parsed {
@@ -228,8 +259,15 @@ fn audit_one(path: &Path, deep: bool, sample_glb: usize, verify_magic: bool) -> 
             blobs.len()
         );
         for (p, n) in prop_tiles {
-            let pct = if parsed.is_empty() { 0.0 } else { n as f64 / parsed.len() as f64 * 100.0 };
-            println!("    prop '{p}': present in {n}/{} sampled tiles ({pct:.1}%)", parsed.len());
+            let pct = if parsed.is_empty() {
+                0.0
+            } else {
+                n as f64 / parsed.len() as f64 * 100.0
+            };
+            println!(
+                "    prop '{p}': present in {n}/{} sampled tiles ({pct:.1}%)",
+                parsed.len()
+            );
         }
     }
 
@@ -247,13 +285,19 @@ fn audit_one(path: &Path, deep: bool, sample_glb: usize, verify_magic: bool) -> 
             batch.push(r.get(0)?);
             if batch.len() >= 16_384 {
                 checked += batch.len();
-                bad += batch.par_iter().filter(|b| !has_valid_magic(profile, b)).count();
+                bad += batch
+                    .par_iter()
+                    .filter(|b| !has_valid_magic(profile, b))
+                    .count();
                 batch.clear();
             }
         }
         if !batch.is_empty() {
             checked += batch.len();
-            bad += batch.par_iter().filter(|b| !has_valid_magic(profile, b)).count();
+            bad += batch
+                .par_iter()
+                .filter(|b| !has_valid_magic(profile, b))
+                .count();
         }
         println!("  Magic header check  : {checked} tiles checked, invalid={bad}");
     }

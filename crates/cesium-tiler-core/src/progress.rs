@@ -24,7 +24,12 @@ pub fn format_duration_hms(secs: f64) -> String {
 
 /// Compute remaining seconds from the items completed **in this run** (`done - start_offset`),
 /// ensuring accurate ETA even immediately after a `--resume`.
-pub fn estimate_eta_secs(done: u64, total: u64, start_offset: u64, elapsed_secs: f64) -> Option<f64> {
+pub fn estimate_eta_secs(
+    done: u64,
+    total: u64,
+    start_offset: u64,
+    elapsed_secs: f64,
+) -> Option<f64> {
     if done >= total {
         return Some(0.0);
     }

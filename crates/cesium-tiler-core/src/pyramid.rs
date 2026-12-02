@@ -10,16 +10,12 @@
 //!   for instant zero-recomputation `--resume`.
 
 use crate::checkpoint::{CheckpointPayload, CheckpointSlot, PyramidCheckpoint};
-use crate::gdal_io::{
-    DemMetadata, MultiZoneDemReader, SuperTileGrid, VerticalDatumMode,
-};
+use crate::gdal_io::{DemMetadata, MultiZoneDemReader, SuperTileGrid, VerticalDatumMode};
 use crate::geoid::GeoidModel;
 use crate::gpu::{GpuBatchPool, GpuContext, GpuReduceJob, GpuTileParams, HALO_STRIDE};
 use crate::gzip_fast::DEFAULT_GZIP_LEVEL;
 use crate::progress::{estimate_eta_secs, format_duration_hms, ProgressReporter};
-use crate::quantized_mesh::{
-    encode_quantized_mesh_with_level, LayerJson, WatermaskPayload,
-};
+use crate::quantized_mesh::{encode_quantized_mesh_with_level, LayerJson, WatermaskPayload};
 use crate::rtin_cpu::{
     compute_forced_mask_cpu, pyramid_reduce_cpu, rtin_extract_cpu, rtin_propagate_cpu, ErrorMode,
     ExtractedTileMesh, RtinConfig,
@@ -296,7 +292,11 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(cfg: &PyramidConfig, pool_capacity: usize, worker_threads: usize) -> Result<(Self, String)> {
+    fn new(
+        cfg: &PyramidConfig,
+        pool_capacity: usize,
+        worker_threads: usize,
+    ) -> Result<(Self, String)> {
         let rayon_pool = rayon::ThreadPoolBuilder::new()
             .num_threads(worker_threads)
             .build()?;
@@ -355,9 +355,7 @@ impl Engine {
         sink: &mut dyn TileSink,
         accumulators: &mut [LevelAccumulator],
     ) -> Result<()> {
-        let indices_to_write: Vec<usize> = (0..coords.len())
-            .filter(|&i| valid_flags[i])
-            .collect();
+        let indices_to_write: Vec<usize> = (0..coords.len()).filter(|&i| valid_flags[i]).collect();
         if indices_to_write.is_empty() {
             return Ok(());
         }
@@ -376,61 +374,60 @@ impl Engine {
 
         // Parallel encoding + libdeflate gzip on bounded Rayon pool (leaves spare CPU cores for the user!)
         type EncodedTileItem = (TileCoord, Vec<u8>, u64, u64);
-        let encoded_batch: Result<Vec<EncodedTileItem>> =
-            self.rayon_pool.install(|| {
-                indices_to_write
-                    .par_iter()
-                    .enumerate()
-                    .map(|(pos, &i)| -> Result<(TileCoord, Vec<u8>, u64, u64)> {
-                        let coord = coords[i];
-                        let bounds = coord.bounds();
-                        let wm_elev = match (cfg.watermask_below, h_halos_for_watermask) {
-                            (Some(thresh), Some(h_all)) => {
-                                // Threshold is expressed in source orthometric meters (e.g. 0 m MSL);
-                                // shift by local geoid undulation when heights were converted to WGS84.
-                                let eff_thresh = thresh
-                                    + geoid_model.map_or(0.0, |g| {
-                                        let (lon, lat) = bounds.center();
-                                        g.undulation_m(lon, lat) as f32
-                                    })
-                                    + cfg.vertical_shift as f32;
-                                Some(WatermaskPayload::from_height_halo(
-                                    &h_all[i * HALO_STRIDE..(i + 1) * HALO_STRIDE],
-                                    eff_thresh,
-                                ))
-                            }
-                            _ => None,
-                        };
-                        let wm_vec = water_index.map(|idx| idx.rasterize_tile(&bounds));
-                        let wm = match (wm_elev, wm_vec) {
-                            (Some(a), Some(b)) => Some(merge_watermasks(a, b)),
-                            (Some(a), None) => Some(a),
-                            (None, Some(b)) => Some(b),
-                            (None, None) => None,
-                        };
-                        let meta_ref = if emit_meta {
-                            meta_jsons[pos].as_deref()
-                        } else {
-                            None
-                        };
-                        let encoded = encode_quantized_mesh_with_level(
-                            &meshes[i],
-                            &bounds,
-                            cfg.include_normals,
-                            wm.as_ref(),
-                            meta_ref,
-                            cfg.gzip,
-                            cfg.gzip_level,
-                        )?;
-                        Ok((
-                            coord,
-                            encoded,
-                            meshes[i].u.len() as u64,
-                            (meshes[i].indices.len() / 3) as u64,
-                        ))
-                    })
-                    .collect()
-            });
+        let encoded_batch: Result<Vec<EncodedTileItem>> = self.rayon_pool.install(|| {
+            indices_to_write
+                .par_iter()
+                .enumerate()
+                .map(|(pos, &i)| -> Result<(TileCoord, Vec<u8>, u64, u64)> {
+                    let coord = coords[i];
+                    let bounds = coord.bounds();
+                    let wm_elev = match (cfg.watermask_below, h_halos_for_watermask) {
+                        (Some(thresh), Some(h_all)) => {
+                            // Threshold is expressed in source orthometric meters (e.g. 0 m MSL);
+                            // shift by local geoid undulation when heights were converted to WGS84.
+                            let eff_thresh = thresh
+                                + geoid_model.map_or(0.0, |g| {
+                                    let (lon, lat) = bounds.center();
+                                    g.undulation_m(lon, lat) as f32
+                                })
+                                + cfg.vertical_shift as f32;
+                            Some(WatermaskPayload::from_height_halo(
+                                &h_all[i * HALO_STRIDE..(i + 1) * HALO_STRIDE],
+                                eff_thresh,
+                            ))
+                        }
+                        _ => None,
+                    };
+                    let wm_vec = water_index.map(|idx| idx.rasterize_tile(&bounds));
+                    let wm = match (wm_elev, wm_vec) {
+                        (Some(a), Some(b)) => Some(merge_watermasks(a, b)),
+                        (Some(a), None) => Some(a),
+                        (None, Some(b)) => Some(b),
+                        (None, None) => None,
+                    };
+                    let meta_ref = if emit_meta {
+                        meta_jsons[pos].as_deref()
+                    } else {
+                        None
+                    };
+                    let encoded = encode_quantized_mesh_with_level(
+                        &meshes[i],
+                        &bounds,
+                        cfg.include_normals,
+                        wm.as_ref(),
+                        meta_ref,
+                        cfg.gzip,
+                        cfg.gzip_level,
+                    )?;
+                    Ok((
+                        coord,
+                        encoded,
+                        meshes[i].u.len() as u64,
+                        (meshes[i].indices.len() / 3) as u64,
+                    ))
+                })
+                .collect()
+        });
 
         let encoded_batch = encoded_batch?;
         let mut to_sink = Vec::with_capacity(encoded_batch.len());
@@ -580,8 +577,11 @@ impl Engine {
                     // Ping-pong overlap: launch GPU level+1 (and reduce level+2) BEFORE CPU encodes level!
                     if level < st_depth {
                         let next_out_set = (level + 1) % 2;
-                        pending =
-                            Some(ctx.pool_extract_submit(pool, next_out_set, &level_params[level + 1])?);
+                        pending = Some(ctx.pool_extract_submit(
+                            pool,
+                            next_out_set,
+                            &level_params[level + 1],
+                        )?);
                         if !need_wm && level + 1 < st_depth {
                             ctx.pool_reduce_in_vram(pool, &level_jobs[level + 1])?;
                         }
@@ -693,10 +693,14 @@ impl Engine {
                                     &cur_h_flat[ne * HALO_STRIDE..(ne + 1) * HALO_STRIDE],
                                 ];
                                 let es = [
-                                    &cur_e_flat[sw * TILE_VERTICES_MAX..(sw + 1) * TILE_VERTICES_MAX],
-                                    &cur_e_flat[se * TILE_VERTICES_MAX..(se + 1) * TILE_VERTICES_MAX],
-                                    &cur_e_flat[nw * TILE_VERTICES_MAX..(nw + 1) * TILE_VERTICES_MAX],
-                                    &cur_e_flat[ne * TILE_VERTICES_MAX..(ne + 1) * TILE_VERTICES_MAX],
+                                    &cur_e_flat
+                                        [sw * TILE_VERTICES_MAX..(sw + 1) * TILE_VERTICES_MAX],
+                                    &cur_e_flat
+                                        [se * TILE_VERTICES_MAX..(se + 1) * TILE_VERTICES_MAX],
+                                    &cur_e_flat
+                                        [nw * TILE_VERTICES_MAX..(nw + 1) * TILE_VERTICES_MAX],
+                                    &cur_e_flat
+                                        [ne * TILE_VERTICES_MAX..(ne + 1) * TILE_VERTICES_MAX],
                                 ];
                                 pyramid_reduce_cpu(&hs, &es)
                             })
@@ -810,12 +814,11 @@ impl Engine {
 
         let parent_bounds = parent_coord.bounds();
         let wm_elev = cfg.watermask_below.map(|t| {
-            let eff_t = t
-                + geoid_model.map_or(0.0, |g| {
+            let eff_t =
+                t + geoid_model.map_or(0.0, |g| {
                     let (lon, lat) = parent_bounds.center();
                     g.undulation_m(lon, lat) as f32
-                })
-                + cfg.vertical_shift as f32;
+                }) + cfg.vertical_shift as f32;
             WatermaskPayload::from_height_halo(&parent_payload.h_halo, eff_t)
         });
         let wm_vec = water_index.map(|idx| idx.rasterize_tile(&parent_bounds));
@@ -1238,16 +1241,15 @@ pub fn build_pyramid(cfg: &PyramidConfig) -> Result<PyramidStats> {
                 let qy = (cur_coord.y & 1) as usize;
                 let q_idx = qy * 2 + qx;
 
-                let expected = *expected_maps[parent.z as usize]
-                    .get(&parent)
-                    .unwrap_or(&4);
+                let expected = *expected_maps[parent.z as usize].get(&parent).unwrap_or(&4);
                 let arrived = {
-                    let slot = fifo[parent.z as usize]
-                        .entry(parent)
-                        .or_insert_with(|| CheckpointSlot {
-                            quads: [None, None, None, None],
-                            arrived: 0,
-                        });
+                    let slot =
+                        fifo[parent.z as usize]
+                            .entry(parent)
+                            .or_insert_with(|| CheckpointSlot {
+                                quads: [None, None, None, None],
+                                arrived: 0,
+                            });
                     slot.quads[q_idx] = cur_payload;
                     slot.arrived += 1;
                     slot.arrived
