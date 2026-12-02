@@ -146,33 +146,46 @@ jobs:
         with:
           key: release-${{ matrix.artifact_name }}
 
-      - name: "Build all binaries (--release: cesium-tiler, cesium-viewer, cesium-export)"
+      - name: "Build all binaries (--release: workspace + script enrichment tools)"
         shell: bash
         run: |
           cargo build --release --target ${{ matrix.target }} --bin cesium-tiler ${{ matrix.cargo_flags }}
-          cargo build --release --target ${{ matrix.target }} --bin cesium-viewer --bin cesium-export
+          cargo build --release --target ${{ matrix.target }} --bin cesium-viewer --bin cesium-export --bin cesium-ign-downloader --bin enrich-3dtiles-premium
+          for d in script/geocoder script/enrich_3dtiles script/enrich_3dtiles_rnb script/audit_archives script/prep_parcellaire; do
+            cargo build --release --target ${{ matrix.target }} --manifest-path "$d/Cargo.toml"
+          done
 
       - name: Package archive (Unix tar.gz)
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
           STAGE="cesiumjs-gdal-gpu-tiler-${{ steps.meta.outputs.tag }}-${{ matrix.artifact_name }}"
-          mkdir -p "${STAGE}/docs"
+          mkdir -p "${STAGE}/docs" "${STAGE}/script"
           cp "target/${{ matrix.target }}/release/cesium-tiler" "${STAGE}/"
           cp "target/${{ matrix.target }}/release/cesium-viewer" "${STAGE}/"
           cp "target/${{ matrix.target }}/release/cesium-export" "${STAGE}/"
-          chmod +x "${STAGE}/cesium-tiler" "${STAGE}/cesium-viewer" "${STAGE}/cesium-export"
+          cp "target/${{ matrix.target }}/release/cesium-ign-downloader" "${STAGE}/"
+          cp "target/${{ matrix.target }}/release/enrich-3dtiles-premium" "${STAGE}/script/"
+          cp "script/geocoder/target/${{ matrix.target }}/release/build-geocoder" "${STAGE}/script/"
+          cp "script/enrich_3dtiles/target/${{ matrix.target }}/release/enrich-3dtiles-addresses" "${STAGE}/script/"
+          cp "script/enrich_3dtiles_rnb/target/${{ matrix.target }}/release/enrich-3dtiles-rnb" "${STAGE}/script/"
+          cp "script/audit_archives/target/${{ matrix.target }}/release/audit-archives" "${STAGE}/script/"
+          cp "script/prep_parcellaire/target/${{ matrix.target }}/release/prep-parcellaire" "${STAGE}/script/"
+          cp script/README.md "${STAGE}/script/"
+          chmod +x "${STAGE}/cesium-tiler" "${STAGE}/cesium-viewer" "${STAGE}/cesium-export" "${STAGE}/cesium-ign-downloader" "${STAGE}/script/"*
           cp README.md "${STAGE}/"
           cp docs/USER_GUIDE.md docs/DEVELOPER_GUIDE.md docs/DATA_CATALOG.md "${STAGE}/docs/"
           cat > "${STAGE}/INSTALL.txt" <<'EOF'
           cesiumjs-gdal-gpu-tiler — Prebuilt Binaries
           ===========================================
           Included executables:
-            1. cesium-tiler  : GPGPU terrain & 3D Tiles generator (requires GDAL + optional libdeflate)
-            2. cesium-export : Standalone SQLite -> static files exporter (ZERO external deps: no GDAL, no SQLite!)
-            3. cesium-viewer : Standalone HTTP/1.1 test & CesiumJS viewer (ZERO external deps: no GDAL, no SQLite!)
+            1. cesium-tiler          : GPGPU terrain, 3D Tiles & imagery generator (requires GDAL + optional libdeflate)
+            2. cesium-export         : Standalone SQLite -> static files exporter (ZERO external deps: no GDAL, no SQLite!)
+            3. cesium-viewer         : Standalone HTTP/1.1 test & CesiumJS viewer (ZERO external deps: no GDAL, no SQLite!)
+            4. cesium-ign-downloader : France/IGN Geoplateforme Atom downloader (curl + optional aria2c/7z/gdal_translate)
+            5. script/*              : Optional enrichment & audit tools (build-geocoder, enrich-3dtiles-addresses, enrich-3dtiles-rnb, enrich-3dtiles-premium, audit-archives, prep-parcellaire)
 
-          Runtime shared libraries required ONLY for `cesium-tiler`:
+          Runtime shared libraries required ONLY for `cesium-tiler` & `enrich-3dtiles-premium`:
             - Linux (Debian/Ubuntu): sudo apt install libgdal34t64 libdeflate0
             - Linux (Arch):          sudo pacman -S gdal libdeflate
             - macOS (Homebrew):      brew install gdal libdeflate
@@ -185,10 +198,18 @@ jobs:
         shell: pwsh
         run: |
           $stage = "cesiumjs-gdal-gpu-tiler-${{ steps.meta.outputs.tag }}-${{ matrix.artifact_name }}"
-          New-Item -ItemType Directory -Force -Path "$stage\docs" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$stage\docs", "$stage\script" | Out-Null
           Copy-Item "target\${{ matrix.target }}\release\cesium-tiler.exe" "$stage\"
           Copy-Item "target\${{ matrix.target }}\release\cesium-viewer.exe" "$stage\"
           Copy-Item "target\${{ matrix.target }}\release\cesium-export.exe" "$stage\"
+          Copy-Item "target\${{ matrix.target }}\release\cesium-ign-downloader.exe" "$stage\"
+          Copy-Item "target\${{ matrix.target }}\release\enrich-3dtiles-premium.exe" "$stage\script\"
+          Copy-Item "script\geocoder\target\${{ matrix.target }}\release\build-geocoder.exe" "$stage\script\"
+          Copy-Item "script\enrich_3dtiles\target\${{ matrix.target }}\release\enrich-3dtiles-addresses.exe" "$stage\script\"
+          Copy-Item "script\enrich_3dtiles_rnb\target\${{ matrix.target }}\release\enrich-3dtiles-rnb.exe" "$stage\script\"
+          Copy-Item "script\audit_archives\target\${{ matrix.target }}\release\audit-archives.exe" "$stage\script\"
+          Copy-Item "script\prep_parcellaire\target\${{ matrix.target }}\release\prep-parcellaire.exe" "$stage\script\"
+          Copy-Item "script\README.md" "$stage\script\"
           Copy-Item "README.md" "$stage\"
           Copy-Item "docs\USER_GUIDE.md", "docs\DEVELOPER_GUIDE.md", "docs\DATA_CATALOG.md" "$stage\docs\"
           # Bundle GDAL / PROJ / libdeflate runtime DLLs & data for cesium-tiler (cesium-export & cesium-viewer need none!)
