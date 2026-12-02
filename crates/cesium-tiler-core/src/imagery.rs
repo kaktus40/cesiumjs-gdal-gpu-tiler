@@ -896,10 +896,8 @@ impl DirectZoneReader {
             // native resolution when output pixels are finer than source pixels!
             let dst_span_x = (px_max - px_min + 1).max(1);
             let dst_span_y = (py_max - py_min + 1).max(1);
-            let read_w = win_w.min(dst_span_x).max(1);
-            let read_h = win_h.min(dst_span_y).max(1);
-            let scale_x = read_w as f64 / win_w as f64;
-            let scale_y = read_h as f64 / win_h as f64;
+            let mut read_w = win_w.min(dst_span_x).max(1);
+            let mut read_h = win_h.min(dst_span_y).max(1);
 
             let (nb, band_map): (usize, [c_int; 4]) = match tile.band_count {
                 1 => (1, [1, 0, 0, 0]),
@@ -907,31 +905,44 @@ impl DirectZoneReader {
                 3 => (3, [1, 2, 3, 0]),
                 _ => (4, [1, 2, 3, 4]),
             };
-            let need_len = read_w * read_h * nb;
-            if self.raw_buf.len() < need_len {
-                self.raw_buf.resize(need_len, 0);
-            }
 
             let is_jp2 = tile
                 .path
                 .extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("jp2") || e.eq_ignore_ascii_case("j2k"));
+            let gpu_len = win_w * win_h * nb;
             let decoded_on_gpu = is_jp2
-                && read_w == win_w
-                && read_h == win_h
                 && nb == tile.band_count
-                && self.nvjpeg2k.as_mut().is_some_and(|dec| {
-                    dec.decode_region_u8(
-                        &tile.path,
-                        rx0 as u32,
-                        ry0 as u32,
-                        win_w as u32,
-                        win_h as u32,
-                        nb,
-                        &mut self.raw_buf[..need_len],
-                    )
-                });
+                && win_w <= 4096
+                && win_h <= 4096
+                && self.nvjpeg2k.is_some()
+                && {
+                    if self.raw_buf.len() < gpu_len {
+                        self.raw_buf.resize(gpu_len, 0);
+                    }
+                    self.nvjpeg2k.as_mut().is_some_and(|dec| {
+                        dec.decode_region_u8(
+                            &tile.path,
+                            rx0 as u32,
+                            ry0 as u32,
+                            win_w as u32,
+                            win_h as u32,
+                            nb,
+                            &mut self.raw_buf[..gpu_len],
+                        )
+                    })
+                };
+            if decoded_on_gpu {
+                read_w = win_w;
+                read_h = win_h;
+            }
+            let scale_x = read_w as f64 / win_w as f64;
+            let scale_y = read_h as f64 / win_h as f64;
+            let need_len = read_w * read_h * nb;
+            if self.raw_buf.len() < need_len {
+                self.raw_buf.resize(need_len, 0);
+            }
             if !decoded_on_gpu {
                 let ds_h = self.get_or_open_ds(tile_idx)?;
                 let raw = &mut self.raw_buf[..need_len];
@@ -1441,10 +1452,96 @@ fn downsample_quad_rgba(quads: [&Option<Vec<u8>>; 4], tile_size: usize) -> Optio
 /// Encode an RGBA buffer (`tile_size × tile_size × 4`) into WebP, JPEG, or PNG bytes in memory
 /// via GDAL's native `MEM` + `/vsimem/` drivers (thread-safe across Rayon workers).
 #[cfg(unix)]
+const WEBP_ENCODER_ABI_VERSION: c_int = 0x0210;
+
+#[cfg(unix)]
+#[repr(C)]
+struct WebPConfig {
+    lossless: c_int,
+    quality: f32,
+    method: c_int,
+    image_hint: c_int,
+    target_size: c_int,
+    target_psnr: f32,
+    segments: c_int,
+    sns_strength: c_int,
+    filter_strength: c_int,
+    filter_sharpness: c_int,
+    filter_type: c_int,
+    autofilter: c_int,
+    alpha_compression: c_int,
+    alpha_filtering: c_int,
+    alpha_quality: c_int,
+    pass: c_int,
+    show_compressed: c_int,
+    preprocessing: c_int,
+    partitions: c_int,
+    partition_limit: c_int,
+    emulate_jpeg_size: c_int,
+    thread_level: c_int,
+    low_memory: c_int,
+    near_lossless: c_int,
+    exact: c_int,
+    use_delta_palette: c_int,
+    use_sharp_yuv: c_int,
+    qmin: c_int,
+    qmax: c_int,
+}
+
+#[cfg(unix)]
+#[repr(C)]
+struct WebPPicture {
+    use_argb: c_int,
+    colorspace: c_int,
+    width: c_int,
+    height: c_int,
+    y: *mut u8,
+    u: *mut u8,
+    v: *mut u8,
+    y_stride: c_int,
+    uv_stride: c_int,
+    a: *mut u8,
+    a_stride: c_int,
+    pad1: [u32; 2],
+    argb: *mut u32,
+    argb_stride: c_int,
+    pad2: [u32; 3],
+    writer: Option<unsafe extern "C" fn(*const u8, usize, *const WebPPicture) -> c_int>,
+    custom_ptr: *mut c_void,
+    extra_info_type: c_int,
+    extra_info: *mut u8,
+    stats: *mut c_void,
+    error_code: c_int,
+    progress_hook: *mut c_void,
+    user_data: *mut c_void,
+    pad3: [u32; 3],
+    pad4: *mut u8,
+    pad5: *mut u8,
+    pad6: [u32; 8],
+    memory_: *mut c_void,
+    memory_argb_: *mut c_void,
+    pad7: [*mut c_void; 2],
+}
+
+#[cfg(unix)]
+unsafe extern "C" fn webp_vec_writer(
+    data: *const u8,
+    data_size: usize,
+    picture: *const WebPPicture,
+) -> c_int {
+    let out = &mut *((*picture).custom_ptr as *mut Vec<u8>);
+    out.extend_from_slice(std::slice::from_raw_parts(data, data_size));
+    1
+}
+
+#[cfg(unix)]
 struct LibWebpApi {
-    encode_rgb: unsafe extern "C" fn(*const u8, c_int, c_int, c_int, f32, *mut *mut u8) -> usize,
-    encode_rgba: unsafe extern "C" fn(*const u8, c_int, c_int, c_int, f32, *mut *mut u8) -> usize,
-    free: unsafe extern "C" fn(*mut c_void),
+    config_init: unsafe extern "C" fn(*mut WebPConfig, c_int, f32, c_int) -> c_int,
+    picture_init: unsafe extern "C" fn(*mut WebPPicture, c_int) -> c_int,
+    picture_free: unsafe extern "C" fn(*mut WebPPicture),
+    import_rgbx: unsafe extern "C" fn(*mut WebPPicture, *const u8, c_int) -> c_int,
+    import_rgba: unsafe extern "C" fn(*mut WebPPicture, *const u8, c_int) -> c_int,
+    encode: unsafe extern "C" fn(*const WebPConfig, *mut WebPPicture) -> c_int,
 }
 
 #[cfg(unix)]
@@ -1461,23 +1558,35 @@ fn libwebp_api() -> Option<&'static LibWebpApi> {
         if h.is_null() {
             return None;
         }
-        let rgb = libc::dlsym(h, c"WebPEncodeRGB".as_ptr());
-        let rgba = libc::dlsym(h, c"WebPEncodeRGBA".as_ptr());
-        let free = libc::dlsym(h, c"WebPFree".as_ptr());
-        if rgb.is_null() || rgba.is_null() || free.is_null() {
+        let config_init = libc::dlsym(h, c"WebPConfigInitInternal".as_ptr());
+        let picture_init = libc::dlsym(h, c"WebPPictureInitInternal".as_ptr());
+        let picture_free = libc::dlsym(h, c"WebPPictureFree".as_ptr());
+        let import_rgbx = libc::dlsym(h, c"WebPPictureImportRGBX".as_ptr());
+        let import_rgba = libc::dlsym(h, c"WebPPictureImportRGBA".as_ptr());
+        let encode = libc::dlsym(h, c"WebPEncode".as_ptr());
+        if config_init.is_null()
+            || picture_init.is_null()
+            || picture_free.is_null()
+            || import_rgbx.is_null()
+            || import_rgba.is_null()
+            || encode.is_null()
+        {
             return None;
         }
         Some(LibWebpApi {
-            encode_rgb: std::mem::transmute_copy(&rgb),
-            encode_rgba: std::mem::transmute_copy(&rgba),
-            free: std::mem::transmute_copy(&free),
+            config_init: std::mem::transmute_copy(&config_init),
+            picture_init: std::mem::transmute_copy(&picture_init),
+            picture_free: std::mem::transmute_copy(&picture_free),
+            import_rgbx: std::mem::transmute_copy(&import_rgbx),
+            import_rgba: std::mem::transmute_copy(&import_rgba),
+            encode: std::mem::transmute_copy(&encode),
         })
     })
     .as_ref()
 }
 
 /// Encode an `N×N` RGBA tile buffer into `WebP` / `JPEG` / `PNG` bytes.
-/// Uses `libwebp` directly via `dlopen` when available (zero `/vsimem/` overhead),
+/// Uses `libwebp` directly via `dlopen` (`method = 1`, zero `/vsimem/` overhead) when available,
 /// otherwise falls back to GDAL's native `MEM` + `/vsimem/` drivers.
 pub fn encode_rgba_tile(
     rgba: &[u8],
@@ -1489,41 +1598,30 @@ pub fn encode_rgba_tile(
     #[cfg(unix)]
     if format == ImageryTileFormat::Webp {
         if let Some(wp) = libwebp_api() {
-            let mut out_ptr: *mut u8 = std::ptr::null_mut();
-            let sz = if is_opaque {
-                let mut rgb = Vec::with_capacity(tile_size * tile_size * 3);
-                for px in rgba.as_chunks::<4>().0 {
-                    rgb.extend_from_slice(&px[..3]);
+            let mut cfg: WebPConfig = unsafe { std::mem::zeroed() };
+            let mut pic: WebPPicture = unsafe { std::mem::zeroed() };
+            if unsafe { (wp.config_init)(&mut cfg, 0, quality as f32, WEBP_ENCODER_ABI_VERSION) }
+                != 0
+                && unsafe { (wp.picture_init)(&mut pic, WEBP_ENCODER_ABI_VERSION) } != 0
+            {
+                // Fast speed/size trade-off (~2-4x faster than default method=4 for ~5% larger output).
+                cfg.method = 1;
+                pic.width = tile_size as c_int;
+                pic.height = tile_size as c_int;
+                let mut out: Vec<u8> = Vec::with_capacity(16 * 1024);
+                pic.writer = Some(webp_vec_writer);
+                pic.custom_ptr = (&mut out as *mut Vec<u8>) as *mut c_void;
+                let stride = (tile_size * 4) as c_int;
+                let imported = if is_opaque {
+                    unsafe { (wp.import_rgbx)(&mut pic, rgba.as_ptr(), stride) }
+                } else {
+                    unsafe { (wp.import_rgba)(&mut pic, rgba.as_ptr(), stride) }
+                };
+                let ok = imported != 0 && unsafe { (wp.encode)(&cfg, &mut pic) } != 0;
+                unsafe { (wp.picture_free)(&mut pic) };
+                if ok && !out.is_empty() {
+                    return Ok(out);
                 }
-                unsafe {
-                    (wp.encode_rgb)(
-                        rgb.as_ptr(),
-                        tile_size as c_int,
-                        tile_size as c_int,
-                        (tile_size * 3) as c_int,
-                        quality as f32,
-                        &mut out_ptr,
-                    )
-                }
-            } else {
-                unsafe {
-                    (wp.encode_rgba)(
-                        rgba.as_ptr(),
-                        tile_size as c_int,
-                        tile_size as c_int,
-                        (tile_size * 4) as c_int,
-                        quality as f32,
-                        &mut out_ptr,
-                    )
-                }
-            };
-            if sz > 0 && !out_ptr.is_null() {
-                let bytes = unsafe { std::slice::from_raw_parts(out_ptr, sz) }.to_vec();
-                unsafe { (wp.free)(out_ptr as *mut c_void) };
-                return Ok(bytes);
-            }
-            if !out_ptr.is_null() {
-                unsafe { (wp.free)(out_ptr as *mut c_void) };
             }
         }
     }
