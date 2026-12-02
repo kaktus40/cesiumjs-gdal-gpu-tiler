@@ -580,6 +580,7 @@ fn main() -> Result<()> {
         .max(1)
     });
     // SAFETY: plain libc call lowering our own priority.
+    #[cfg(unix)]
     unsafe {
         libc::nice(5);
     }

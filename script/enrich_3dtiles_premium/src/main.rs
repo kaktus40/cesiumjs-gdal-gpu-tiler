@@ -951,6 +951,7 @@ fn main() -> Result<()> {
             .map(|n| n.get())
             .unwrap_or(4)
     });
+    #[cfg(unix)]
     unsafe {
         libc::nice(5);
     }

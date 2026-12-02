@@ -787,6 +787,7 @@ fn main() -> Result<()> {
     let args = Args::parse();
     if !args.no_nice {
         // SAFETY: plain libc call lowering our own priority.
+        #[cfg(unix)]
         unsafe {
             libc::nice(10);
         }
