@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 description.workspace = true
 readme = "../../README.md"
-keywords = ["cesium", "quantized-mesh", "3d-tiles", "gdal", "wgpu"]
+keywords = ["gpgpu", "wgpu", "cesium", "quantized-mesh", "gdal"]
 categories = ["command-line-utilities", "science::geo"]
 
 [features]
