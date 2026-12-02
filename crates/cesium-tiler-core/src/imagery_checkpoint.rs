@@ -208,6 +208,23 @@ impl ImageryCheckpoint {
     }
 }
 
+/// Restored FIFO state per zoom level: `(arrived_mask, 4_quad_buffers)`.
+pub type RestoredFifoLevel = HashMap<TileCoord, (u8, [Option<Vec<u8>>; 4])>;
+
+/// Convert a serialized FIFO snapshot back into the live hash-map representation.
+pub fn fifo_from_snapshot(snapshot: &[Vec<ImageryFifoEntry>]) -> Vec<RestoredFifoLevel> {
+    snapshot
+        .iter()
+        .map(|entries| {
+            let mut map = HashMap::with_capacity(entries.len());
+            for e in entries {
+                map.insert(e.coord, (e.arrived, e.quads.clone()));
+            }
+            map
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,21 +272,4 @@ mod tests {
             .is_some_and(|q| q.len() == 256 * 256 * 4));
         assert!(loaded.fifo[0][0].quads[1].is_none());
     }
-}
-
-/// Restored FIFO state per zoom level: `(arrived_mask, 4_quad_buffers)`.
-pub type RestoredFifoLevel = HashMap<TileCoord, (u8, [Option<Vec<u8>>; 4])>;
-
-/// Convert a serialized FIFO snapshot back into the live hash-map representation.
-pub fn fifo_from_snapshot(snapshot: &[Vec<ImageryFifoEntry>]) -> Vec<RestoredFifoLevel> {
-    snapshot
-        .iter()
-        .map(|entries| {
-            let mut map = HashMap::with_capacity(entries.len());
-            for e in entries {
-                map.insert(e.coord, (e.arrived, e.quads.clone()));
-            }
-            map
-        })
-        .collect()
 }

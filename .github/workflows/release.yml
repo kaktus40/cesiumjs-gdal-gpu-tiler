@@ -35,7 +35,7 @@ jobs:
             archive: tar.gz
             cargo_flags: ""
           - artifact_name: macos-arm64
-            os: macos-14
+            os: macos-latest
             target: aarch64-apple-darwin
             archive: tar.gz
             cargo_flags: ""
@@ -107,9 +107,17 @@ jobs:
         shell: bash -el {0}
         run: |
           PREFIX_WIN="$(cygpath -w "$CONDA_PREFIX")"
+          if [ ! -f "${CONDA_PREFIX}/Library/lib/gdal.dll.lib" ]; then
+            if [ -f "${CONDA_PREFIX}/Library/lib/gdal_i.lib" ]; then
+              cp "${CONDA_PREFIX}/Library/lib/gdal_i.lib" "${CONDA_PREFIX}/Library/lib/gdal.dll.lib"
+            elif [ -f "${CONDA_PREFIX}/Library/lib/gdal.lib" ]; then
+              cp "${CONDA_PREFIX}/Library/lib/gdal.lib" "${CONDA_PREFIX}/Library/lib/gdal.dll.lib"
+            fi
+          fi
           echo "GDAL_HOME=${PREFIX_WIN}\\Library" >> "$GITHUB_ENV"
           echo "GDAL_INCLUDE_DIR=${PREFIX_WIN}\\Library\\include" >> "$GITHUB_ENV"
           echo "GDAL_LIB_DIR=${PREFIX_WIN}\\Library\\lib" >> "$GITHUB_ENV"
+          echo "LIB=${PREFIX_WIN}\\Library\\lib;${LIB:-}" >> "$GITHUB_ENV"
           echo "LIBDEFLATE_LIB_DIR=${PREFIX_WIN}\\Library\\lib" >> "$GITHUB_ENV"
           echo "LIBDEFLATE_LIB_NAME=deflate" >> "$GITHUB_ENV"
           echo "LIBCLANG_PATH=${PREFIX_WIN}\\Library\\bin" >> "$GITHUB_ENV"

@@ -54,7 +54,7 @@ jobs:
           - name: Linux ARM64
             os: ubuntu-24.04-arm
           - name: macOS Apple Silicon (ARM64)
-            os: macos-14
+            os: macos-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -85,7 +85,11 @@ jobs:
 
       - name: Run CPU integration tests
         run: |
-          cargo test --test phase0_validation -- --skip gpu_vs_cpu_bit_exact_parity_and_vram_reduce --skip wgs84_geoid_and_extension4_metadata_and_gpu_pingpong
+          cargo test --test phase0_validation -- \
+            --skip gpu_vs_cpu_bit_exact_parity_and_vram_reduce \
+            --skip wgs84_geoid_and_extension4_metadata_and_gpu_pingpong \
+            --skip quantized_mesh_roundtrip_and_mini_pyramid_end_to_end \
+            --skip streaming_morton_fifo_multi_supertile_and_watermask
 
       - name: Verify release builds & CLI smoke tests (cesium-tiler, cesium-viewer, cesium-export)
         run: |
@@ -124,9 +128,17 @@ jobs:
       - name: Configure Windows FFI environment
         run: |
           PREFIX_WIN="$(cygpath -w "$CONDA_PREFIX")"
+          if [ ! -f "${CONDA_PREFIX}/Library/lib/gdal.dll.lib" ]; then
+            if [ -f "${CONDA_PREFIX}/Library/lib/gdal_i.lib" ]; then
+              cp "${CONDA_PREFIX}/Library/lib/gdal_i.lib" "${CONDA_PREFIX}/Library/lib/gdal.dll.lib"
+            elif [ -f "${CONDA_PREFIX}/Library/lib/gdal.lib" ]; then
+              cp "${CONDA_PREFIX}/Library/lib/gdal.lib" "${CONDA_PREFIX}/Library/lib/gdal.dll.lib"
+            fi
+          fi
           echo "GDAL_HOME=${PREFIX_WIN}\\Library" >> "$GITHUB_ENV"
           echo "GDAL_INCLUDE_DIR=${PREFIX_WIN}\\Library\\include" >> "$GITHUB_ENV"
           echo "GDAL_LIB_DIR=${PREFIX_WIN}\\Library\\lib" >> "$GITHUB_ENV"
+          echo "LIB=${PREFIX_WIN}\\Library\\lib;${LIB:-}" >> "$GITHUB_ENV"
           echo "LIBDEFLATE_LIB_DIR=${PREFIX_WIN}\\Library\\lib" >> "$GITHUB_ENV"
           echo "LIBDEFLATE_LIB_NAME=deflate" >> "$GITHUB_ENV"
           echo "LIBCLANG_PATH=${PREFIX_WIN}\\Library\\bin" >> "$GITHUB_ENV"

@@ -46,7 +46,7 @@ struct NvJpeg2kImage {
 struct NvJpeg2kApi {
     create_simple: unsafe extern "C" fn(*mut *mut c_void) -> c_int,
     destroy: unsafe extern "C" fn(*mut c_void) -> c_int,
-    state_create: unsafe extern "C" fn(*mut *mut c_void) -> c_int,
+    state_create: unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> c_int,
     state_destroy: unsafe extern "C" fn(*mut c_void) -> c_int,
     stream_create: unsafe extern "C" fn(*mut *mut c_void) -> c_int,
     stream_destroy: unsafe extern "C" fn(*mut c_void) -> c_int,
@@ -185,7 +185,7 @@ impl NvJpeg2kThreadDecoder {
                 let mut params = std::ptr::null_mut();
                 let mut cu_stream = std::ptr::null_mut();
                 if (a.create_simple)(&mut handle) != 0
-                    || (a.state_create)(&mut state) != 0
+                    || (a.state_create)(handle, &mut state) != 0
                     || (a.stream_create)(&mut stream) != 0
                     || (a.params_create)(&mut params) != 0
                     || (a.cuda_stream_create)(&mut cu_stream, CUDA_STREAM_NON_BLOCKING) != 0
