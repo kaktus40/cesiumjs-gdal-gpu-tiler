@@ -1,0 +1,416 @@
+# Developer, Algorithms & Architecture Guide — `cesiumjs-gdal-gpu-tiler` (`cesium-tiler-core` / `cesium-tiler`)
+
+> **Target audience:** any developer joining the project to maintain, optimize, or extend it — covering every algorithm in the Rust source code and all four **WGSL compute shaders**, illustrated with architecture diagrams, data-flow charts, memory layouts, and mathematical formulas.
+>
+> For details on supported GIS formats, geoid grids, attribute aliases, and SQLite schemas, see the **[Geospatial Data Catalog](DATA_CATALOG.md)**.
+
+---
+
+## 1. Global Architecture — 4 Pipelines, 5 Workspace Crates (4 Binaries)
+
+`cesiumjs-gdal-gpu-tiler` converts raw GIS data (DEMs, 3D vectors, orthoimagery, 2D cadastral parcels) into all four core **CesiumJS** streaming layers while isolating runtime dependencies across **three worldwide core executables** plus an optional **France / IGN companion downloader (`cesium-ign-downloader`)**:
+
+```mermaid
+flowchart TD
+    subgraph Inputs["Raw Geospatial Inputs"]
+        DEM["DEM Rasters (GDAL)\n25 m / 5 m / 1 m LiDAR"]
+        GEOID["Geoid Grids (PROJ / GDAL)\nRAF20, RAC23, EGM2008"]
+        HYDRO["Water Polygons (OGR)\nGeoParquet / GPKG / FGB"]
+        VEC["3D Vectors (OGR)\nBuildings, Towers, Bridges"]
+        ORTHO["Orthoimagery (GDAL)\nGeoTIFF / COG / JP2"]
+        CAD["2D Parcels (OGR)\nPARCELLE.SHP / GPKG / FGB"]
+    end
+
+    subgraph Engine["cesium-tiler (uses cesium-tiler-core + GDAL + wgpu)"]
+        T["build: GPGPU Terrain\n4 WGSL Shaders + libdeflate"]
+        B["build3dtiles: OGC 3D Tiles 1.1\nRayon Earcut + Roofs + glTF 2.0"]
+        I["build-imagery: Orthoimagery\nDirectZoneMosaic + SIMD WebP/JPEG/PNG"]
+        C["build-cadastre: Draped MVT\nFTS5 + R*Tree + WKB (OGR C API -> temp FGB)"]
+    end
+
+    subgraph Archives["Self-Contained SQLite / MBTiles Containers"]
+        DB_T["terrain.sqlite\nquantized-mesh-1.0 (16 KiB WAL)"]
+        DB_3D["buildings_3dtiles.sqlite\n.glb + sub/*.json (16 KiB WAL)"]
+        DB_I["imagery.mbtiles\nMBTiles 1.3 WebP (4 KiB ROWID)"]
+        DB_C["cadastre.sqlite\nMBTiles MVT + FTS5/R*Tree WKB"]
+    end
+
+    subgraph ZeroDep["Standalone Zero-Dependency Binaries (NO GDAL / NO system SQLite / NO GPU)"]
+        EXP["cesium-export\nStatic files + Apache/Nginx configs"]
+        VWR["cesium-viewer\nHTTP/1.1 Keep-Alive + CesiumJS 1.145 MVT"]
+    end
+
+    DEM & GEOID & HYDRO --> T --> DB_T
+    VEC & GEOID --> B --> DB_3D
+    ORTHO --> I --> DB_I
+    CAD --> C --> DB_C
+    DB_T & DB_3D & DB_I & DB_C --> EXP
+    DB_T & DB_3D & DB_I & DB_C --> VWR
+```
+
+The **cadastral pipeline** is intentionally separate from `build3dtiles`: cadastral polygons are 2D (no altitude), so they are not extruded into `.glb`. Instead, `cadastre.rs` reads the parcel layer through the OGR C API, maps the attribute aliases (`IDU`, `NUMERO`, `SECTION`, `FEUILLE`, `CODE_DEP`, `CODE_COM`, `NOM_COM`), writes WGS84 WKB geometries into `parcelles` with FTS5 + R*Tree indexes, and emits boundaries as a temporary `MULTILINESTRING` FlatGeobuf that GDAL's MVT driver converts to gzipped `.pbf` tiles. GDAL's in-dialect SQLite/Spatialite path is deliberately avoided because mixing bundled `rusqlite` with `libspatialite` in the same process can segfault. `cesium-viewer` drapes the MVT layer with `heightReference: CLAMP_TO_TERRAIN` and joins features to the search DB on `idu`.
+
+![From regular DEM to adaptive TIN and Cesium pyramid](images/01_dem_vers_tin.png)
+
+---
+
+## 2. Geodesy & 3D Foundations
+
+### 2.1 Geographic Coordinates, ECEF, and the WGS84 Geoid
+- **Geodetic (`EPSG:4326`)**: `(longitude, latitude, height)` in degrees and meters — defines the terrain tiling grid.
+- **ECEF (*Earth-Centered, Earth-Fixed*)**: 3D Cartesian `(X, Y, Z)` in meters centered at Earth's center of mass (WGS84 ellipsoid: semi-major axis $a = 6\,378\,137\text{ m}$, semi-minor axis $b = 6\,356\,752.314\,245\text{ m}$, $e^2 = 1 - b^2/a^2$).
+- **Orthometric height (MSL) vs WGS84 ellipsoidal height**: DEMs typically measure height above Mean Sea Level (the *geoid*), while CesiumJS renders on the *WGS84 ellipsoid*. Their separation $N(\lambda, \varphi)$ reaches **+44 to +55 m across Western Europe** and **−42 m in the Caribbean**.
+- **3-Tier Geoid Model ([geoid.rs](../crates/cesium-tiler-core/src/geoid.rs))**:
+  1. External GDAL/PROJ raster grids loaded into RAM for $O(1)$ bilinear lookup (sorted finest-first so centimeter-accurate national grids take priority over global `us_nga_egm08_25.tif`).
+  2. Automatic discovery in `./geoids/`, `$PROJ_DATA`, `~/.local/share/proj/`, and `/usr/share/proj/`.
+  3. Built-in offline analytical fallback model so `--vertical-datum wgs84` always works offline.
+- Both terrain AND 3D Tiles apply the exact same formula so buildings sit flush on terrain:
+  $$h_{\text{WGS84}} = H_{\text{ortho}} + N(\lambda, \varphi)$$
+
+### 2.2 Cesium Geodetic TMS Tiling (`EPSG:4326`)
+Unlike Web Mercator (`1×1` at `z = 0`), Cesium Geodetic TMS splits the globe into **2 root tiles at `z = 0`**:
+- `(z=0, x=0, y=0)`: Western hemisphere `[-180°, 0°]` × `[-90°, +90°]`
+- `(z=0, x=1, y=0)`: Eastern hemisphere `[0°, +180°]` × `[-90°, +90°]`
+
+At zoom $z$: $n_x(z) = 2^{z+1}$ columns (West → East), $n_y(z) = 2^z$ rows (**South → North**, TMS convention). Each terrain tile samples a **`65×65`** vertex grid (`64` intervals) surrounded by a **2-pixel halo (`69×69` = 4,761 floats)** so boundary curvature filters and central-difference normals have zero edge bias ([tiling.rs](../crates/cesium-tiler-core/src/tiling.rs)).
+
+### 2.3 Winding Order (CCW), Oct-Encoded Normals & Horizon Occlusion Point (H.O.P.)
+- **CCW (*Counter-Clockwise*)**: triangles are wound CCW viewed from above so GPU back-face culling keeps them visible.
+- **Oct-Encoded Normals ([ellipsoid.rs](../crates/cesium-tiler-core/src/ellipsoid.rs) & `rtin_extract.wgsl`)**: unit ECEF normals `(nx, ny, nz)` are projected onto the $L_1$ octahedron (`(x, y) = (nx, ny) / (|nx|+|ny|+|nz|)`, folded when `nz < 0`) and quantized to **2 bytes (`[u8; 2]`)**, matching `Cesium.AttributeCompression.octDecode`.
+- **Horizon Occlusion Point (H.O.P.)**: computed in unit-ellipsoid space (`q = p / [a, a, b]`), clamping $\|q\|^2 \ge 1.0$ for sea-level/coastal vertices ($h \le 0$).
+  - **Hemisphere guard (`z = 0..1`)**: when $\cos\alpha\cos\beta - \sin\alpha\sin\beta \le 10^{-4}$, returning `[0, 0, 0]` would cause CesiumJS 3D mode to treat the tile as occluded behind Earth and stop refining. We place the H.O.P. far above the tile center (`1e4 * dir`) instead.
+  - **Low-zoom spherical curvature (`z <= 5`)**: `pyramid.rs` always forces perimeter vertices for `z <= 5` even with `--adaptive-borders`, preventing root hemispheres from collapsing into underground chords.
+
+---
+
+## 3. Core Terrain Meshing Algorithms (RTIN / LEB & Curvature Filter)
+
+### 3.1 RTIN / LEB (*Right-Triangulated Irregular Network*) Without T-Junctions
+**RTIN** (Evans et al. 2001 / *Martini*) encodes a full adaptive triangulation on a `65×65` grid (`64 = 2^6` → **`2 × 6 = 12` bisection levels**) with **zero graph pointers**:
+
+1. **Root**: 2 right isosceles triangles spanning the tile square: `(64,64) → (0,0)` (apex `(64,0)`) and `(0,0) → (64,64)` (apex `(0,64)`).
+2. **Longest-edge bisection**: any right triangle with hypotenuse `(a, b)` and right-angle apex `c` splits at midpoint `m = (a + b) / 2` into two CCW right triangles:
+   - **Left child**: hypotenuse `(c, a)`, right-angle apex `m`
+   - **Right child**: hypotenuse `(b, c)`, right-angle apex `m`
+3. **Crack-free guarantee (no T-junctions)**: every non-corner grid point `m` is the **unique** hypotenuse midpoint of the pair of triangles sharing edge `(a, b)`. Both triangles read the exact same error cell `errors[m]`, so they always split together or not at all.
+
+![RTIN bisection and crack-free mesh hierarchy](images/03_rtin_bisection.png)
+
+### 3.2 Optional 2nd-Order Curvature Breakline Filter + 3×3 NMS
+Constant slopes are exact under planar triangles ($d_2 = 0$), whereas ridges, cliffs, and talwegs exhibit high 2nd-order curvature across 4 axes (8 directions: E-W, N-S, NE-SW, NW-SE):
+
+$$d_2(p, \mathbf{u}_k) = \left| H(p) - \frac{H(p + \mathbf{u}_k) + H(p - \mathbf{u}_k)}{2} \right|$$
+
+![1st derivative vs 2nd derivative on a terrain profile](images/02_derivee_1_vs_2.png)
+
+- **Default (`0.0 / 0.0`)**: disabled by default so exact RTIN (`--max-error`) controls the triangle budget cleanly without bloating high-zoom archives.
+- **Opt-in (`--feature-d2-abs` / `--feature-d2-slope`)**:
+  - `score = max(max_abs / feature_d2_abs, max_slope / feature_d2_slope)`.
+  - **Sub-tolerance noise guard**: slope breaks only fire when **`max_abs >= 0.5 * max_error`** (identical in [rtin_cpu.rs](../crates/cesium-tiler-core/src/rtin_cpu.rs) and [features_d2.wgsl](../crates/cesium-tiler-core/shaders/features_d2.wgsl)) so 13 cm LiDAR micro-bumps at `z = 18` never bypass `max_error = 1.0 m`.
+  - **Deterministic 3×3 NMS**: suppresses neighbors with strictly lower score, breaking exact ties by lower linear index (`ns > s || (ns == s && nidx < idx)`) to guarantee **bit-exact CPU == GPU parity**.
+
+### 3.3 Locked vs 1D Adaptive Borders (`--adaptive-borders`)
+- **Locked (`--force-borders`)**: forces all 256 perimeter vertices (`forced_mask = 1`).
+- **1D Adaptive (`--adaptive-borders`, default)**: for `z > 5`, flat tile borders collapse down to 2 vertices (**3×–5× smaller disk archives**). Adjacent same-zoom tiles share identical border heights and therefore make identical split decisions along the shared edge; CesiumJS vertical skirts hide cross-LOD gaps $\le E_{\text{tile}}$.
+
+---
+
+## 4. GPGPU Compute Architecture (`wgpu` & Detailed WGSL Shader Walkthrough)
+
+All four compute shaders in [`crates/cesium-tiler-core/shaders/`](../crates/cesium-tiler-core/shaders/) compile via `wgpu` to **Vulkan**, **DirectX 12**, and **Metal**, and are validated bit-for-bit against [rtin_cpu.rs](../crates/cesium-tiler-core/src/rtin_cpu.rs) by `gpu_vs_cpu_bit_exact_parity_and_vram_reduce`.
+
+![GPGPU-first wgpu architecture and VRAM ping-pong buffers](images/04_webgpu_architecture.png)
+
+### 4.1 4-Shader Compute Pipeline & VRAM Buffer Topology
+
+```mermaid
+flowchart TD
+    IN_H["VRAM: h_halo_batch\n(B x 4761 f32 = 69x69 halo)"]
+    IN_E["VRAM: e_res_batch\n(B x 4225 f32 = sub-grid residual)"]
+    IN_P["VRAM: tile_params\n(B x 48 B TileParams)"]
+
+    P1["Pass 1: features_d2.wgsl\nDispatch (B,1,1) · WG (64,1,1)\n8-dir d2 + 0.5*E guard + 3x3 NMS"]
+    P2["Pass 2: rtin_propagate.wgsl\nDispatch (B,1,1) · WG (64,1,1)\n16.5 KiB shared err_local\n11 bottom-up barrier levels"]
+    P3["Pass 3: rtin_extract.wgsl\nDispatch (B,1,1) · WG (64,1,1)\n12-level BFS (28-bit tri)\nPrefix-sum + Quant + OctNormals"]
+    P4["Pass 4: pyramid_reduce.wgsl\nDispatch (B/4,1,1) · WG (64,1,1)\n2x2 children -> 1 parent\nEven decimation + 8-nbr e_res"]
+
+    OUT["VRAM Output Set [cur]\nout_headers + out_vertices + out_triangles\n-> Staging Copy -> Rayon + libdeflate"]
+
+    IN_H & IN_P --> P1
+    P1 -- "forced_mask (B x 4225 u32)" --> P2
+    IN_H & IN_E & IN_P --> P2
+    P2 -- "errors_batch (B x 4225 f32)" --> P3
+    IN_H & IN_P --> P3
+    P3 --> OUT
+    IN_H & IN_E --> P4
+    P4 -- "Next coarser zoom (B/4)\n100% in VRAM, zero PCIe!" --> P1
+```
+
+### 4.2 Detailed Breakdown of Each WGSL Compute Shader
+
+#### Pass 1 — [`features_d2.wgsl`](../crates/cesium-tiler-core/shaders/features_d2.wgsl)
+- **Dispatch**: `(batch_size, 1, 1)` workgroups of **`64` threads** (1 workgroup = 1 tile; each thread loops `idx = lid; idx < 4225; idx += 64`).
+- **Bindings**:
+  - `@binding(0)` `h_halo_batch`: `B × 4761` `f32` (`69×69` grid, `HALO = 2`)
+  - `@binding(1)` `tile_params`: `B × TileParams` (48 bytes: tile geodetic bbox, `dx_m`, `dy_m`, `max_error`, `feature_d2_abs`, `feature_d2_slope`, `error_mode`, `force_borders`)
+  - `@binding(2)` `feature_scores`: `B × 4225` `f32` (scratch)
+  - `@binding(3)` `forced_mask`: `B × 4225` `u32` (`0` or `1`)
+- **Algorithm**:
+  1. Computes `d0` (E-W), `d1` (N-S), `d2` (NE-SW), `d3` (NW-SE) using the 2-pixel halo (no boundary clamping needed), derives `max_abs` and `max_slope = 2 * d / step_m`, applies the `max_abs >= 0.5 * max_error` slope guard, and stores normalized `score`.
+  2. `storageBarrier()`.
+  3. Performs 3×3 NMS (`keep = 1` iff `s >= 1.0` and no 8-neighbor has `ns > s || (ns == s && nidx < idx)`), or forces `1` on borders when `force_borders != 0`.
+
+#### Pass 2 — [`rtin_propagate.wgsl`](../crates/cesium-tiler-core/shaders/rtin_propagate.wgsl)
+- **Dispatch**: `(batch_size, 1, 1)` × `workgroup_size(64, 1, 1)`.
+- **Workgroup Shared Memory**: `var<workgroup> err_local: array<f32, 4225>` (**16,900 bytes ≈ 16.5 KiB** per workgroup — fits cleanly in L1 shared memory on every Vulkan/Metal/DX12 GPU).
+- **Pointer-free hierarchy via trailing zeros (`tz6`)**:
+  Every grid point `(x, y) ∈ [0..64]²` determines its exact RTIN level and parent hypotenuse endpoints purely from `tx = tz6(x)` and `ty = tz6(y)` (number of trailing zero bits, capped at 6):
+  - **Corners** (`tx == 6 && ty == 6`): `err_local = 0.0`.
+  - **Even levels (`tx == ty`)**: `pt_level = 10 - 2 * tx`, diagonal step `s = 1 << tx`; checkerboard parity `((qx + qy) & 1)` selects `/` vs `\` hypotenuse `(x ± s, y ± s)`.
+  - **Odd levels (`tx != ty`)**: `pt_level = 11 - 2 * min(tx, ty)`, horizontal (`tx < ty`: `(x ± s, y)`) or vertical (`ty < tx`: `(x, y ± s)`) hypotenuse.
+- **Step 1 (Init)**: `err_local[idx] = FORCED_ERROR (1e30)` if `forced_mask != 0`, else `max(|H(m) - 0.5*(H(a)+H(b))|, e_res[idx])`, followed by `workgroupBarrier()`.
+- **Step 2 (Bottom-up propagation, levels `10 → 0`)**: 11 strictly uniform loop iterations separated by `workgroupBarrier()`. Each level-`d` point gathers `max_child` from its 4 (interior) or 2 (border) children at level `d + 1`:
+  - `error_mode == 0` (*Martini* `max`): `err_local[idx] = max(cur_e, max_child)`.
+  - `error_mode == 1` (*Evans* `strict`): `err_local[idx] = cur_e + max_child` (clamped at `FORCED_ERROR`).
+- **Step 3**: Flushes `err_local` to VRAM `errors_batch`.
+
+#### Pass 3 — [`rtin_extract.wgsl`](../crates/cesium-tiler-core/shaders/rtin_extract.wgsl)
+- **Dispatch**: `(batch_size, 1, 1)` × `workgroup_size(64, 1, 1)`.
+- **28-bit Packed Triangle Representation**:
+  Because every RTIN triangle is a **right isosceles CCW triangle** on `[0..64]²`, its right-angle apex `c` is **uniquely determined algebraically** from its directed hypotenuse `(a, b)`:
+  ```text
+  u32 bit layout (28 bits used, 0 heap/struct overhead):
+  ┌─────────┬────────────┬────────────┬────────────┬────────────┐
+  │ 31..28  │   27..21   │   20..14   │   13..7    │    6..0    │
+  │  unused │  by (7 b)  │  bx (7 b)  │  ay (7 b)  │  ax (7 b)  │
+  └─────────┴────────────┴────────────┴────────────┴────────────┘
+  Midpoint:   mx = (ax + bx) >> 1,         my = (ay + by) >> 1
+  Apex (CCW): cx = (ax + bx + ay - by)/2,  cy = (ay + by - ax + bx)/2
+  ```
+- **Stage 1 — 12-level Parallel BFS (`scratch_tri_a` ↔ `scratch_tri_b`)**:
+  Starts with the 2 root triangles in `scratch_tri_a`. For `d = 0..12`, all 64 threads stride across `wg_cur_count`:
+  - If `errors_batch[m] > max_error`: atomically pushes 2 child triangles `(c, a)` and `(b, c)` into the opposite ping-pong buffer (`atomicAdd(&wg_next_count, 2)`).
+  - Else: emits leaf triangle `(ia, ib, ic)` into `out_triangles` and marks `scratch_used[ia|ib|ic] = 1`.
+  - Any triangles surviving to depth 12 are emitted directly as leaves.
+- **Stage 2 — 64-Thread Chunked Parallel Prefix-Sum & Min/Max Height Reduction**:
+  Each of the 64 threads scans a contiguous chunk of `67` vertices (`64 × 67 = 4288 >= 4225`), counting active vertices and tracking local `(min_h, max_h)`. Thread 0 computes the 64-element exclusive prefix sum (`wg_chunk_offsets`) and writes `TileHeaderOut { vertex_count, triangle_count, min_height, max_height }`.
+- **Stage 3 — Vertex Compaction, Quantization & GPU Oct-Normal Encoding**:
+  Each active grid vertex `k` receives its compact ID `cur_vid` (written back into `scratch_used[k]`), computes quantized `(u, v, height)` in `[0..32767]`, central-difference surface gradient `(-dz/dx, -dz/dy, 1)` using the 2-pixel halo, transforms ENU → ECEF, oct-encodes the normal into 2 bytes, and writes a 16-byte `CompactVertex`.
+- **Stage 4 — Triangle Index Remapping**:
+  All 64 threads remap every `CompactTri(v0, v1, v2)` in parallel from grid index `[0..4224]` to compact vertex ID `[0..vertex_count - 1]`.
+
+#### Pass 4 — [`pyramid_reduce.wgsl`](../crates/cesium-tiler-core/shaders/pyramid_reduce.wgsl)
+- **Dispatch**: `(num_parents, 1, 1)` × `workgroup_size(64, 1, 1)` — runs **100% inside VRAM** with zero CPU round-trips!
+- **Stage 1 — Exact Even-Index Decimation (`4 × 69×69 → 1 × 69×69`)**:
+  Maps the 4 children `[SW(0,0), SE(1,0), NW(0,1), NE(1,1)]` into a virtual `129×129` height grid (`[-2..130]` with halo) and decimates strictly at even coordinates: `H_parent[px, py] = H_merged[2*px, 2*py]`.
+- **Stage 2 — Sub-Grid Residual Error Propagation (`65×65` `parent_e_res`)**:
+  For every parent grid node `(px, py)`, examines all 8 discarded odd-index child neighbors `(2*px ± 1, 2*py ± 1)` in the `129×129` grid:
+  1. Inherits their existing `child_e_res` (transitive across all finer levels!).
+  2. Computes the exact interpolation discrepancy `|H_actual - H_interp|` (edge midpoint `0.5*(hp + ho)` or cell center `0.25*(hp + h10 + h01 + h11)`).
+  3. Stores the maximum into `parent_e_res[px, py]`, which Pass 2 (`rtin_propagate.wgsl`) folds into `max(e_loc, e_res)` at the parent level. Result: **sharp mountain peaks dropped during decimation are mathematically never forgotten at coarser zoom levels**.
+
+### 4.3 Double-Buffered VRAM Ping-Pong & CPU/GPU Overlap ([gpu.rs](../crates/cesium-tiler-core/src/gpu.rs), [pyramid.rs](../crates/cesium-tiler-core/src/pyramid.rs))
+
+`GpuBatchPool` pre-allocates **two** complete output/staging buffer sets (`out_sets[2]`, ~154 MiB VRAM total for `batch_size = 256`) with zero per-batch allocations:
+
+```mermaid
+sequenceDiagram
+    participant GDAL as GDAL Reader Threads (1..4)
+    participant GPU as wgpu Queue (Pass 1..4)
+    participant CPU as Rayon + libdeflate Encoders
+    participant DB as Async SQLite Writer Thread
+
+    GDAL->>GPU: Upload 16x16 super-tile heights (z_max)
+    GPU->>GPU: Pass 1..3 (z_max) -> out_sets[0] + Pass 4 reduce (z_max-1)
+    GPU-->>CPU: Async map staging[0] (256 tiles)
+    par GPU & CPU Overlap
+        GPU->>GPU: Pass 1..3 (z_max-1) -> out_sets[1] + Pass 4 reduce (z_max-2)
+        CPU->>CPU: Encode .terrain + Watermask + libdeflate gzip (staging[0])
+        CPU->>DB: Zero-copy send Vec<(TileCoord, Vec<u8>)>
+    end
+    GPU-->>CPU: Async map staging[1] (64 tiles)
+    par Next Level Overlap
+        GPU->>GPU: Pass 1..3 (z_max-2) -> out_sets[0] + Pass 4 reduce (z_max-3)
+        CPU->>CPU: Encode .terrain + libdeflate gzip (staging[1])
+        DB->>DB: Sort (z,x,y) + 4096-tile WAL commit
+    end
+```
+
+> **WGSL portability rules:** never place `workgroupBarrier()` or `storageBarrier()` inside thread-divergent control flow, and never rely on `f32::INFINITY` (always use `FORCED_ERROR = 1.0e30`).
+
+---
+
+## 5. Constant-Memory Streaming Pyramid, Multi-Res VRT & Vector Watermask
+
+### 5.1 Multi-CRS, Flat-Directory & Multi-Resolution Auto-VRT ([vrt.rs](../crates/cesium-tiler-core/src/vrt.rs))
+Using native `libgdal` C APIs (`GDALBuildVRT` + `GDALWarp`), `prepare_systematic_vrt` (DEMs) and `prepare_systematic_imagery_vrt` (orthoimagery):
+1. Recursively scans inputs and deduplicates overlapping border tiles by canonical filename.
+2. Detects CRS in $O(\text{dirs} \times \text{CRS zones})$ time by keying its probe cache on `(parent_dir, filename_crs_hint)` (`LA93` → `EPSG:2154`, `UTM20` → `EPSG:5490`, `UTM22` → `EPSG:2972`, `UTM40S` → `EPSG:2975`, `UTM38S` → `EPSG:4471`, `UTM21` → `EPSG:4467`). This separates Metropolitan France + all DROM zones cleanly even inside a single flat `jp2/` folder.
+3. Passes `-allow_projection_difference` + canonical `-a_srs` within each homogeneous CRS group so legacy rasters lacking embedded WKT (e.g. 2012 IGN JP2s) merge seamlessly with newer vintages without GDAL skipping tiles.
+4. Sorts resolution tiers **coarsest → finest** inside each CRS (building 500-tile chunk VRTs and recording tight per-chunk `EPSG:4326` bounding boxes to skip empty ocean super-tiles).
+5. Emits native-CRS `zone_XX.vrt` files read directly by `MultiZoneDemReader` / `MultiZoneImageryReader` (zero nested `VRTWarpedDataset` → zero GDAL proxy-pool eviction crashes) and attaches `-addalpha` on leaf imagery VRTs.
+
+### 5.2 Morton Z-Order Traversal, $O(\log N)$ FIFO & Checkpointing ([pyramid.rs](../crates/cesium-tiler-core/src/pyramid.rs), [checkpoint.rs](../crates/cesium-tiler-core/src/checkpoint.rs))
+
+![Morton Z-order curve, O(log N) FIFO, and atomic checkpoint](images/05_morton_fifo_pyramide.png)
+
+- Super-tiles (`16×16` leaf tiles for terrain, `8×8` for imagery) are iterated in `morton2d(x, y)` Z-order.
+- All 4 children of a parent complete consecutively → parent is reduced and children freed immediately (**measured peak: ~8 FIFO slots = < 300 KiB RAM** at full national 1 m scale).
+- On `Ctrl-C`, exact FIFO state + `AvailableTracker` + level stats flush synchronously after SQLite `Flush` to `.tin_checkpoint.bin` (< 1 ms) for zero-recomputation `--resume`.
+
+### 5.3 High-Speed Vector Watermask (`SpatialWaterIndex`, [watermask_vec.rs](../crates/cesium-tiler-core/src/watermask_vec.rs))
+1. **Single-pass indexing**: all OGR water polygons intersecting the active bounds are reprojected to `EPSG:4326` and bucketed into a uniform **`0.02° × 0.02°`** spatial hash grid (~4.2 s for 992,259 polygons).
+2. **Lock-free $O(E + \text{active})$ scanline rasterizer**: edges are pre-bucketed only into the `256` scanline rows they cross, skipping right-of-tile edges, applying even-odd parity (correctly carving out lake islands), and bitwise-OR merging with `--watermask-below`.
+
+### 5.4 Binary `quantized-mesh-1.0`, SQLite Storage & `libdeflate` ([quantized_mesh.rs](../crates/cesium-tiler-core/src/quantized_mesh.rs), [storage.rs](../crates/cesium-tiler-core/src/storage.rs), [gzip_fast.rs](../crates/cesium-tiler-core/src/gzip_fast.rs))
+
+![Binary quantized-mesh-1.0 anatomy and SQLite serving pipeline](images/06_quantized_mesh_binaire.png)
+
+- **88-byte header** + first-use vertex reordering + Delta/ZigZag `(u, v, height)` + High-Water-Mark triangle index encoding + 4 sorted CCW edge lists + Extensions 1 (`octvertexnormals`), 2 (`watermask`), and 4 (`metadata` subtree JSON).
+- **Terrain SQLite (`WITHOUT ROWID` + `page_size = 16384` + WAL + sorted 4,096-tile async commits)**: ideal for compact 600 B–4 KiB `.terrain` blobs (**81 GiB** for full national 1 m France + Corsica + DROM-COM).
+- **Thread-local `libdeflate`** (configurable `--gzip-level 1..12`, 3×–5× faster than `flate2`), with automatic pure-Rust `flate2` fallback when built with `--no-default-features`.
+
+---
+
+## 6. Native OGC 3D Tiles 1.1 Engine ([tiles3d.rs](../crates/cesium-tiler-core/src/tiles3d.rs))
+
+![OGC 3D Tiles 1.1 pipeline](images/07_3dtiles_pipeline.png)
+
+```mermaid
+flowchart LR
+    OGR["OGR Vectors\nGPKG / GeoParquet / FGB / SHP"] --> MC["Macro-Cells (z = 8)\nStrict Centroid Ownership\n(Zero Boundary Duplicates)"]
+    MC --> GEO["WGS84 Geoid Shift\nh = H + N(lon, lat)\n+ Z-Sentinel Filter"]
+    GEO --> MESHER["Parallel Rayon Meshing\nEarcut + Courtyard Holes\nHipped/Gabled Roofs\n2.5 m Skirts + Lattice Towers"]
+    MESHER --> LOD["Additive Multi-LOD (refine = ADD)\nz=12 Landmarks\nz=13 Major Structures\nz=14 All Buildings"]
+    LOD --> GLB["Binary glTF 2.0 (.glb)\nTile-Local (dx, dz, -dy) f32\n+ ECEF Transform Matrix\n+ EXT_mesh_features\n+ EXT_structural_metadata"]
+    GLB --> SUB["Root tileset.json (~537 KiB)\n+ External sub/10_x_y.json\n+ Gzipped .glb in SQLite/Dir"]
+```
+
+- **Zero float32 jitter**: each tile stores vertex coordinates in local meters relative to the tile's ECEF origin (`(dx, dz, -dy)` for glTF Y-up → Cesium Z-up) paired with a double-precision 4×4 `transform` matrix in `tileset.json`.
+- **Provider-agnostic schema mapping (`VectorFieldMap`)**: resolves heights, ground/eaves/ridge elevations, usage, materials, levels, and construction year across OpenStreetMap, Overture Maps, CityGML, and national datasets into a uniform `EXT_structural_metadata` binary property table.
+
+---
+
+## 7. Streaming Orthoimagery Pyramid Engine ([imagery.rs](../crates/cesium-tiler-core/src/imagery.rs))
+
+![Streaming Orthoimagery MBTiles 1.3 pipeline](images/08_imagery_pipeline.png)
+
+```mermaid
+flowchart TD
+    SRC["Orthoimagery Inputs\nGeoTIFF / COG / JP2 (Flat or Nested)"] --> IDX["DirectZoneMosaic (Parallel Header Probe)\nMulti-CRS (LA93 + 6 Overseas UTM) + 2D Spatial Grid Index\nExact Per-File EPSG:4326 Footprint Pruning"]
+    IDX --> RDR["MultiZoneDirectReader (up to 16 Threads)\nPer-Thread 12-Slot LRU Handle Cache (Zero VRT / Zero GDALProxyPool)\nOPJ_NUM_THREADS=0 + 1:1 Overview-Aware GDALDatasetRasterIO"]
+    RDR --> RESAMP{"All Pixels Opaque?\n(~99% of Land)"}
+    RESAMP -- "Yes" --> FAST["Fast Bilinear Path\n(Zero Divisions!)"]
+    RESAMP -- "No (Coast / Edge)" --> PREMUL["Premultiplied-Alpha Bilinear\n+ Porter-Duff Src-Over Compositing"]
+    FAST & PREMUL --> DOWN["8x8 Super-Tile -> Bottom-Up 2x2 Box Filter\n(Integer >> 2 Opaque Fast Path + Premul Alpha)\n+ Morton FIFO above z_st + O(1) .imagery_checkpoint.bin"]
+    DOWN --> ENC["Rayon Native SIMD /vsimem/ Encoder\nWEBP / JPEG / PNG (Zero Heap CStrings)"]
+    ENC --> MBT["Async SQLite Writer\nMBTiles 1.3 ROWID + 4 KiB Pages\n(~7.5% Overhead, -37% Disk vs WITHOUT ROWID)"]
+```
+
+- **Why `DirectZoneMosaic` instead of a 2-level GDAL VRT for imagery**: hierarchical VRTs route concurrent reads through GDAL's global `GDALProxyPoolDataset`, which suffers cross-thread eviction races with `gdal_JP2OpenJPEG` (`openjpeg2`) and generates bloated alphabetical chunk bounding boxes. Probing raster headers in parallel into a per-CRS 2D spatial grid (`DirectZoneMosaic`), opening only the 1–4 intersecting tiles directly inside a bounded per-thread 12-handle LRU cache (`OPJ_NUM_THREADS=0` set via `libc::setenv` because `gdal_JP2OpenJPEG` reads `getenv()` directly), and reading at 1:1 output resolution (`win.min(dst_span)` to engage built-in JPEG2000/COG wavelet overviews automatically) delivers **5×–9× faster sustained throughput** with zero proxy-pool crashes and exact empty-area pruning.
+- **Imagery `--resume` is O(1), not O(N)**: `imagery_checkpoint.rs` snapshots the live Morton FIFO into `<work_dir>/.imagery_checkpoint.bin` (`IMCKPT01`, atomic tmp + rename) every 256 super-tiles or 15 s, **after** flushing pending MBTiles writes. On restart, `build-imagery_pyramid` restores `fifo`, `level_stats` and `next_idx` directly — no re-decode of cached z=14 tiles. Stale/mismatched checkpoints are ignored and fall back to the legacy MBTiles scan, so runs started with older binaries remain resumable (crucial when JPEG2000 crashes force repeated restarts).
+- **Why standard ROWID + `page_size = 4096` for imagery MBTiles**: unlike tiny 600 B terrain meshes, `256×256` WebP tiles (`q = 80`) average **~10 KiB**. On `WITHOUT ROWID` with 16 KiB pages, B-tree cell overflow and Morton-order page splits produced ~71% container overhead (`54 MiB` for `31.6 MiB` of WebP). Switching imagery MBTiles to the standard MBTiles 1.3 ROWID table with `page_size = 4096` dropped container overhead to **~7.5%** (`34 MiB` for `31.6 MiB` of WebP — **37% smaller on disk!**) while guaranteeing 100% compatibility with QGIS, GDAL, Martin, and TileServer-GL.
+
+---
+
+## 8. Decoupled Executables (`cesium-tiler`, `cesium-export`, `cesium-viewer`, `cesium-ign-downloader`) & CI/CD
+
+To keep the production tiling binary clean and allow zero-dependency deployment on bare web servers, the workspace builds **four independent binaries** (3 worldwide provider-agnostic core tools + 1 optional France/IGN downloader):
+- **`cesium-tiler` (`crates/cesium-tiler`)**: core production CLI (`init`, `build`, `build3dtiles`, `build-imagery`, `build-cadastre`, `inspect`, `repair-roots`, `generate-test-dem`, `info`) + hardware inspector & didactic `cesium-tiler.toml` generator ([config.rs](../crates/cesium-tiler/src/config.rs)). Zero HTTP/HTML code.
+- **`cesium-export` (`crates/cesium-export`)**: standalone SQLite/MBTiles → static `{z}/{x}/{y}.{terrain|glb|webp|jpg|png|pbf}` exporter with statically bundled SQLite (`rusqlite/bundled`) and pure-Rust `flate2` — **zero GDAL, zero system SQLite, zero `wgpu`, zero `libdeflate`**. Imagery supports `--service tms|wmts|xyz`: TMS keeps MBTiles bottom-up rows and emits a complete OSGeo `tilemapresource.xml` (`global-mercator`/`global-geodetic`), WMTS/XYZ flip to top-down rows and emit `WMTSCapabilities.xml` / `tilejson.json`; the declared image format/MIME is never transcoded. For cadastral archives it flips TMS→XYZ, writes `cadastre.json` + web configs and copies the search DB (`--no_db_copy` to skip). Geocoder archives (`format=cesium-geocoder`) export `geocoder.json` + `addresses.sqlite` and optionally a PostGIS SQL dump via `--to-postgis` (`geometry(Point,4326)`, GiST, `tsvector`/GIN, `COPY ... FROM STDIN`).
+- **`cesium-viewer` (`crates/cesium-viewer`)**: standalone HTTP/1.1 Keep-Alive + `SqlitePool` test & CesiumJS 1.145 visualization server ([server.rs](../crates/cesium-viewer/src/server.rs), **7,280 req/s**) serving terrain, multiple named 3D Tiles sources, draped cadastral MVT, and offline orthoimagery simultaneously with statically bundled SQLite — **zero GDAL, zero system SQLite, zero `wgpu`**. Parcel search/reverse/highlight logic lives in [cadastre.rs](../crates/cesium-viewer/src/cadastre.rs); the embedded UI is [viewer.html](../crates/cesium-viewer/src/viewer.html) (included via `include_str!`).
+- **`cesium-ign-downloader` (`crates/cesium-ign-downloader`)**: optional **France / IGN Geoplateforme** companion downloader (`xml.rs`, `api.rs`, `pipeline.rs`, `interactive.rs`, `main.rs`) using the official Atom `gpf_dl` API, 7-day volume cache, anti-429 `aria2c` / `curl` downloads, async `7z` extraction + `--flatten`, parallel ASCII DEM → GeoTIFF conversion, and atomic `.download-session.json` resume — **zero external shared libraries beyond libc**.
+- **CI/CD ([`.github/workflows/`](../.github/workflows/))**: `ci.yml` runs `fmt`, `clippy -D warnings`, and default + `--no-default-features` tests across Linux x86_64/ARM64, macOS ARM64, and Windows x86_64; `docs.yml` publishes `cargo doc` HTML API docs to GitHub Pages; `release.yml` packages all 3 binaries across 6 platforms + `SHA256SUMS.txt` on every `v*` tag.
+
+---
+
+## 9. Source Code Map
+
+```text
+cesiumjs-gdal-gpu-tiler/
+├── Cargo.toml                         # Rust workspace
+├── README.md                          # Overview, Quick Start & Complete Parameter Reference
+├── .github/workflows/
+│   ├── ci.yml                         # CI: fmt, clippy, tests across Linux/macOS/Windows
+│   ├── docs.yml                       # CD: Rustdoc HTML API documentation -> GitHub Pages
+│   └── release.yml                    # CD: 6-platform release binaries + SHA256SUMS.txt
+├── docs/
+│   ├── USER_GUIDE.md                  # User guide, cesium-tiler.toml, Rust/HTTP/CesiumJS APIs, Nginx/Apache
+│   ├── DEVELOPER_GUIDE.md             # This guide (algorithms, 4 WGSL shaders, Mermaid & PNG diagrams)
+│   ├── DATA_CATALOG.md                # Supported GIS formats, geoids, VectorFieldMap, SQLite/MBTiles schemas
+│   ├── generate_doc_diagrams.py       # Python generator for the 8 architecture PNGs
+│   └── images/                        # 8 high-resolution English pedagogical PNG diagrams
+└── crates/
+    ├── cesium-tiler-core/             # Provider-agnostic reusable core library
+    │   ├── build.rs                   # Cross-platform libdeflate linker (Linux/macOS/Windows)
+    │   ├── shaders/                   # 4 WGSL compute shaders
+    │   │   ├── features_d2.wgsl       # Pass 1: 8-dir 2nd-order filter + 0.5*E guard + 3x3 NMS
+    │   │   ├── rtin_propagate.wgsl    # Pass 2: 12-level bottom-up RTIN in 16.5 KiB shared memory
+    │   │   ├── rtin_extract.wgsl      # Pass 3: 28-bit BFS + prefix-sum + quant + ECEF oct-normals
+    │   │   └── pyramid_reduce.wgsl    # Pass 4: 100% VRAM 2x2 decimation + 8-neighbor e_res
+    │   ├── src/
+    │   │   ├── lib.rs                 # Public API + cesium_tiler_core::prelude::*
+    │   │   ├── tiling.rs              # Geodetic TMS (2×1), GeoBounds, z_max
+    │   │   ├── ellipsoid.rs           # WGS84 ECEF, ENU->ECEF, oct-encoding, bounding sphere, HOP
+    │   │   ├── geoid.rs               # 3-tier WGS84 geoid (external GDAL/PROJ + offline fallback)
+    │   │   ├── vrt.rs                 # Multi-CRS, flat-dir, -addalpha & multi-res VRT builder
+    │   │   ├── gdal_io.rs             # GDAL 3.8–3.13+ FFI, MultiZoneDemReader, 64x64 PROJ grid
+    │   │   ├── watermask_vec.rs       # SpatialWaterIndex (0.02°) + active-edge scanline O(E+active)
+    │   │   ├── gzip_fast.rs           # Thread-local libdeflate FFI + flate2 fallback
+    │   │   ├── progress.rs            # Single-line TTY progress + resume-aware ETA
+    │   │   ├── rtin_cpu.rs            # Bit-exact CPU reference oracle (--cpu-only & GPU tests)
+    │   │   ├── gpu.rs                 # wgpu context + double-buffered GpuBatchPool
+    │   │   ├── quantized_mesh.rs      # .terrain binary encoder/decoder (ext 1, 2, 4)
+    │   │   ├── tiles3d.rs             # OGC 3D Tiles 1.1 + VectorFieldMap + EXT_structural_metadata
+    │   │   ├── imagery.rs             # Streaming WebP/JPEG/PNG orthoimagery MBTiles 1.3 / TMS builder
+    │   │   ├── cadastre.rs            # Parcel DB (WKB + FTS5 + R*Tree) + MVT boundaries via temp FGB / OGR C API
+    │   │   ├── imagery_checkpoint.rs  # Atomic .imagery_checkpoint.bin (O(1) Morton FIFO resume)
+    │   │   ├── storage.rs             # Dir/SQLite (16 KiB WAL batched sorted), AvailableTracker, repair
+    │   │   ├── checkpoint.rs          # Atomic .tin_checkpoint.bin serialization
+    │   │   └── pyramid.rs             # Morton orchestrator + MultiZone reader pool + Ctrl-C handler
+    │   └── tests/
+    │       └── phase0_validation.rs   # GPU/CPU parity, micro-noise guard, WGS84, Ext 4, SQLite, resume
+    ├── cesium-tiler/                  # Production CLI binary (NO HTTP server)
+    │   └── src/
+    │       ├── main.rs                # init, build, build3dtiles, build-imagery, build-cadastre, inspect, repair-roots, info
+    │       └── config.rs              # Hardware inspector, interactive wizard, didactic cesium-tiler.toml
+    ├── cesium-export/                 # Standalone zero-dep SQLite/MBTiles -> static files exporter
+    │   └── src/main.rs                # Terrain/3D Tiles/imagery/cadastre detection, TMS->XYZ, cadastre.json + web configs
+    ├── cesium-viewer/                 # Standalone zero-dep HTTP/1.1 test & CesiumJS viewer
+    │   └── src/
+    │       ├── main.rs                # CLI (--tiles3d NAME=PATH, --cadastre) + cesium-tiler.toml [server] loader
+    │       ├── server.rs              # Keep-Alive server + SqlitePool + multi-/tiles3d/{name}/ + /cadastre/tiles + parcel API
+    │       ├── cadastre.rs            # Parcel search (IDU/FTS5), reverse WKB point-in-polygon, detail GeoJSON, MVT tile proxy
+    │       └── viewer.html            # Embedded CesiumJS 1.145 UI (include_str!): toggles, MVT drape, search, highlight
+    └── cesium-ign-downloader/         # Optional France/IGN Geoplateforme Atom downloader (zero non-libc deps)
+        └── src/
+            ├── main.rs                # CLI + interactive/batch orchestration + async post-processing
+            ├── xml.rs                 # Zero-dependency RFC 4287 Atom / gpf_dl XML parser
+            ├── api.rs                 # Rate-limited curl API client, facets, 6 categories, 7d volume cache
+            ├── pipeline.rs            # aria2c/curl download, 7z extract, --flatten, parallel DEM GeoTIFF
+            └── interactive.rs         # Category/zone/facet/layer interactive menus
+```
+
+---
+
+## 10. Testing & Contributing
+
+```bash
+# Full test suite (unit + GPU/CPU integration tests)
+cargo test --workspace -- --test-threads=1
+
+# Verify pure-Rust flate2 fallback (without libdeflate)
+cargo test -p cesium-tiler-core --no-default-features --lib
+
+# Pre-commit checks
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+
+# Generate & open browsable HTML API docs (Javadoc equivalent)
+cargo doc --workspace --no-deps --document-private-items --open
+```
+
+- **Changing any GPU algorithm**: update the CPU reference in [rtin_cpu.rs](../crates/cesium-tiler-core/src/rtin_cpu.rs) first, port identically to `.wgsl`, and verify bit-exact parity via `gpu_vs_cpu_bit_exact_parity_and_vram_reduce`.
+- **Adding a new storage backend (e.g. PMTiles, S3)**: implement the 4-method `TileSink` trait in [storage.rs](../crates/cesium-tiler-core/src/storage.rs).
+- **Debugging a tile**: `cesium-tiler inspect archive.sqlite --tile 14/16597/12639` or `RUST_LOG=cesium_tiler_core=debug`.

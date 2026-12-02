@@ -1,0 +1,20 @@
+[package]
+name = "enrich-3dtiles-premium"
+version = "1.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Enrich 3D Tiles with addresses using ADRESSE-PREMIUM explicit links (adresse-parcelle, adresse-bati, bati-parcelle)"
+
+[dependencies]
+anyhow.workspace = true
+arrow.workspace = true
+clap.workspace = true
+chrono = "0.4"
+flate2.workspace = true
+gdal-sys.workspace = true
+libc.workspace = true
+parquet.workspace = true
+rayon.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true

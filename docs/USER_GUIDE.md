@@ -1,0 +1,484 @@
+# User Guide & API Reference — `cesiumjs-gdal-gpu-tiler` (`cesium-tiler` / `cesium-tiler-core`)
+
+`cesium-tiler` builds **CesiumJS `quantized-mesh-1.0` 3D terrain pyramids** (GPU-accelerated via Vulkan / Metal / DirectX 12), **OGC 3D Tiles 1.1 pyramids** (buildings, pitched roofs, 3D lattice towers, bridges/dams, sports fields with clickable metadata), and **WebP/JPEG/PNG orthoimagery MBTiles 1.3 / TMS pyramids** from any GDAL/OGR-readable raster and vector datasets.
+
+---
+
+## 1. Installation & Prerequisites
+
+The workspace produces **four independent executables** (the first three are 100% worldwide and provider-agnostic; the fourth is an optional France / IGN Geoplateforme companion tool):
+- **`cesium-tiler`**: GPGPU terrain (`quantized-mesh-1.0`), OGC 3D Tiles 1.1 & orthoimagery builder (requires **GDAL** + optional `libdeflate`).
+- **`cesium-export`**: Standalone SQLite/MBTiles → static files exporter (**zero external dependencies**: no GDAL, no system SQLite, no GPU — runs on any bare Apache/Nginx host).
+- **`cesium-viewer`**: Standalone HTTP/1.1 test & CesiumJS visualization server (**zero external dependencies**: no GDAL, no system SQLite, no GPU).
+- **`cesium-ign-downloader`** *(optional, France / IGN)*: Native Rust downloader & extractor for official French IGN Geoplateforme Atom (`gpf_dl`) datasets (BD ORTHO®, RGE ALTI®, BD TOPO®, LiDAR HD, PLAN IGN — uses `curl` + optional `aria2c` / `7z` / `gdal_translate`, zero linked GIS libraries).
+
+### Option A — Prebuilt Binaries (GitHub Releases)
+Download the archive matching your platform (`linux-x86_64`, `linux-arm64`, `macos-arm64`, `macos-x86_64`, `windows-x86_64`, `windows-arm64`):
+- **Windows**: unzip and run `cesium-tiler.exe info` (GDAL, PROJ, and `libdeflate` DLLs are bundled).
+- **Linux / macOS**: `cesium-export` and `cesium-viewer` work out of the box with zero extra packages. For `cesium-tiler`, install GDAL & `libdeflate` (`apt install libgdal34t64 libdeflate0`, `pacman -S gdal libdeflate`, or `brew install gdal libdeflate`) and run `./cesium-tiler info`.
+
+### Option B — Build from Source
+```bash
+# Prerequisites for cesium-tiler (GDAL + Clang + optional libdeflate)
+# Ubuntu / Debian:
+sudo apt install libgdal-dev libdeflate-dev libclang-dev pkg-config build-essential
+# Arch Linux:
+sudo pacman -S gdal libdeflate clang pkgconf base-devel
+# macOS (Homebrew):
+brew install gdal libdeflate
+
+# Build all 3 binaries:
+cargo build --release --workspace
+
+# Or build ONLY cesium-export / cesium-viewer on a host WITHOUT GDAL:
+cargo build --release -p cesium-export -p cesium-viewer
+
+# Optional pure-Rust flate2 fallback for cesium-tiler (without system libdeflate):
+cargo build --release -p cesium-tiler --no-default-features
+```
+
+---
+
+## 2. First-Time Setup: Hardware Inspection & `cesium-tiler.toml` Wizard
+
+Before running large builds, run the interactive configuration wizard:
+
+```bash
+./target/release/cesium-tiler init
+```
+
+`cesium-tiler init` automatically inspects:
+- **CPU model & logical core count**
+- **System RAM** (total & available)
+- **All `wgpu` GPU adapters** (Vulkan, Metal, DX12 — highlighting discrete GPUs)
+- **GDAL version**
+- **Available disk space** on your chosen output directory
+- **Installed geoid grids** in `./geoids/`
+
+It then asks 5 quick questions (GPU choice, **Workstation vs Balanced vs Dedicated** resource profile, output directory & format, terrain quality/geoid defaults, and HTTP server bind/port) and generates a **didactic, fully commented `cesium-tiler.toml`** where every parameter documents:
+1. What it controls and its trade-offs (size, speed, quality).
+2. The exact options detected on **your host machine** in comments.
+3. The exact **CLI flag** to override it for a single invocation.
+
+### Resource Allocation Profiles
+- **`workstation`**: Leaves CPU cores (`cores - 2`), disk I/O (`ionice idle`, `nice +15`), and GPU pauses (`gpu_yield_ms = 2`) so you can work comfortably alongside multi-hour 1 m builds.
+- **`balanced`**: Keeps 1 core spare for the OS with full GPU throughput.
+- **`dedicated`**: Consumes 100% of CPU, GPU, and NVMe I/O for headless/overnight builds.
+
+### Non-Interactive Generation (CI / Scripts)
+```bash
+./target/release/cesium-tiler init --profile dedicated --non-interactive -o cesium-tiler.toml
+```
+
+### Configuration Precedence
+Every command (`build`, `build3dtiles`, `serve`, `export`) automatically loads `./cesium-tiler.toml` if present (or `--config /path/to/file.toml`). Any CLI flag overrides `cesium-tiler.toml` for that single run only. Pass `--no-config` to ignore `./cesium-tiler.toml` completely.
+
+---
+
+## 3. Geoid Grids (WGS84 Ellipsoidal Conversion)
+
+DEM rasters typically store **orthometric elevations** $H_{\text{ortho}}$ (above Mean Sea Level), whereas CesiumJS renders on the **WGS84 ellipsoid** (`EPSG:4979`):
+
+$$h_{\text{WGS84}} = H_{\text{ortho}} + N(\text{lon}, \text{lat})$$
+
+**Important:** Geoid grids (`RAF20`, `RAC23`, `EGM2008`, `GEOID18`, etc.) are **official external PROJ/GDAL rasters — they are NOT generated by `cesium-tiler`**.
+
+`cesium-tiler-core` resolves geoid undulation using a 3-tier hierarchy:
+1. Explicit `--geoid-grid <FILE_OR_DIR>` or automatic discovery of any `.tif`/`.gtx`/`.byn`/`.grd`/`.pgm` in `./geoids/` (finer regional grids automatically take priority over coarser global grids).
+2. System PROJ grid paths (`$PROJ_DATA`, `~/.local/share/proj/`, `/usr/share/proj/`).
+3. Built-in offline fallback model (so `--vertical-datum wgs84` always works even with zero external files).
+
+Example downloading official PROJ CDN grids:
+```bash
+mkdir -p geoids
+# Global EGM2008 2.5' (~75 MiB):
+curl -fSL -o geoids/us_nga_egm08_25.tif https://cdn.proj.org/us_nga_egm08_25.tif
+# Example national cm-accurate grids (France IGN):
+curl -fSL -o geoids/fr_ign_RAF20.tif https://cdn.proj.org/fr_ign_RAF20.tif
+curl -fSL -o geoids/fr_ign_RAC23.tif https://cdn.proj.org/fr_ign_RAC23.tif
+```
+
+---
+
+## 4. Practical Recipes
+
+### 4.1 Instant Zero-Download Smoke Test
+```bash
+./target/release/cesium-tiler generate-test-dem -o demo.tif
+./target/release/cesium-tiler build -i demo.tif -o demo.sqlite
+./target/release/cesium-viewer demo.sqlite
+# -> Open http://127.0.0.1:8080/
+```
+
+### 4.2 High-Resolution Multi-Resolution Terrain Pyramid (1 m + 25 m Fallback + Watermask)
+```bash
+./target/release/cesium-tiler build \
+  -i ./data/dem_25m_fallback \
+  -i ./data/dem_1m_lidar \
+  -o ./output/terrain_1m_wgs84_hydro.sqlite \
+  --max-zoom 18 --max-error 1.0 \
+  --adaptive-borders \
+  --metadata-availability 10 \
+  --watermask-below 0.5 \
+  --watermask-vector ./data/water_polygons.parquet \
+  --low-priority --resume
+```
+*Tip: Press `Ctrl-C` at any time to save `.tin_checkpoint.bin` atomically (< 1 ms). Re-run with `--resume` to continue with zero recomputation.*
+
+*Storage sizing tip:* At `z = 18` (~0.85 m/sample) with `max_error = 1.0 m`, `--adaptive-borders`, and 16 KiB SQLite pages, a full national 1 m LiDAR build (France + Corsica + DROM-COM with 992k hydro polygons & Ext 1/2/4) weighs **~81 GiB**. Using `--max-zoom 17` (~1.7 m/sample) cuts tile count, disk size, and build time by **~4×**.
+
+### 4.3 OGC 3D Tiles 1.1 (Buildings, Roofs, Towers, Bridges) + Combined Viewer
+```bash
+# Works with Overture Maps, OpenStreetMap, CityGML exports, GeoPackage, GeoParquet, FlatGeobuf, GeoJSON...
+./target/release/cesium-tiler build3dtiles \
+  -i ./data/buildings_folder \
+  -o ./output/buildings_3dtiles.sqlite
+
+# Optional geographic clip ("west,south,east,north" in EPSG:4326 degrees):
+./target/release/cesium-tiler build3dtiles \
+  -i ./data/buildings.parquet \
+  -o ./output/region_3dtiles.sqlite \
+  --bbox 5.4,44.15,7.1,45.15
+
+# Serve Terrain + 3D Tiles with the standalone test/visualization server:
+./target/release/cesium-viewer ./output/terrain_1m_wgs84_hydro.sqlite \
+  --tiles3d ./output/buildings_3dtiles.sqlite \
+  --wms-url "https://data.geopf.fr/wms-r/wms" \
+  --wms-layer "ORTHOIMAGERY.ORTHOPHOTOS" \
+  --port 8080
+```
+
+### 4.4 Orthoimagery Pyramid (`build-imagery`) + Full 3-Layer Offline Viewer
+```bash
+# Multi-resolution orthoimagery stacking (coarser 5 m regional base + finer 20 cm city tiles)
+# Supports GeoTIFF, Cloud-Optimized GeoTIFF (COG), JPEG2000 (.jp2), and multi-CRS folders!
+./target/release/cesium-tiler build-imagery \
+  -i ./data/ortho_5m \
+  -i ./data/ortho_20cm_city \
+  -o ./output/ortho_webp.mbtiles \
+  --tile-format webp --quality 82 \
+  --scheme webmercator --max-zoom 18
+
+# Preview all 3 layers together locally (100% offline capable — Local Offline Imagery auto-selected!)
+./target/release/cesium-viewer ./output/terrain_1m_wgs84_hydro.sqlite \
+  --tiles3d ./output/buildings_3dtiles.sqlite \
+  --imagery ./output/ortho_webp.mbtiles \
+  --port 8080
+```
+
+> **JPEG 2000 tip:** for `.jp2` inputs (IGN BD ORTHO®), keep `OPJ_NUM_THREADS=0`, use `--gdal-readers 4..8` (down to `1` if OpenJPEG crashes) and rely on `--resume` + the automatic `.imagery_checkpoint.bin`. See the dedicated **Note utilisateur — JPEG 2000** in [README.md](../README.md#section-imagery--orthoimagery-pyramid-cesium-tiler-build-imagery).
+
+For the exhaustive table of every `cesium-tiler.toml` key and CLI flag (with implications), see [README.md](../README.md#complete-parameter-reference-cesium-tilertoml--cli-flags).
+
+---
+
+## 5. Rust Library API (`cesium-tiler-core`)
+
+`cesium-tiler-core` exposes a clean, provider-agnostic public API via `cesium_tiler_core::prelude::*`:
+
+```toml
+[dependencies]
+cesium-tiler-core = { path = "crates/cesium-tiler-core" }
+anyhow = "1"
+```
+
+### 5.1 Build a `quantized-mesh-1.0` Terrain Pyramid
+```rust
+use std::path::PathBuf;
+use cesium_tiler_core::prelude::*;
+
+fn main() -> anyhow::Result<()> {
+    let cfg = PyramidConfig {
+        inputs: vec![PathBuf::from("./data/dem_folder")],
+        output_dir: PathBuf::from("./output/terrain.sqlite"),
+        output_format: OutputFormat::Sqlite,
+        max_zoom: Some(14),
+        max_error_base: 1.0,
+        force_borders: false, // equivalent to --adaptive-borders
+        vertical_datum: VerticalDatumMode::Wgs84,
+        geoid_grid: Some(PathBuf::from("geoids")), // auto-discovered if None
+        watermask_below: Some(0.5),
+        watermask_vector: Some(PathBuf::from("./data/water_polygons.parquet")),
+        metadata_availability: Some(10),
+        ..PyramidConfig::default()
+    };
+
+    let stats = build_pyramid(&cfg)?;
+    let total_tiles: u64 = stats.levels.iter().map(|l| l.tiles_written).sum();
+    println!("Completed in {:.2} s: {} tiles", stats.elapsed_secs, total_tiles);
+    Ok(())
+}
+```
+
+### 5.2 Build an OGC 3D Tiles 1.1 Pyramid with Custom Attribute Mapping
+```rust
+use std::path::PathBuf;
+use cesium_tiler_core::prelude::*;
+
+fn main() -> anyhow::Result<()> {
+    // VectorFieldMap automatically recognizes OSM, Overture Maps, CityGML, and national schemas.
+    // You can prepend any custom column names:
+    let mut field_map = VectorFieldMap::default();
+    field_map.height.insert(0, "custom_height_m".to_string());
+
+    let cfg = Tiles3dConfig {
+        inputs: vec![PathBuf::from("./data/buildings.parquet")],
+        output: PathBuf::from("./output/buildings_3dtiles.sqlite"),
+        output_format: OutputFormat::Sqlite,
+        bbox: Some(GeoBounds::new(5.4, 44.15, 7.1, 45.15)),
+        leaf_zoom: 14,
+        lod_levels: 3,
+        include_extra: true,
+        field_map,
+        ..Tiles3dConfig::default()
+    };
+
+    let stats = build_3dtiles_pyramid(&cfg)?;
+    println!(
+        "{} features -> {} .glb tiles ({:.1} MiB) in {:.2} s",
+        stats.buildings_processed,
+        stats.tiles_written,
+        stats.total_bytes as f64 / (1024.0 * 1024.0),
+        stats.elapsed_secs
+    );
+    Ok(())
+}
+```
+
+### 5.3 Build an Orthoimagery Pyramid (`MBTiles 1.3` / `WebP`)
+```rust
+use std::path::PathBuf;
+use cesium_tiler_core::prelude::*;
+
+fn main() -> anyhow::Result<()> {
+    let cfg = ImageryConfig {
+        inputs: vec![PathBuf::from("./data/ortho_jp2_folder")],
+        output: PathBuf::from("./output/ortho.mbtiles"),
+        output_format: OutputFormat::Sqlite,
+        tile_format: ImageryTileFormat::Webp,
+        quality: 82,
+        scheme: ImageryScheme::WebMercator,
+        max_zoom: Some(15),
+        ..ImageryConfig::default()
+    };
+
+    let stats = build_imagery_pyramid(&cfg)?;
+    println!(
+        "{} tiles ({:.1} MiB) in {:.2} s",
+        stats.total_tiles,
+        stats.total_bytes as f64 / (1024.0 * 1024.0),
+        stats.elapsed_secs
+    );
+    Ok(())
+}
+```
+
+### 5.4 Query Geoid Undulation, Decode a Tile, or Export SQLite to Static Files
+```rust
+use std::path::{Path, PathBuf};
+use cesium_tiler_core::prelude::*;
+
+fn main() -> anyhow::Result<()> {
+    // 1. Query WGS84 geoid undulation (./geoids + PROJ + built-in fallback)
+    let geoid = GeoidModel::load(None)?;
+    println!("Geoid undulation at (2.35, 48.86) = {:+.2} m", geoid.undulation_m(2.35, 48.86));
+
+    // 2. Read & decode a .terrain tile directly from SQLite
+    let reader = SqliteTileReader::open(Path::new("./output/terrain.sqlite"))?;
+    let blob = reader.get_tile(14, 16597, 12639).expect("tile not found");
+    let mesh = decode_quantized_mesh(&blob)?;
+    println!(
+        "Tile 14/16597/12639: {} verts, h=[{:.1}, {:.1}] m, watermask={}",
+        mesh.u.len(),
+        mesh.header.minimum_height,
+        mesh.header.maximum_height,
+        mesh.watermask.is_some()
+    );
+
+    // 3. Export SQLite archive to static Apache/Nginx directory
+    let stats = export_sqlite_to_dir(&ExportConfig {
+        sqlite_path: PathBuf::from("./output/buildings_3dtiles.sqlite"),
+        output_dir: PathBuf::from("/var/www/tiles3d"),
+        min_zoom: None,
+        max_zoom: None,
+        gunzip: false,
+        resume: true,
+        web_config: true,
+        workers: None,
+        cancel_flag: None,
+    })?;
+    println!("Exported {} tiles in {:.2} s", stats.tiles_exported, stats.elapsed_secs);
+    Ok(())
+}
+```
+
+---
+
+## 6. HTTP / REST API (`cesium-viewer` — Standalone Test & Visualization Server)
+
+| Endpoint | Method | `Content-Type` | Key Headers | Description |
+|---|---|---|---|---|
+| `/` | `GET` | `text/html; charset=utf-8` | `Connection: keep-alive` | Embedded CesiumJS 3D viewer + WMS + picking card |
+| `/tiles/layer.json` | `GET`/`HEAD` | `application/json` | `Access-Control-Allow-Origin: *` | Cesium `quantized-mesh-1.0` descriptor |
+| `/tiles/{z}/{x}/{y}.terrain` | `GET`/`HEAD` | `application/vnd.quantized-mesh` | `Content-Encoding: gzip` | Binary TIN tile (ext 1 + 2 + 4) |
+| `/tiles3d/tileset.json` | `GET`/`HEAD` | `application/json` | `Access-Control-Allow-Origin: *` | OGC 3D Tiles 1.1 root (when `--tiles3d` is set) |
+| `/tiles3d/sub/{z}_{x}_{y}.json` | `GET`/`HEAD` | `application/json` | `Content-Encoding: gzip` | External `z = 10` sub-tileset |
+| `/tiles3d/{z}/{x}/{y}.glb` | `GET`/`HEAD` | `model/gltf-binary` | `Content-Encoding: gzip` | glTF 2.0 tile + `EXT_structural_metadata` |
+| `/imagery/tilemapresource.xml` | `GET`/`HEAD` | `application/xml` | `Access-Control-Allow-Origin: *` | OSGeo TMS descriptor (when `--imagery` is set) |
+| `/imagery/{z}/{x}/{y}.{ext}` | `GET`/`HEAD` | `image/webp` / `jpeg` / `png` | `Access-Control-Allow-Origin: *` | Offline orthoimagery TMS tile (`y=0` South) |
+| `/api/geocode?q=...&limit=8` | `GET` | `application/json` | `Access-Control-Allow-Origin: *` | Offline FTS5 address search (when `--geocoder` is set) |
+| `/api/reverse?lon=...&lat=...` | `GET` | `application/json` | `Access-Control-Allow-Origin: *` | Offline R*Tree nearest-address lookup (when `--geocoder` is set) |
+
+```bash
+curl -s  http://127.0.0.1:8080/tiles/layer.json | jq .
+curl -sI http://127.0.0.1:8080/tiles/0/1/0.terrain
+curl -s  http://127.0.0.1:8080/tiles3d/tileset.json | jq '.asset, .geometricError'
+```
+
+---
+
+## 7. Integrating into Your Own CesiumJS Application
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
+</head>
+<body style="margin:0;height:100vh;">
+  <div id="cesiumContainer" style="width:100%;height:100%;"></div>
+  <script>
+    (async () => {
+      const viewer = new Cesium.Viewer("cesiumContainer", {
+        baseLayer: new Cesium.ImageryLayer(new Cesium.WebMapServiceImageryProvider({
+          url: "https://tiles.maps.eox.at/wms",
+          layers: "s2cloudless-2021",
+          parameters: { service: "WMS", version: "1.3.0", format: "image/jpeg", transparent: false },
+        })),
+        baseLayerPicker: false, geocoder: false, timeline: false, animation: false,
+        shouldAnimate: true, // Required for animated watermask waves!
+      });
+      viewer.clock.currentTime = Cesium.JulianDate.fromIso8601("2025-07-15T11:30:00Z");
+
+      // 1. quantized-mesh-1.0 terrain (normals + watermask + ext 4)
+      viewer.terrainProvider = await Cesium.CesiumTerrainProvider.fromUrl("http://127.0.0.1:8080/tiles", {
+        requestVertexNormals: true,
+        requestWaterMask: true,
+      });
+      viewer.scene.globe.enableLighting = true;
+      viewer.scene.globe.showWaterEffect = true;
+
+      // 2. OGC 3D Tiles 1.1 buildings & structures
+      const tileset = await Cesium.Cesium3DTileset.fromUrl("http://127.0.0.1:8080/tiles3d/tileset.json", {
+        maximumScreenSpaceError: 16,
+      });
+      viewer.scene.primitives.add(tileset);
+
+      // 3. Interactive EXT_structural_metadata inspection on click
+      const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+      handler.setInputAction((click) => {
+        const feat = viewer.scene.pick(click.position);
+        if (feat instanceof Cesium.Cesium3DTileFeature) {
+          console.log({
+            category: feat.getProperty("category"),
+            usage: feat.getProperty("usage"),
+            nature: feat.getProperty("nature"),
+            height: feat.getProperty("height"),
+            levels: feat.getProperty("levels"),
+            wall_material: feat.getProperty("wall_material"),
+            roof_material: feat.getProperty("roof_material"),
+            year: feat.getProperty("year"),
+          });
+        }
+      }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+      viewer.camera.flyTo({
+        destination: Cesium.Cartesian3.fromDegrees(6.31, 44.47, 2600),
+        orientation: { heading: Cesium.Math.toRadians(35), pitch: Cesium.Math.toRadians(-20), roll: 0 },
+      });
+    })();
+  </script>
+</body>
+</html>
+```
+
+---
+
+## 8. Production Deployment (Apache & Nginx via Standalone `cesium-export`)
+
+`cesium-export` requires **no GDAL, no system SQLite, and no GPU** — copy the single binary directly to your production web server:
+
+```bash
+# Export static terrain tiles + Apache (.htaccess) and Nginx (nginx_terrain.conf) configs
+./cesium-export -i output/terrain.sqlite -o /var/www/terrain --web-config --resume
+
+# Export static 3D Tiles + Apache (.htaccess) and Nginx (nginx_3dtiles.conf) configs
+./cesium-export -i output/buildings_3dtiles.sqlite -o /var/www/tiles3d --web-config --resume
+
+# Export static orthoimagery tiles + Apache (.htaccess) and Nginx (nginx_imagery.conf) configs.
+# Default TMS keeps the MBTiles bottom-up rows and writes a complete tilemapresource.xml,
+# directly usable with Cesium TileMapServiceImageryProvider.fromUrl('/imagery/').
+./cesium-export -i output/ortho_webp.mbtiles -o /var/www/imagery --web-config --resume
+
+# WMTS variant: top-down rows + WMTSCapabilities.xml with RESTful ResourceURL templates.
+./cesium-export -i output/ortho_webp.mbtiles -o /var/www/imagery_wmts \
+  --service wmts --wmts-base-url https://example.com/imagery --web-config
+
+# XYZ variant: top-down rows + tilejson.json (UrlTemplateImageryProvider).
+./cesium-export -i output/ortho_webp.mbtiles -o /var/www/imagery_xyz \
+  --service xyz --web-config
+
+# Draped cadastral MVT + searchable SQLite copy.
+./cesium-export -i output/cadastre.sqlite -o /var/www/cadastre --web-config --resume
+
+# Offline geocoder: copy addresses.sqlite, write geocoder.json and a PostGIS SQL dump.
+./cesium-export -i output/addresses.sqlite -o /var/www/geocoder \
+  --to-postgis /var/www/geocoder/addresses_postgis.sql --web-config
+```
+
+`--service tms|wmts|xyz` never transcodes imagery: `metadata.format` supplies both the
+file extension and the advertised MIME type, so WebP remains `image/webp` in every
+manifest. `--no_db_copy` skips the SQLite copy for cadastral and geocoder archives.
+
+### Combined Nginx Snippet (Gzipped Terrain + 3D Tiles + WebP Imagery)
+```nginx
+location /imagery/ {
+    alias /var/www/imagery/;
+    add_header Access-Control-Allow-Origin "*" always;
+    location ~* \.webp$ {
+        default_type image/webp;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+    }
+}
+
+location /terrain/ {
+    alias /var/www/terrain/;
+    add_header Access-Control-Allow-Origin "*" always;
+    location ~* \.terrain$ {
+        default_type application/vnd.quantized-mesh;
+        add_header Content-Encoding gzip always;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+    }
+}
+
+location /tiles3d/ {
+    alias /var/www/tiles3d/;
+    add_header Access-Control-Allow-Origin "*" always;
+    location ~* \.glb$ {
+        default_type model/gltf-binary;
+        add_header Content-Encoding gzip always;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+    }
+    location ~* ^/tiles3d/sub/.*\.json$ {
+        default_type application/json;
+        add_header Content-Encoding gzip always;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+    }
+}
+```

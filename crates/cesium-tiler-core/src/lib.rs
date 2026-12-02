@@ -1,0 +1,75 @@
+//! # `cesium-tiler-core` — GPGPU-First Terrain, OGC 3D Tiles 1.1 & Orthoimagery Engine
+//!
+//! Provider-agnostic Rust library for generating all three core CesiumJS pyramid layers:
+//! - **Cesium `quantized-mesh-1.0` TIN pyramids** ([`pyramid`]) via WebGPU (`wgpu` / Vulkan / Metal / DX12)
+//!   with RTIN/LEB adaptive triangulation, oct-encoded normals (Ext 1), coastal + vector
+//!   watermasks (Ext 2), subtree metadata availability (Ext 4), and WGS84 geoid conversion.
+//! - **OGC 3D Tiles 1.1 pyramids** ([`tiles3d`]) (`.glb` + `tileset.json` + external sub-tilesets) from any
+//!   OGR-readable vector dataset (GeoPackage, GeoParquet, FlatGeobuf, GeoJSON, Shapefile)
+//!   with `refine: "ADD"` multi-LOD and `EXT_mesh_features` / `EXT_structural_metadata`.
+//! - **Orthoimagery MBTiles 1.3 / TMS pyramids** ([`imagery`]) (`WebP` / `JPEG` / `PNG` in `EPSG:3857`
+//!   or `EPSG:4326`) from any GDAL-readable imagery (GeoTIFF, COG, JPEG2000) with `-addalpha`
+//!   transparent gap skipping, 32×32 virtual-alpha pre-probing, premultiplied-alpha 2×2 box
+//!   downsampling, and constant-memory Morton streaming.
+//!
+//! ## Quick API Organization
+//! - [`prelude`] — Most commonly used types and entry points (`build_pyramid`,
+//!   `build_3dtiles_pyramid`, `build_imagery_pyramid`, `export_sqlite_to_dir`, `GeoidModel`,
+//!   `SqliteTileReader`, ...).
+//! - **Terrain pipeline**: [`pyramid`], [`quantized_mesh`], [`rtin_cpu`], [`gpu`], [`watermask_vec`].
+//! - **3D Tiles pipeline**: [`tiles3d`].
+//! - **Orthoimagery pipeline**: [`imagery`].
+//! - **Geodesy & Tiling**: [`tiling`], [`ellipsoid`], [`geoid`].
+//! - **I/O & Storage**: [`vrt`], [`gdal_io`], [`storage`], [`checkpoint`], [`gzip_fast`], [`progress`].
+
+pub mod checkpoint;
+pub mod cadastre;
+pub mod ellipsoid;
+pub mod gdal_io;
+pub mod geoid;
+pub mod gpu;
+pub mod gzip_fast;
+pub mod imagery;
+mod imagery_checkpoint;
+pub mod nvjpeg2k;
+pub mod progress;
+pub mod pyramid;
+pub mod quantized_mesh;
+pub mod rtin_cpu;
+pub mod storage;
+pub mod tiles3d;
+pub mod tiling;
+pub mod vrt;
+pub mod watermask_vec;
+
+/// Curated top-level imports for library users (`use cesium_tiler_core::prelude::*;`).
+pub mod prelude {
+    pub use crate::gdal_io::{
+        create_synthetic_dem_geotiff, gdal_version_summary, VerticalDatumMode,
+    };
+    pub use crate::cadastre::{build_cadastre, CadastreConfig, CadastreStats};
+    pub use crate::geoid::GeoidModel;
+    pub use crate::gpu::list_adapters;
+    pub use crate::imagery::{
+        build_imagery_pyramid, create_synthetic_rgb_geotiff, ImageryConfig, ImageryLevelStats,
+        ImageryScheme, ImageryStats, ImageryTileFormat,
+    };
+    pub use crate::pyramid::{build_pyramid, PyramidConfig, PyramidStats};
+    pub use crate::quantized_mesh::{
+        decode_quantized_mesh, encode_quantized_mesh, encode_quantized_mesh_with_extensions,
+        DecodedQuantizedMesh, QuantizedMeshHeader, WatermaskPayload,
+    };
+    pub use crate::rtin_cpu::ErrorMode;
+    pub use crate::storage::{
+        export_sqlite_to_dir, repair_low_zoom_sqlite, DirectorySink, ExportConfig, ExportStats,
+        OutputFormat, SqliteSink, SqliteTileReader, TileSink,
+    };
+    pub use crate::tiles3d::{
+        build_3dtiles_pyramid, Tiles3dConfig, Tiles3dStats, VectorFieldMap,
+    };
+    pub use crate::tiling::{GeoBounds, TileCoord};
+    pub use crate::vrt::{prepare_systematic_imagery_vrt, prepare_systematic_vrt, PreparedVrt};
+    pub use crate::watermask_vec::SpatialWaterIndex;
+}
+
+pub use crate::prelude::*;

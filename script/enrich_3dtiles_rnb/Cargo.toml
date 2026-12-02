@@ -1,0 +1,28 @@
+[package]
+name = "enrich-3dtiles-rnb"
+version = "1.0.0"
+edition = "2021"
+description = "Enrich OGC 3D Tiles 1.1 with BD TOPO 2026 building attributes, RNB IDs, and linked addresses"
+publish = false
+
+# Standalone optional tool: not a member of the root workspace.
+[workspace]
+
+[[bin]]
+name = "enrich-3dtiles-rnb"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+arrow = { version = "57", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive"] }
+flate2 = "1"
+parquet = { version = "57", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2", "flate2-rust_backened", "brotli"] }
+rayon = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

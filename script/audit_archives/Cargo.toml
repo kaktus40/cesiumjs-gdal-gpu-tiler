@@ -1,0 +1,25 @@
+[package]
+name = "audit-archives"
+version = "1.0.0"
+edition = "2021"
+description = "Inspect and audit terrain, 3D Tiles, imagery MBTiles, cadastre, and geocoder archives"
+publish = false
+
+# Standalone optional tool: not a member of the root workspace.
+[workspace]
+
+[[bin]]
+name = "audit-archives"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+flate2 = "1"
+rayon = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

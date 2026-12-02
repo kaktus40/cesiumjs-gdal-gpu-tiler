@@ -1,0 +1,1078 @@
+mod config;
+
+use anyhow::{anyhow, Result};
+use clap::{Parser, Subcommand, ValueEnum};
+use config::{resolve_output_path, run_init_wizard, HardwareProfile, ResourceProfile, TinConfig};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use cesium_tiler_core::gdal_io::{create_synthetic_dem_geotiff, VerticalDatumMode};
+use cesium_tiler_core::cadastre::{build_cadastre, CadastreConfig};
+use cesium_tiler_core::imagery::{
+    build_imagery_pyramid, ImageryConfig, ImageryScheme, ImageryTileFormat,
+};
+use cesium_tiler_core::pyramid::{build_pyramid, PyramidConfig};
+use cesium_tiler_core::quantized_mesh::{decode_quantized_mesh, WatermaskPayload};
+use cesium_tiler_core::rtin_cpu::ErrorMode;
+use cesium_tiler_core::storage::{repair_low_zoom_sqlite, OutputFormat, SqliteTileReader};
+use cesium_tiler_core::tiles3d::{build_3dtiles_pyramid, Tiles3dConfig};
+use cesium_tiler_core::tiling::GeoBounds;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "cesium-tiler",
+    version,
+    about = "GPGPU-first Cesium quantized-mesh-1.0 terrain, OGC 3D Tiles 1.1 & orthoimagery pyramid generator (GDAL + wgpu)"
+)]
+struct Cli {
+    /// Path to a cesium-tiler.toml configuration file (default: auto-load ./cesium-tiler.toml if present)
+    #[arg(short = 'c', long = "config", global = true)]
+    config: Option<PathBuf>,
+
+    /// Ignore any ./cesium-tiler.toml in the current directory and use built-in defaults + CLI flags only
+    #[arg(long = "no-config", global = true, default_value_t = false)]
+    no_config: bool,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliErrorMode {
+    Max,
+    Strict,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliVerticalDatum {
+    Preserve,
+    Wgs84,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliOutputFormat {
+    /// Classic {z}/{x}/{y}.terrain directory tree + layer.json
+    Dir,
+    /// Single-file ACID SQLite / MBTiles container (recommended for 5 m / 1 m DEMs)
+    Sqlite,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliResourceProfile {
+    /// Leave CPU, GPU, and disk I/O headroom for working alongside builds
+    Workstation,
+    /// Near-full speed while keeping 1 CPU thread spare for the OS
+    Balanced,
+    /// Consume 100% of CPU, GPU, and disk I/O for headless/dedicated servers
+    Dedicated,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliImageryFormat {
+    /// WebP (recommended: ~30-40% smaller than JPEG + alpha transparency)
+    Webp,
+    /// JPEG (universal opaque RGB compatibility)
+    Jpeg,
+    /// PNG (lossless RGBA)
+    Png,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliImageryScheme {
+    /// Standard Web Mercator EPSG:3857 (MBTiles 1.3 TMS)
+    Webmercator,
+    /// Cesium Geodetic EPSG:4326 (1:1 with quantized-mesh-1.0)
+    Geodetic,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Inspect host hardware (CPU, RAM, GPUs, disk, geoids) and interactively generate a didactic cesium-tiler.toml.
+    Init {
+        /// Destination path for the generated configuration file
+        #[arg(short, long, default_value = "cesium-tiler.toml")]
+        output: PathBuf,
+        /// Resource allocation preset (workstation, balanced, dedicated)
+        #[arg(long, value_enum)]
+        profile: Option<CliResourceProfile>,
+        /// Skip interactive prompts and immediately generate a host-tailored cesium-tiler.toml
+        #[arg(short = 'y', long, default_value_t = false)]
+        non_interactive: bool,
+    },
+    /// Build a quantized-mesh-1.0 terrain pyramid from one or more DEM files or directories.
+    Build {
+        /// One or more input DEM files or directories (scanned recursively into a unified VRT)
+        #[arg(short, long, required = true, num_args = 1..)]
+        input: Vec<PathBuf>,
+        /// Output directory (for --format dir) or .sqlite/.mbtiles path (defaults to `[paths].output_dir`)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Output storage format: dir (files) or sqlite (single-file ACID MBTiles)
+        #[arg(long, value_enum)]
+        format: Option<CliOutputFormat>,
+        /// Override source CRS when input lacks an embedded SRS (e.g. "EPSG:2154")
+        #[arg(long)]
+        source_srs: Option<String>,
+        /// Disable systematic automatic VRT generation (requires a single input file or .vrt)
+        #[arg(long, conflicts_with = "auto_vrt")]
+        no_auto_vrt: bool,
+        /// Force-enable automatic VRT generation (overrides cesium-tiler.toml)
+        #[arg(long, conflicts_with = "no_auto_vrt")]
+        auto_vrt: bool,
+        /// Minimum zoom level (default: 0)
+        #[arg(long)]
+        min_zoom: Option<u8>,
+        /// Maximum zoom level (omit or 0 for automatic computation from DEM resolution)
+        #[arg(long)]
+        max_zoom: Option<u8>,
+        /// Maximum vertical error in meters at z_max (default: 1.0)
+        #[arg(long)]
+        max_error: Option<f32>,
+        /// Error propagation mode: max (Martini) or strict (Evans additive bound)
+        #[arg(long, value_enum)]
+        error_mode: Option<CliErrorMode>,
+        /// 2nd-order vertical break threshold in meters (0.0 disables, default: 0.0)
+        #[arg(long)]
+        feature_d2_abs: Option<f32>,
+        /// 2nd-order slope break threshold in m/m (0.0 disables, default: 0.0)
+        #[arg(long)]
+        feature_d2_slope: Option<f32>,
+        /// Use 1D adaptive RTIN borders instead of forcing all 256 perimeter vertices
+        #[arg(long, conflicts_with = "force_borders")]
+        adaptive_borders: bool,
+        /// Force all 256 perimeter vertices on every tile (overrides cesium-tiler.toml adaptive_borders)
+        #[arg(long, conflicts_with = "adaptive_borders")]
+        force_borders: bool,
+        /// Vertical datum policy: wgs84 (default, automatic geoid undulation for CesiumJS) or preserve
+        #[arg(long, value_enum)]
+        vertical_datum: Option<CliVerticalDatum>,
+        /// Optional GDAL geoid grid file or directory (e.g. ./geoids, us_nga_egm08_25.tif)
+        #[arg(long)]
+        geoid_grid: Option<PathBuf>,
+        /// Constant vertical offset in meters added to heights (default: 0.0)
+        #[arg(long)]
+        vertical_shift: Option<f64>,
+        /// Emit Cesium watermask (extension 2) marking heights <= threshold (m) as water
+        #[arg(long)]
+        watermask_below: Option<f32>,
+        /// Optional OGR vector water polygon layer (.parquet, .fgb, .gpkg, .shp, .geojson)
+        #[arg(long)]
+        watermask_vector: Option<PathBuf>,
+        /// Embed Cesium Extension 4 (metadata) availability every N zoom levels (0 disables, e.g. 10)
+        #[arg(long)]
+        metadata_availability: Option<u8>,
+        /// Disable oct-encoded vertex normals (extension 1)
+        #[arg(long, conflicts_with = "normals")]
+        no_normals: bool,
+        /// Force-enable oct-encoded vertex normals (overrides cesium-tiler.toml)
+        #[arg(long, conflicts_with = "no_normals")]
+        normals: bool,
+        /// Disable gzip compression on .terrain files
+        #[arg(long, conflicts_with = "gzip")]
+        no_gzip: bool,
+        /// Force-enable gzip compression on .terrain files (overrides cesium-tiler.toml)
+        #[arg(long, conflicts_with = "no_gzip")]
+        gzip: bool,
+        /// Gzip compression level (1..=12 with libdeflate, default: 6; 9 saves ~5-8% disk)
+        #[arg(long)]
+        gzip_level: Option<i32>,
+        /// Maximum tiles per GPU super-tile batch (64 => 8x8, 256 => 16x16)
+        #[arg(long)]
+        batch_size: Option<usize>,
+        /// CPU worker threads for encoding (default: nb_cores - 2)
+        #[arg(long)]
+        workers: Option<usize>,
+        /// Parallel GDAL super-tile reader threads (default: clamp(workers/2, 1, 4))
+        #[arg(long)]
+        gdal_readers: Option<usize>,
+        /// Run with low OS CPU + disk I/O priority (nice + ionice idle) for background workstation use
+        #[arg(long, conflicts_with = "no_low_priority")]
+        low_priority: bool,
+        /// Run with normal OS CPU + disk I/O priority (overrides cesium-tiler.toml low_priority)
+        #[arg(long, conflicts_with = "low_priority")]
+        no_low_priority: bool,
+        /// Optional pause in milliseconds between super-tiles to keep GPU/laptop thermals quiet
+        #[arg(long)]
+        gpu_yield_ms: Option<u64>,
+        /// Filter GPU adapter by name substring (e.g. "RTX" or "Intel")
+        #[arg(long)]
+        gpu_adapter: Option<String>,
+        /// Run using CPU reference implementation instead of GPU
+        #[arg(long, conflicts_with = "gpu")]
+        cpu_only: bool,
+        /// Force GPU execution (overrides cesium-tiler.toml cpu_only = true)
+        #[arg(long, conflicts_with = "cpu_only")]
+        gpu: bool,
+        /// Resume an interrupted build from .tin_checkpoint.bin
+        #[arg(long, conflicts_with = "no_resume")]
+        resume: bool,
+        /// Start a fresh build ignoring cesium-tiler.toml resume = true
+        #[arg(long, conflicts_with = "resume")]
+        no_resume: bool,
+    },
+    /// Build an OGC 3D Tiles 1.1 pyramid (tileset.json + .glb) from any 3D vector dataset (.gpkg/.parquet/.fgb/.geojson/.shp).
+    Build3dtiles {
+        /// One or more input vector files or directories
+        #[arg(short, long, required = true, num_args = 1..)]
+        input: Vec<PathBuf>,
+        /// Output directory (for --format dir) or .sqlite archive path (defaults to `[paths].output_dir`)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Output storage format: dir (static files) or sqlite (single-file container)
+        #[arg(long, value_enum)]
+        format: Option<CliOutputFormat>,
+        /// Optional geographic clip bbox in EPSG:4326 degrees: "west,south,east,north"
+        #[arg(long)]
+        bbox: Option<String>,
+        /// Leaf quadtree zoom level (default: 14 => ~2.2 km x 1.6 km tiles at mid-latitudes)
+        #[arg(long)]
+        leaf_zoom: Option<u8>,
+        /// Number of multi-LOD levels with refine=ADD (default: 3)
+        #[arg(long)]
+        lod_levels: Option<u8>,
+        /// Foundation skirt depth (m) below ground elevation to avoid floating on steep slopes
+        #[arg(long)]
+        skirt_depth: Option<f64>,
+        /// Vertical datum policy: wgs84 (default, aligned with TIN terrain) or preserve
+        #[arg(long, value_enum)]
+        vertical_datum: Option<CliVerticalDatum>,
+        /// Optional GDAL geoid grid file or directory
+        #[arg(long)]
+        geoid_grid: Option<PathBuf>,
+        /// Constant vertical offset in meters added to object heights
+        #[arg(long)]
+        vertical_shift: Option<f64>,
+        /// Disable gzip compression on .glb tiles
+        #[arg(long, conflicts_with = "gzip")]
+        no_gzip: bool,
+        /// Force-enable gzip compression on .glb tiles (overrides cesium-tiler.toml)
+        #[arg(long, conflicts_with = "no_gzip")]
+        gzip: bool,
+        /// Only include primary building/tank layers (skip towers/pylons, bridges/dams, sports fields)
+        #[arg(long, conflicts_with = "include_extra")]
+        buildings_only: bool,
+        /// Include extra 3D layers (towers/pylons, bridges/dams, sports fields; overrides cesium-tiler.toml)
+        #[arg(long, conflicts_with = "buildings_only")]
+        include_extra: bool,
+        /// Parallel worker threads (default: nb_cores - 2)
+        #[arg(long)]
+        workers: Option<usize>,
+    },
+    /// Build a draped cadastral parcel vector-tile (MVT) tileset + searchable SQLite database from
+    /// PARCELLAIRE-EXPRESS / PCI `PARCELLE.SHP` (or any polygon parcel layer).
+    BuildCadastre {
+        /// One or more parcel vector files or directories (`PARCELLE.SHP`, `.gpkg`, `.fgb`, ...)
+        #[arg(short, long, required = true, num_args = 1..)]
+        input: Vec<PathBuf>,
+        /// Output .sqlite/.mbtiles path (for --format sqlite) or directory (for --format dir)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Output storage format: sqlite (single MBTiles-compatible container) or dir (DB + static tiles)
+        #[arg(long, value_enum)]
+        format: Option<CliOutputFormat>,
+        /// Optional geographic clip bbox in EPSG:4326 degrees: "west,south,east,north"
+        #[arg(long)]
+        bbox: Option<String>,
+        /// Minimum vector-tile zoom level (default: 0)
+        #[arg(long)]
+        min_zoom: Option<u8>,
+        /// Maximum vector-tile zoom level (default: 14)
+        #[arg(long)]
+        max_zoom: Option<u8>,
+        /// MVT simplification factor in tile units (default: 1.0)
+        #[arg(long)]
+        simplification: Option<f64>,
+        /// Maximum encoded MVT tile size in bytes (default: 2_000_000)
+        #[arg(long)]
+        max_tile_size: Option<u32>,
+        /// Disable gzip compression on MVT tiles (serve uncompressed)
+        #[arg(long, conflicts_with = "gzip")]
+        no_gzip: bool,
+        /// Force-enable gzip compression on MVT tiles (served with Content-Encoding: gzip)
+        #[arg(long, conflicts_with = "no_gzip")]
+        gzip: bool,
+        /// Build only the searchable SQLite database, skip MVT tile generation
+        #[arg(long)]
+        no_tiles: bool,
+        /// Parallel worker threads (reserved: GDAL handles its own internal threading)
+        #[arg(long)]
+        workers: Option<usize>,
+    },
+    /// Build a WebP/JPEG/PNG orthoimagery tile pyramid (MBTiles 1.3 or static TMS dir) from any GDAL rasters.
+    BuildImagery {
+        /// One or more input orthoimagery files or directories (GeoTIFF, JP2, COG, VRT; scanned recursively)
+        #[arg(short, long, required = true, num_args = 1..)]
+        input: Vec<PathBuf>,
+        /// Output directory (for --format dir) or .mbtiles/.sqlite archive path (defaults to `[paths].output_dir`)
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Output storage format: sqlite (MBTiles 1.3 container) or dir (static {z}/{x}/{y}.{ext} + tilemapresource.xml)
+        #[arg(long, value_enum)]
+        format: Option<CliOutputFormat>,
+        /// Encoded image tile format: webp (recommended), jpeg, or png
+        #[arg(long, value_enum)]
+        tile_format: Option<CliImageryFormat>,
+        /// Lossy encoding quality (1..=100, default: 82; ignored for PNG)
+        #[arg(long)]
+        quality: Option<u8>,
+        /// Tiling grid scheme: webmercator (EPSG:3857, default) or geodetic (EPSG:4326)
+        #[arg(long, value_enum)]
+        scheme: Option<CliImageryScheme>,
+        /// Override source CRS when input lacks an embedded SRS (e.g. "EPSG:2154")
+        #[arg(long)]
+        source_srs: Option<String>,
+        /// Disable systematic automatic VRT generation (requires a single input file or .vrt)
+        #[arg(long, conflicts_with = "auto_vrt")]
+        no_auto_vrt: bool,
+        /// Force-enable automatic VRT generation (overrides cesium-tiler.toml)
+        #[arg(long, conflicts_with = "no_auto_vrt")]
+        auto_vrt: bool,
+        /// Minimum zoom level (default: 0)
+        #[arg(long)]
+        min_zoom: Option<u8>,
+        /// Maximum zoom level (omit or 0 for automatic computation from raster resolution)
+        #[arg(long)]
+        max_zoom: Option<u8>,
+        /// Output tile edge size in pixels (256 standard, 512 hi-DPI)
+        #[arg(long)]
+        tile_size: Option<u32>,
+        /// Treat exact RGB (0,0,0) black pixels as transparent NoData collars
+        #[arg(long, conflicts_with = "no_nodata_black")]
+        nodata_black: bool,
+        /// Do not treat RGB (0,0,0) as transparent NoData (overrides cesium-tiler.toml)
+        #[arg(long, conflicts_with = "nodata_black")]
+        no_nodata_black: bool,
+        /// Parallel CPU encoding threads (default: nb_cores - 2)
+        #[arg(long)]
+        workers: Option<usize>,
+        /// Parallel GDAL reader threads (default: clamp(workers/2, 1, 4))
+        #[arg(long)]
+        gdal_readers: Option<usize>,
+        /// Run with low OS CPU + disk I/O priority (nice + ionice idle)
+        #[arg(long, conflicts_with = "no_low_priority")]
+        low_priority: bool,
+        /// Run with normal OS CPU + disk I/O priority (overrides cesium-tiler.toml)
+        #[arg(long, conflicts_with = "low_priority")]
+        no_low_priority: bool,
+        /// Resume an interrupted SQLite/MBTiles imagery build from already-written tiles
+        #[arg(long, conflicts_with = "no_resume")]
+        resume: bool,
+        /// Start a fresh imagery build ignoring cesium-tiler.toml resume = true
+        #[arg(long, conflicts_with = "resume")]
+        no_resume: bool,
+    },
+    /// Generate a realistic synthetic GeoTIFF DEM for testing.
+    GenerateTestDem {
+        /// Output GeoTIFF path
+        #[arg(short, long)]
+        output: PathBuf,
+        #[arg(long, default_value_t = 5.625)]
+        west: f64,
+        #[arg(long, default_value_t = 45.0)]
+        south: f64,
+        #[arg(long, default_value_t = 6.328125)]
+        east: f64,
+        #[arg(long, default_value_t = 45.703125)]
+        north: f64,
+        #[arg(long, default_value_t = 513)]
+        width: usize,
+        #[arg(long, default_value_t = 513)]
+        height: usize,
+    },
+    /// Inspect an encoded .terrain file, or a tile inside a SQLite archive (pass --tile z/x/y).
+    Inspect {
+        /// Path to a .terrain file or a .sqlite/.mbtiles archive
+        path: PathBuf,
+        /// Tile coordinate z/x/y when inspecting a SQLite archive (e.g. "12/2112/1536")
+        #[arg(long)]
+        tile: Option<String>,
+    },
+    /// Repair low-zoom (z <= 5) root tiles in an existing terrain SQLite archive for CesiumJS 3D mode.
+    RepairRoots {
+        /// Path to a terrain .sqlite/.mbtiles archive
+        path: PathBuf,
+    },
+    /// Show detected host hardware (CPU, RAM, wgpu GPUs, disk, geoids) and GDAL version.
+    Info,
+}
+
+fn load_effective_config(cli_config: Option<&Path>, no_config: bool) -> Result<TinConfig> {
+    if no_config {
+        return Ok(TinConfig::default());
+    }
+    if let Some(p) = cli_config {
+        let cfg = TinConfig::load_file(p)?;
+        log::info!(
+            "Loaded configuration from '{}' (CLI flags override file values)",
+            p.display()
+        );
+        return Ok(cfg);
+    }
+    let default_path = Path::new("cesium-tiler.toml");
+    if default_path.exists() {
+        let cfg = TinConfig::load_file(default_path)?;
+        log::info!(
+            "Auto-loaded configuration from './cesium-tiler.toml' (CLI flags override file values)"
+        );
+        return Ok(cfg);
+    }
+    let legacy_path = Path::new("tin.toml");
+    if legacy_path.exists() {
+        let cfg = TinConfig::load_file(legacy_path)?;
+        log::info!(
+            "Auto-loaded legacy configuration from './tin.toml' (rename to './cesium-tiler.toml')"
+        );
+        return Ok(cfg);
+    }
+    Ok(TinConfig::default())
+}
+
+fn resolve_geoid_grid(cli: Option<PathBuf>, cfg: Option<&str>) -> Option<PathBuf> {
+    if cli.is_some() {
+        return cli;
+    }
+    let p = PathBuf::from(cfg?.trim());
+    if p.as_os_str().is_empty() {
+        return None;
+    }
+    if !p.exists() {
+        log::warn!(
+            "Configured geoid_grid '{}' does not exist; falling back to auto-discovery / built-in model.",
+            p.display()
+        );
+        return None;
+    }
+    if p.is_dir() && std::fs::read_dir(&p).map(|mut d| d.next().is_none()).unwrap_or(true) {
+        log::warn!(
+            "Configured geoid_grid directory '{}' is empty; falling back to auto-discovery / built-in model.",
+            p.display()
+        );
+        return None;
+    }
+    Some(p)
+}
+
+fn resolve_bool_override(enable: bool, disable: bool, base: bool) -> bool {
+    if enable {
+        true
+    } else if disable {
+        false
+    } else {
+        base
+    }
+}
+
+fn resolve_output_format(
+    cli_format: Option<CliOutputFormat>,
+    cfg: &TinConfig,
+    output: &Path,
+) -> OutputFormat {
+    match cli_format {
+        Some(CliOutputFormat::Sqlite) => OutputFormat::Sqlite,
+        Some(CliOutputFormat::Dir) => OutputFormat::Dir,
+        None => {
+            let has_sqlite_ext = output.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                e.eq_ignore_ascii_case("sqlite")
+                    || e.eq_ignore_ascii_case("mbtiles")
+                    || e.eq_ignore_ascii_case("db")
+            });
+            if has_sqlite_ext || cfg.format.eq_ignore_ascii_case("sqlite") {
+                OutputFormat::Sqlite
+            } else {
+                OutputFormat::Dir
+            }
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    let cli = Cli::parse();
+
+    match cli.command {
+        Commands::Init {
+            output,
+            profile,
+            non_interactive,
+        } => {
+            let preset = profile.map(|p| match p {
+                CliResourceProfile::Workstation => ResourceProfile::Workstation,
+                CliResourceProfile::Balanced => ResourceProfile::Balanced,
+                CliResourceProfile::Dedicated => ResourceProfile::Dedicated,
+            });
+            run_init_wizard(&output, preset, non_interactive)?;
+        }
+        Commands::RepairRoots { path } => {
+            let n = repair_low_zoom_sqlite(&path)?;
+            println!(
+                "Repaired {n} low-zoom (z <= 5) tiles in '{}' for CesiumJS 3D mode.",
+                path.display()
+            );
+        }
+        Commands::Info => {
+            let hw = HardwareProfile::detect(Path::new("."));
+            hw.print_report();
+        }
+        Commands::Build3dtiles {
+            input,
+            output,
+            format,
+            bbox,
+            leaf_zoom,
+            lod_levels,
+            skirt_depth,
+            vertical_datum,
+            geoid_grid,
+            vertical_shift,
+            no_gzip,
+            gzip,
+            buildings_only,
+            include_extra,
+            workers,
+        } => {
+            let file_cfg = load_effective_config(cli.config.as_deref(), cli.no_config)?;
+            let parsed_bbox = if let Some(s) = bbox {
+                let nums: Vec<f64> = s
+                    .split(',')
+                    .map(|p| p.trim().parse::<f64>())
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                if nums.len() != 4 {
+                    return Err(anyhow!(
+                        "--bbox expects 4 comma-separated floats: west,south,east,north"
+                    ));
+                }
+                Some(GeoBounds::new(nums[0], nums[1], nums[2], nums[3]))
+            } else {
+                None
+            };
+            let resolved_output = resolve_output_path(output, &file_cfg, "tiles3d");
+            let output_format = resolve_output_format(format, &file_cfg, &resolved_output);
+            let apply_wgs84 = match vertical_datum {
+                Some(CliVerticalDatum::Wgs84) => true,
+                Some(CliVerticalDatum::Preserve) => false,
+                None => !file_cfg
+                    .tiles3d_vertical_datum
+                    .eq_ignore_ascii_case("preserve"),
+            };
+            let eff_geoid = resolve_geoid_grid(geoid_grid, file_cfg.geoid_grid.as_deref());
+            let eff_gzip = resolve_bool_override(gzip, no_gzip, file_cfg.tiles3d_gzip);
+            let eff_buildings_only =
+                resolve_bool_override(buildings_only, include_extra, file_cfg.buildings_only);
+
+            let cfg = Tiles3dConfig {
+                inputs: input,
+                output: resolved_output,
+                output_format,
+                bbox: parsed_bbox,
+                leaf_zoom: leaf_zoom.unwrap_or(file_cfg.leaf_zoom),
+                lod_levels: lod_levels.unwrap_or(file_cfg.lod_levels),
+                skirt_depth_m: skirt_depth.unwrap_or(file_cfg.skirt_depth),
+                apply_wgs84_geoid: apply_wgs84,
+                geoid_grid: eff_geoid,
+                vertical_shift: vertical_shift.unwrap_or(file_cfg.tiles3d_vertical_shift),
+                gzip: eff_gzip,
+                include_extra: !eff_buildings_only,
+                field_map: Default::default(),
+                workers: workers.or(file_cfg.workers),
+            };
+            let stats = build_3dtiles_pyramid(&cfg)?;
+            println!(
+                "3D Tiles 1.1 complete in {:.3} s: {} features -> {} tiles ({} tris, {:.1} MiB)",
+                stats.elapsed_secs,
+                stats.buildings_processed,
+                stats.tiles_written,
+                stats.total_triangles,
+                stats.total_bytes as f64 / (1024.0 * 1024.0)
+            );
+            if let Some(ref g) = stats.geoid_info {
+                println!("  Geoid:  {g}");
+            }
+            println!(
+                "  Bounds: [{:.4}, {:.4}, {:.4}, {:.4}]",
+                stats.bounds.west, stats.bounds.south, stats.bounds.east, stats.bounds.north
+            );
+        }
+        Commands::BuildCadastre {
+            input,
+            output,
+            format,
+            bbox,
+            min_zoom,
+            max_zoom,
+            simplification,
+            max_tile_size,
+            no_gzip,
+            gzip,
+            no_tiles,
+            workers,
+        } => {
+            let file_cfg = load_effective_config(cli.config.as_deref(), cli.no_config)?;
+            let parsed_bbox = if let Some(s) = bbox {
+                let nums: Vec<f64> = s
+                    .split(',')
+                    .map(|p| p.trim().parse::<f64>())
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                if nums.len() != 4 {
+                    return Err(anyhow!(
+                        "--bbox expects 4 comma-separated floats: west,south,east,north"
+                    ));
+                }
+                Some(GeoBounds::new(nums[0], nums[1], nums[2], nums[3]))
+            } else {
+                None
+            };
+            let resolved_output = resolve_output_path(output, &file_cfg, "cadastre");
+            let output_format = resolve_output_format(format, &file_cfg, &resolved_output);
+            let eff_gzip = resolve_bool_override(gzip, no_gzip, true);
+
+            let cfg = CadastreConfig {
+                inputs: input,
+                output: resolved_output,
+                output_format,
+                build_tiles: !no_tiles,
+                bbox: parsed_bbox,
+                min_zoom: min_zoom.unwrap_or(0),
+                max_zoom: max_zoom.unwrap_or(14),
+                simplification: simplification.unwrap_or(1.0),
+                max_tile_size: max_tile_size.unwrap_or(2_000_000),
+                gzip: eff_gzip,
+                workers: workers.or(file_cfg.workers),
+            };
+            let stats = build_cadastre(&cfg)?;
+            println!(
+                "Cadastre complete in {:.3} s: {} parcelles from {} file(s) -> {} MVT tiles ({:.1} MiB)",
+                stats.elapsed_secs,
+                stats.parcelles,
+                stats.files_read,
+                stats.tiles_written,
+                stats.tile_bytes as f64 / (1024.0 * 1024.0)
+            );
+            if let Some(ref err) = stats.tiles_error {
+                println!("  WARNING: MVT generation failed: {err}");
+            }
+            println!("  Database: {}", stats.database_path.display());
+            if let Some(ref t) = stats.tiles_path {
+                println!("  Tiles:    {}", t.display());
+            }
+            println!(
+                "  Bounds:   [{:.4}, {:.4}, {:.4}, {:.4}]",
+                stats.bounds.west, stats.bounds.south, stats.bounds.east, stats.bounds.north
+            );
+        }
+        Commands::BuildImagery {
+            input,
+            output,
+            format,
+            tile_format,
+            quality,
+            scheme,
+            source_srs,
+            no_auto_vrt,
+            auto_vrt,
+            min_zoom,
+            max_zoom,
+            tile_size,
+            nodata_black,
+            no_nodata_black,
+            workers,
+            gdal_readers,
+            low_priority,
+            no_low_priority,
+            resume,
+            no_resume,
+        } => {
+            let file_cfg = load_effective_config(cli.config.as_deref(), cli.no_config)?;
+            let cancel_flag = Arc::new(AtomicBool::new(false));
+            let cf_clone = Arc::clone(&cancel_flag);
+            let _ = ctrlc::set_handler(move || {
+                if !cf_clone.swap(true, Ordering::SeqCst) {
+                    eprintln!(
+                        "\n[Ctrl-C] Graceful imagery shutdown requested: flushing current block..."
+                    );
+                }
+            });
+
+            let resolved_output = resolve_output_path(output, &file_cfg, "imagery");
+            let output_format = resolve_output_format(format, &file_cfg, &resolved_output);
+            let eff_auto_vrt = resolve_bool_override(auto_vrt, no_auto_vrt, file_cfg.auto_vrt);
+            let eff_nodata_black = resolve_bool_override(
+                nodata_black,
+                no_nodata_black,
+                file_cfg.imagery_nodata_black,
+            );
+            let eff_low_priority =
+                resolve_bool_override(low_priority, no_low_priority, file_cfg.low_priority);
+            let eff_resume = resolve_bool_override(resume, no_resume, file_cfg.resume);
+            let eff_tile_format = match tile_format {
+                Some(CliImageryFormat::Webp) => ImageryTileFormat::Webp,
+                Some(CliImageryFormat::Jpeg) => ImageryTileFormat::Jpeg,
+                Some(CliImageryFormat::Png) => ImageryTileFormat::Png,
+                None => match file_cfg.imagery_tile_format.to_ascii_lowercase().as_str() {
+                    "jpeg" | "jpg" => ImageryTileFormat::Jpeg,
+                    "png" => ImageryTileFormat::Png,
+                    _ => ImageryTileFormat::Webp,
+                },
+            };
+            let eff_scheme = match scheme {
+                Some(CliImageryScheme::Webmercator) => ImageryScheme::WebMercator,
+                Some(CliImageryScheme::Geodetic) => ImageryScheme::Geodetic,
+                None => {
+                    if file_cfg
+                        .imagery_scheme
+                        .eq_ignore_ascii_case("geodetic")
+                    {
+                        ImageryScheme::Geodetic
+                    } else {
+                        ImageryScheme::WebMercator
+                    }
+                }
+            };
+            let eff_max_zoom = match max_zoom {
+                Some(0) => None,
+                Some(z) => Some(z),
+                None => file_cfg.imagery_max_zoom,
+            };
+            let eff_tile_size = tile_size.unwrap_or(file_cfg.imagery_tile_size);
+
+            let cfg = ImageryConfig {
+                inputs: input,
+                output: resolved_output,
+                output_format,
+                tile_format: eff_tile_format,
+                quality: quality.unwrap_or(file_cfg.imagery_quality).clamp(1, 100),
+                scheme: eff_scheme,
+                source_srs,
+                auto_vrt: eff_auto_vrt,
+                min_zoom: min_zoom.unwrap_or(file_cfg.imagery_min_zoom),
+                max_zoom: eff_max_zoom,
+                tile_size: if eff_tile_size >= 512 { 512 } else { 256 },
+                nodata_rgb: if eff_nodata_black {
+                    Some([0, 0, 0])
+                } else {
+                    None
+                },
+                workers: workers.or(file_cfg.workers),
+                gdal_readers: gdal_readers.or(file_cfg.gdal_readers),
+                low_priority: eff_low_priority,
+                resume: eff_resume,
+                cancel_flag: Some(cancel_flag),
+            };
+
+            let stats = build_imagery_pyramid(&cfg)?;
+            if stats.interrupted {
+                println!(
+                    "Imagery pyramid paused cleanly in {:.3} s ({} tiles saved, {:.1} MiB). Re-run with --resume.",
+                    stats.elapsed_secs,
+                    stats.total_tiles,
+                    stats.total_bytes as f64 / (1024.0 * 1024.0)
+                );
+            } else {
+                println!(
+                    "Imagery pyramid complete in {:.3} s: {} tiles ({:.1} MiB, {:.0} tiles/s)",
+                    stats.elapsed_secs,
+                    stats.total_tiles,
+                    stats.total_bytes as f64 / (1024.0 * 1024.0),
+                    stats.total_tiles as f64 / stats.elapsed_secs.max(1e-6)
+                );
+            }
+            println!(
+                "  Format : {} | Scheme: {} | Zooms: {}..={}",
+                stats.tile_format.ext(),
+                stats.scheme.epsg(),
+                stats.min_zoom,
+                stats.max_zoom
+            );
+            println!(
+                "  Bounds : [{:.4}, {:.4}, {:.4}, {:.4}]",
+                stats.bounds.west, stats.bounds.south, stats.bounds.east, stats.bounds.north
+            );
+            for lvl in &stats.levels {
+                println!(
+                    "  z={:2}: {:7} tiles | {:10.1} KiB",
+                    lvl.zoom,
+                    lvl.tiles_written,
+                    lvl.total_bytes as f64 / 1024.0
+                );
+            }
+        }
+        Commands::GenerateTestDem {
+            output,
+            west,
+            south,
+            east,
+            north,
+            width,
+            height,
+        } => {
+            let bounds = GeoBounds::new(west, south, east, north);
+            create_synthetic_dem_geotiff(&output, bounds, width, height)?;
+            println!(
+                "Generated synthetic GeoTIFF '{}' ({}x{}, bounds=[{}, {}, {}, {}])",
+                output.display(),
+                width,
+                height,
+                west,
+                south,
+                east,
+                north
+            );
+        }
+        Commands::Inspect { path, tile } => {
+            let bytes = if let Some(coord_str) = tile {
+                let mut parts = coord_str.split('/');
+                let z: u8 = parts
+                    .next()
+                    .ok_or_else(|| anyhow!("Expected --tile z/x/y"))?
+                    .parse()?;
+                let x: u32 = parts
+                    .next()
+                    .ok_or_else(|| anyhow!("Expected --tile z/x/y"))?
+                    .parse()?;
+                let y: u32 = parts
+                    .next()
+                    .ok_or_else(|| anyhow!("Expected --tile z/x/y"))?
+                    .parse()?;
+                let reader = SqliteTileReader::open(&path)?;
+                reader
+                    .get_tile(z, x, y)
+                    .ok_or_else(|| anyhow!("Tile {z}/{x}/{y} not found in '{}'", path.display()))?
+            } else {
+                std::fs::read(&path)?
+            };
+
+            let mesh = decode_quantized_mesh(&bytes)?;
+            println!("Source: {} ({} bytes)", path.display(), bytes.len());
+            println!("  Header center (ECEF):   {:?}", mesh.header.center);
+            println!(
+                "  Height min / max (m):   {:.2} / {:.2}",
+                mesh.header.minimum_height, mesh.header.maximum_height
+            );
+            println!(
+                "  Bounding sphere radius: {:.2} m",
+                mesh.header.bounding_sphere_radius
+            );
+            println!(
+                "  Horizon occlusion pt:   {:?}",
+                mesh.header.horizon_occlusion_point
+            );
+            println!("  Vertices:               {}", mesh.u.len());
+            println!("  Triangles:              {}", mesh.indices.len() / 3);
+            println!(
+                "  Edge counts (W/S/E/N):  {}/{}/{}/{}",
+                mesh.west_indices.len(),
+                mesh.south_indices.len(),
+                mesh.east_indices.len(),
+                mesh.north_indices.len()
+            );
+            println!(
+                "  Oct-vertex normals:     {}",
+                mesh.oct_normals
+                    .as_ref()
+                    .map(|n| format!("present ({})", n.len()))
+                    .unwrap_or_else(|| "none".to_string())
+            );
+            println!(
+                "  Watermask (ext 2):      {}",
+                match &mesh.watermask {
+                    None => "none".to_string(),
+                    Some(WatermaskPayload::Uniform(0)) => "uniform land (1 byte)".to_string(),
+                    Some(WatermaskPayload::Uniform(255)) => "uniform water (1 byte)".to_string(),
+                    Some(WatermaskPayload::Uniform(v)) => format!("uniform ({v})"),
+                    Some(WatermaskPayload::Grid256(_)) => "256x256 coastline mask".to_string(),
+                }
+            );
+            println!(
+                "  Metadata (ext 4):       {}",
+                match &mesh.metadata_json {
+                    None => "none".to_string(),
+                    Some(j) => {
+                        if j.len() > 140 {
+                            format!("present ({} bytes): {}...", j.len(), &j[..140])
+                        } else {
+                            format!("present ({} bytes): {}", j.len(), j)
+                        }
+                    }
+                }
+            );
+        }
+        Commands::Build {
+            input,
+            output,
+            format,
+            source_srs,
+            no_auto_vrt,
+            auto_vrt,
+            min_zoom,
+            max_zoom,
+            max_error,
+            error_mode,
+            feature_d2_abs,
+            feature_d2_slope,
+            adaptive_borders,
+            force_borders,
+            vertical_datum,
+            geoid_grid,
+            vertical_shift,
+            watermask_below,
+            watermask_vector,
+            metadata_availability,
+            no_normals,
+            normals,
+            no_gzip,
+            gzip,
+            gzip_level,
+            batch_size,
+            workers,
+            gdal_readers,
+            low_priority,
+            no_low_priority,
+            gpu_yield_ms,
+            gpu_adapter,
+            cpu_only,
+            gpu,
+            resume,
+            no_resume,
+        } => {
+            let file_cfg = load_effective_config(cli.config.as_deref(), cli.no_config)?;
+            let cancel_flag = Arc::new(AtomicBool::new(false));
+            let cf_clone = Arc::clone(&cancel_flag);
+            let _ = ctrlc::set_handler(move || {
+                if !cf_clone.swap(true, Ordering::SeqCst) {
+                    eprintln!(
+                        "\n[Ctrl-C] Graceful shutdown in progress: finishing current super-tile and saving checkpoint..."
+                    );
+                }
+            });
+
+            let resolved_output = resolve_output_path(output, &file_cfg, "terrain");
+            let output_format = resolve_output_format(format, &file_cfg, &resolved_output);
+
+            let eff_auto_vrt = resolve_bool_override(auto_vrt, no_auto_vrt, file_cfg.auto_vrt);
+            let eff_adaptive_borders =
+                resolve_bool_override(adaptive_borders, force_borders, file_cfg.adaptive_borders);
+            let eff_normals = resolve_bool_override(normals, no_normals, file_cfg.include_normals);
+            let eff_gzip = resolve_bool_override(gzip, no_gzip, file_cfg.gzip);
+            let eff_low_priority =
+                resolve_bool_override(low_priority, no_low_priority, file_cfg.low_priority);
+            let eff_cpu_only = resolve_bool_override(cpu_only, gpu, file_cfg.cpu_only);
+            let eff_resume = resolve_bool_override(resume, no_resume, file_cfg.resume);
+
+            let eff_max_zoom = match max_zoom {
+                Some(0) => None,
+                Some(z) => Some(z),
+                None => file_cfg.max_zoom,
+            };
+            let eff_meta_avail = match metadata_availability {
+                Some(0) => None,
+                Some(v) => Some(v),
+                None => file_cfg.metadata_availability,
+            };
+            let eff_error_mode = match error_mode {
+                Some(CliErrorMode::Max) => ErrorMode::Max,
+                Some(CliErrorMode::Strict) => ErrorMode::Strict,
+                None => {
+                    if file_cfg.error_mode.eq_ignore_ascii_case("strict") {
+                        ErrorMode::Strict
+                    } else {
+                        ErrorMode::Max
+                    }
+                }
+            };
+            let eff_vertical_datum = match vertical_datum {
+                Some(CliVerticalDatum::Preserve) => VerticalDatumMode::Preserve,
+                Some(CliVerticalDatum::Wgs84) => VerticalDatumMode::Wgs84,
+                None => {
+                    if file_cfg.vertical_datum.eq_ignore_ascii_case("preserve") {
+                        VerticalDatumMode::Preserve
+                    } else {
+                        VerticalDatumMode::Wgs84
+                    }
+                }
+            };
+            let eff_geoid = resolve_geoid_grid(geoid_grid, file_cfg.geoid_grid.as_deref());
+            let eff_wm_vec =
+                watermask_vector.or_else(|| file_cfg.watermask_vector.clone().map(PathBuf::from));
+
+            let cfg = PyramidConfig {
+                inputs: input,
+                auto_vrt: eff_auto_vrt,
+                output_dir: resolved_output,
+                output_format,
+                source_srs,
+                min_zoom: min_zoom.unwrap_or(file_cfg.min_zoom),
+                max_zoom: eff_max_zoom,
+                max_error_base: max_error.unwrap_or(file_cfg.max_error),
+                error_mode: eff_error_mode,
+                feature_d2_abs: feature_d2_abs.unwrap_or(file_cfg.feature_d2_abs),
+                feature_d2_slope: feature_d2_slope.unwrap_or(file_cfg.feature_d2_slope),
+                force_borders: !eff_adaptive_borders,
+                vertical_datum: eff_vertical_datum,
+                geoid_grid: eff_geoid,
+                vertical_shift: vertical_shift.unwrap_or(file_cfg.vertical_shift),
+                nodata_fill: 0.0,
+                include_normals: eff_normals,
+                watermask_below: watermask_below.or(file_cfg.watermask_below),
+                watermask_vector: eff_wm_vec,
+                metadata_availability: eff_meta_avail,
+                gzip: eff_gzip,
+                gzip_level: gzip_level.unwrap_or(file_cfg.gzip_level).clamp(1, 12),
+                batch_size: batch_size.unwrap_or(file_cfg.batch_size),
+                workers: workers.or(file_cfg.workers),
+                gdal_readers: gdal_readers.or(file_cfg.gdal_readers),
+                low_priority: eff_low_priority,
+                gpu_yield_ms: gpu_yield_ms.unwrap_or(file_cfg.gpu_yield_ms),
+                cpu_only: eff_cpu_only,
+                gpu_adapter: gpu_adapter.or(file_cfg.gpu_adapter),
+                resume: eff_resume,
+                cancel_flag: Some(cancel_flag),
+            };
+
+            let stats = build_pyramid(&cfg)?;
+            let total_tiles: u64 = stats.levels.iter().map(|l| l.tiles_written).sum();
+            if stats.interrupted {
+                println!(
+                    "Build paused cleanly at super-tile {}/{} in {:.3} s ({} tiles saved). Re-run with --resume.",
+                    stats.completed_supertiles,
+                    stats.total_supertiles,
+                    stats.elapsed_secs,
+                    total_tiles
+                );
+            } else {
+                println!(
+                    "Pyramid complete in {:.3} s ({} tiles, {:.0} tiles/s, FIFO peak={} slots)",
+                    stats.elapsed_secs,
+                    total_tiles,
+                    total_tiles as f64 / stats.elapsed_secs.max(1e-6),
+                    stats.peak_fifo_tiles
+                );
+            }
+            println!(
+                "  VRT:     {} ({} unique rasters, CRS={:?})",
+                stats.vrt.vrt_path.display(),
+                stats.vrt.unique_files,
+                stats.vrt.srs_groups
+            );
+            println!("  Backend: {}", stats.backend);
+            if let Some(ref g) = stats.geoid_info {
+                println!("  Geoid:   {g}");
+            }
+            if let Some(m) = stats.metadata_availability {
+                println!("  Ext 4:   metadataAvailability={m}");
+            }
+            println!("  Zooms:   {}..={}", stats.min_zoom, stats.max_zoom);
+            for lvl in &stats.levels {
+                println!(
+                    "  z={:2}: {:6} tiles | {:9} verts | {:10} tris | {:9.1} KiB | E={:.2} m",
+                    lvl.zoom,
+                    lvl.tiles_written,
+                    lvl.total_vertices,
+                    lvl.total_triangles,
+                    lvl.total_bytes as f64 / 1024.0,
+                    lvl.error_threshold
+                );
+            }
+        }
+    }
+
+    Ok(())
+}

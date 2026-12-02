@@ -1,0 +1,21 @@
+[package]
+name = "cesium-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Standalone zero-dependency SQLite/MBTiles to static quantized-mesh-1.0 / 3D Tiles 1.1 pyramid exporter (no GDAL, no external SQLite)"
+readme = "../../README.md"
+keywords = ["cesium", "quantized-mesh", "3d-tiles", "mbtiles", "sqlite"]
+categories = ["command-line-utilities", "science::geo"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+ctrlc.workspace = true
+env_logger.workspace = true
+flate2.workspace = true
+hex = "0.4"
+log.workspace = true
+rayon.workspace = true
+rusqlite.workspace = true

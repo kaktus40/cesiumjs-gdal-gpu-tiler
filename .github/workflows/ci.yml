@@ -1,0 +1,144 @@
+name: CI — Build & Test
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  lint-linux:
+    name: Format & Clippy (Linux x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native dependencies (GDAL, libdeflate, SQLite, Clang)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgdal-dev libdeflate-dev libsqlite3-dev libclang-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (default features + libdeflate)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Check pure-Rust fallback (--no-default-features)
+        run: cargo check --workspace --no-default-features
+
+      - name: Check Rustdoc API documentation (Javadoc equivalent)
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
+
+  test-unix:
+    name: Test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-24.04
+          - name: Linux ARM64
+            os: ubuntu-24.04-arm
+          - name: macOS Apple Silicon (ARM64)
+            os: macos-14
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgdal-dev libdeflate-dev libsqlite3-dev libclang-dev pkg-config
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install gdal libdeflate sqlite3
+          echo "LIBDEFLATE_LIB_DIR=$(brew --prefix libdeflate)/lib" >> "$GITHUB_ENV"
+          echo "GDAL_HOME=$(brew --prefix gdal)" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$(brew --prefix gdal)/lib/pkgconfig:$(brew --prefix sqlite3)/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests (default + libdeflate)
+        run: cargo test --workspace --lib
+
+      - name: Run unit tests (pure-Rust flate2 fallback)
+        run: cargo test -p cesium-tiler-core --no-default-features --lib
+
+      - name: Run CPU integration tests
+        run: |
+          cargo test --test phase0_validation -- --skip gpu_vs_cpu_bit_exact_parity_and_vram_reduce --skip wgs84_geoid_and_extension4_metadata_and_gpu_pingpong
+
+      - name: Verify release builds & CLI smoke tests (cesium-tiler, cesium-viewer, cesium-export)
+        run: |
+          cargo build --release --workspace
+          ./target/release/cesium-tiler --version
+          ./target/release/cesium-tiler info
+          ./target/release/cesium-tiler init --non-interactive -o /tmp/ci_cesium_tiler.toml
+          ./target/release/cesium-viewer --version
+          ./target/release/cesium-export --version
+
+  test-windows:
+    name: Test (Windows x86_64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup conda-forge toolchain (GDAL, libdeflate, SQLite, Clang)
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: tin-build
+          create-args: >-
+            -c conda-forge
+            gdal
+            libgdal-arrow-parquet
+            libdeflate
+            sqlite
+            libclang
+            pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Configure Windows FFI environment
+        run: |
+          PREFIX_WIN="$(cygpath -w "$CONDA_PREFIX")"
+          echo "GDAL_HOME=${PREFIX_WIN}\\Library" >> "$GITHUB_ENV"
+          echo "GDAL_INCLUDE_DIR=${PREFIX_WIN}\\Library\\include" >> "$GITHUB_ENV"
+          echo "GDAL_LIB_DIR=${PREFIX_WIN}\\Library\\lib" >> "$GITHUB_ENV"
+          echo "LIBDEFLATE_LIB_DIR=${PREFIX_WIN}\\Library\\lib" >> "$GITHUB_ENV"
+          echo "LIBDEFLATE_LIB_NAME=deflate" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=${PREFIX_WIN}\\Library\\bin" >> "$GITHUB_ENV"
+          echo "SQLITE3_LIB_DIR=${PREFIX_WIN}\\Library\\lib" >> "$GITHUB_ENV"
+          echo "SQLITE3_INCLUDE_DIR=${PREFIX_WIN}\\Library\\include" >> "$GITHUB_ENV"
+          echo "PROJ_DATA=${PREFIX_WIN}\\Library\\share\\proj" >> "$GITHUB_ENV"
+          echo "${PREFIX_WIN}\\Library\\bin" >> "$GITHUB_PATH"
+
+      - name: Run unit tests & build release binaries
+        run: |
+          cargo test --workspace --lib
+          cargo build --release --workspace
+          ./target/release/cesium-tiler.exe --version
+          ./target/release/cesium-export.exe --version
+          ./target/release/cesium-viewer.exe --version

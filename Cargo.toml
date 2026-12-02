@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cesium-tiler-core",
+    "crates/cesium-tiler",
+    "crates/cesium-export",
+    "crates/cesium-viewer",
+    "crates/cesium-ign-downloader",
+    "script/enrich_3dtiles_premium",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/OWNER/cesiumjs-gdal-gpu-tiler"
+description = "GPGPU-first GDAL to CesiumJS quantized-mesh-1.0 terrain & OGC 3D Tiles 1.1 tiling engine"
+
+[workspace.dependencies]
+anyhow = "1"
+arrow = { version = "53", features = ["default"] }
+bytemuck = { version = "1.21", features = ["derive"] }
+clap = { version = "4.5", features = ["derive"] }
+ctrlc = "3.4"
+env_logger = "0.11"
+flate2 = "1"
+gdal-sys = { version = "0.12", features = ["bindgen"] }
+libc = "0.2"
+log = "0.4"
+parquet = { version = "53", features = ["arrow"] }
+pollster = "0.4"
+rayon = "1.10"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+wgpu = "24"

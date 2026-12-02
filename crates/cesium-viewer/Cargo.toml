@@ -1,0 +1,17 @@
+[package]
+name = "cesium-viewer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Standalone zero-dependency HTTP/1.1 test & CesiumJS visualization server for quantized-mesh-1.0 & OGC 3D Tiles 1.1"
+readme = "../../README.md"
+keywords = ["cesium", "cesiumjs", "quantized-mesh", "3d-tiles", "http-server"]
+categories = ["command-line-utilities", "science::geo"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+env_logger.workspace = true
+log.workspace = true
+rusqlite.workspace = true

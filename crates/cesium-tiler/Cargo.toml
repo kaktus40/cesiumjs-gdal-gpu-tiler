@@ -1,0 +1,23 @@
+[package]
+name = "cesium-tiler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description.workspace = true
+readme = "../../README.md"
+keywords = ["cesium", "quantized-mesh", "3d-tiles", "gdal", "wgpu"]
+categories = ["command-line-utilities", "science::geo"]
+
+[features]
+default = ["libdeflate"]
+libdeflate = ["cesium-tiler-core/libdeflate"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+ctrlc.workspace = true
+env_logger.workspace = true
+libc.workspace = true
+log.workspace = true
+cesium-tiler-core = { version = "0.1.0", path = "../cesium-tiler-core", default-features = false }

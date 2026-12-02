@@ -1,0 +1,244 @@
+name: Release — Multi-Platform Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v0.1.0) when triggered manually"
+        required: false
+        default: "v0.1.0-dev"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.artifact_name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact_name: linux-x86_64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+            cargo_flags: ""
+          - artifact_name: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: tar.gz
+            cargo_flags: ""
+          - artifact_name: macos-arm64
+            os: macos-14
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            cargo_flags: ""
+          - artifact_name: macos-x86_64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            archive: tar.gz
+            cargo_flags: ""
+          - artifact_name: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            cargo_flags: ""
+          - artifact_name: windows-arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            archive: zip
+            cargo_flags: "--no-default-features"
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release version tag
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${{ github.event.inputs.tag || 'v0.1.0-dev' }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      # --- Linux x86_64 & Linux ARM64 ---
+      - name: Install native dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgdal-dev libdeflate-dev libsqlite3-dev libclang-dev pkg-config
+
+      # --- macOS Apple Silicon (ARM64) & Intel (x86_64) ---
+      - name: Install native dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install gdal libdeflate sqlite3
+          echo "LIBDEFLATE_LIB_DIR=$(brew --prefix libdeflate)/lib" >> "$GITHUB_ENV"
+          echo "GDAL_HOME=$(brew --prefix gdal)" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$(brew --prefix gdal)/lib/pkgconfig:$(brew --prefix sqlite3)/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+
+      # --- Windows x86_64 (conda-forge prebuilt GDAL + Parquet + libdeflate + SQLite) ---
+      - name: Setup conda-forge (Windows x86_64)
+        if: matrix.artifact_name == 'windows-x86_64'
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: tin-release
+          create-args: >-
+            -c conda-forge
+            gdal
+            libgdal-arrow-parquet
+            libdeflate
+            sqlite
+            libclang
+            pkg-config
+
+      - name: Configure Windows x86_64 FFI env
+        if: matrix.artifact_name == 'windows-x86_64'
+        shell: bash -el {0}
+        run: |
+          PREFIX_WIN="$(cygpath -w "$CONDA_PREFIX")"
+          echo "GDAL_HOME=${PREFIX_WIN}\\Library" >> "$GITHUB_ENV"
+          echo "GDAL_INCLUDE_DIR=${PREFIX_WIN}\\Library\\include" >> "$GITHUB_ENV"
+          echo "GDAL_LIB_DIR=${PREFIX_WIN}\\Library\\lib" >> "$GITHUB_ENV"
+          echo "LIBDEFLATE_LIB_DIR=${PREFIX_WIN}\\Library\\lib" >> "$GITHUB_ENV"
+          echo "LIBDEFLATE_LIB_NAME=deflate" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=${PREFIX_WIN}\\Library\\bin" >> "$GITHUB_ENV"
+          echo "SQLITE3_LIB_DIR=${PREFIX_WIN}\\Library\\lib" >> "$GITHUB_ENV"
+          echo "SQLITE3_INCLUDE_DIR=${PREFIX_WIN}\\Library\\include" >> "$GITHUB_ENV"
+          echo "BUNDLE_LIB_BIN=${PREFIX_WIN}\\Library\\bin" >> "$GITHUB_ENV"
+          echo "BUNDLE_PROJ_SHARE=${PREFIX_WIN}\\Library\\share\\proj" >> "$GITHUB_ENV"
+          echo "BUNDLE_GDAL_SHARE=${PREFIX_WIN}\\Library\\share\\gdal" >> "$GITHUB_ENV"
+          echo "${PREFIX_WIN}\\Library\\bin" >> "$GITHUB_PATH"
+
+      # --- Windows ARM64 (vcpkg arm64-windows) ---
+      - name: Install dependencies via vcpkg (Windows ARM64)
+        if: matrix.artifact_name == 'windows-arm64'
+        shell: pwsh
+        run: |
+          $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
+          & "$vcpkgRoot\vcpkg.exe" install gdal:arm64-windows sqlite3:arm64-windows
+          $inst = "$vcpkgRoot\installed\arm64-windows"
+          "GDAL_HOME=$inst" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "GDAL_INCLUDE_DIR=$inst\include" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "GDAL_LIB_DIR=$inst\lib" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "SQLITE3_LIB_DIR=$inst\lib" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "SQLITE3_INCLUDE_DIR=$inst\include" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "BUNDLE_LIB_BIN=$inst\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "BUNDLE_PROJ_SHARE=$inst\share\proj" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "BUNDLE_GDAL_SHARE=$inst\share\gdal" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$inst\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.artifact_name }}
+
+      - name: "Build all binaries (--release: cesium-tiler, cesium-viewer, cesium-export)"
+        shell: bash
+        run: |
+          cargo build --release --target ${{ matrix.target }} --bin cesium-tiler ${{ matrix.cargo_flags }}
+          cargo build --release --target ${{ matrix.target }} --bin cesium-viewer --bin cesium-export
+
+      - name: Package archive (Unix tar.gz)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          STAGE="cesiumjs-gdal-gpu-tiler-${{ steps.meta.outputs.tag }}-${{ matrix.artifact_name }}"
+          mkdir -p "${STAGE}/docs"
+          cp "target/${{ matrix.target }}/release/cesium-tiler" "${STAGE}/"
+          cp "target/${{ matrix.target }}/release/cesium-viewer" "${STAGE}/"
+          cp "target/${{ matrix.target }}/release/cesium-export" "${STAGE}/"
+          chmod +x "${STAGE}/cesium-tiler" "${STAGE}/cesium-viewer" "${STAGE}/cesium-export"
+          cp README.md "${STAGE}/"
+          cp docs/USER_GUIDE.md docs/DEVELOPER_GUIDE.md docs/DATA_CATALOG.md "${STAGE}/docs/"
+          cat > "${STAGE}/INSTALL.txt" <<'EOF'
+          cesiumjs-gdal-gpu-tiler — Prebuilt Binaries
+          ===========================================
+          Included executables:
+            1. cesium-tiler  : GPGPU terrain & 3D Tiles generator (requires GDAL + optional libdeflate)
+            2. cesium-export : Standalone SQLite -> static files exporter (ZERO external deps: no GDAL, no SQLite!)
+            3. cesium-viewer : Standalone HTTP/1.1 test & CesiumJS viewer (ZERO external deps: no GDAL, no SQLite!)
+
+          Runtime shared libraries required ONLY for `cesium-tiler`:
+            - Linux (Debian/Ubuntu): sudo apt install libgdal34t64 libdeflate0
+            - Linux (Arch):          sudo pacman -S gdal libdeflate
+            - macOS (Homebrew):      brew install gdal libdeflate
+          Verify installation: ./cesium-tiler info
+          EOF
+          tar -czf "${STAGE}.tar.gz" "${STAGE}"
+
+      - name: Package self-contained archive (Windows zip + DLLs)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $stage = "cesiumjs-gdal-gpu-tiler-${{ steps.meta.outputs.tag }}-${{ matrix.artifact_name }}"
+          New-Item -ItemType Directory -Force -Path "$stage\docs" | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\cesium-tiler.exe" "$stage\"
+          Copy-Item "target\${{ matrix.target }}\release\cesium-viewer.exe" "$stage\"
+          Copy-Item "target\${{ matrix.target }}\release\cesium-export.exe" "$stage\"
+          Copy-Item "README.md" "$stage\"
+          Copy-Item "docs\USER_GUIDE.md", "docs\DEVELOPER_GUIDE.md", "docs\DATA_CATALOG.md" "$stage\docs\"
+          # Bundle GDAL / PROJ / libdeflate runtime DLLs & data for cesium-tiler (cesium-export & cesium-viewer need none!)
+          if (Test-Path "$env:BUNDLE_LIB_BIN") {
+            Copy-Item "$env:BUNDLE_LIB_BIN\*.dll" "$stage\" -ErrorAction SilentlyContinue
+          }
+          if (Test-Path "$env:BUNDLE_PROJ_SHARE") {
+            Copy-Item -Recurse "$env:BUNDLE_PROJ_SHARE" "$stage\share\proj" -ErrorAction SilentlyContinue
+          }
+          if (Test-Path "$env:BUNDLE_GDAL_SHARE") {
+            Copy-Item -Recurse "$env:BUNDLE_GDAL_SHARE" "$stage\share\gdal" -ErrorAction SilentlyContinue
+          }
+          Compress-Archive -Path $stage -DestinationPath "$stage.zip" -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cesiumjs-gdal-gpu-tiler-${{ matrix.artifact_name }}
+          path: |
+            cesiumjs-gdal-gpu-tiler-*.tar.gz
+            cesiumjs-gdal-gpu-tiler-*.zip
+
+  publish-release:
+    name: Publish GitHub Release & SHA256SUMS
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all platform archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist
+        run: |
+          sha256sum cesiumjs-gdal-gpu-tiler-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload checksums artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: dist/*
+
+      - name: Create GitHub Release (on git tag v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/cesiumjs-gdal-gpu-tiler-*
+            dist/SHA256SUMS.txt

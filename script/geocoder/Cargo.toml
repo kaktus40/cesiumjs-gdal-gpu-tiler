@@ -1,0 +1,29 @@
+[package]
+name = "build-geocoder"
+version = "1.0.0"
+edition = "2021"
+description = "Build an offline FTS5 + R*Tree address database for cesium-viewer --geocoder"
+publish = false
+
+# Standalone optional tool: not a member of the root workspace.
+[workspace]
+
+[[bin]]
+name = "build-geocoder"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+arrow = { version = "57", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive"] }
+csv = "1"
+libc = "0.2"
+parquet = { version = "57", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2", "flate2-rust_backened", "brotli"] }
+rayon = "1"
+rusqlite = { version = "0.32", features = ["bundled", "functions"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

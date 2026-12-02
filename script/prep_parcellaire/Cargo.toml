@@ -1,0 +1,23 @@
+[package]
+name = "prep-parcellaire"
+version = "1.0.0"
+edition = "2021"
+description = "Consolidate or convert IGN PARCELLAIRE-EXPRESS departmental shapefiles for cesium-tiler build-cadastre"
+publish = false
+
+# Standalone optional tool: not a member of the root workspace.
+[workspace]
+
+[[bin]]
+name = "prep-parcellaire"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4", features = ["derive"] }
+rayon = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

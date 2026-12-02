@@ -1,0 +1,682 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>TIN Quantized-Mesh, 3D Tiles &amp; Cadastre — CesiumJS Viewer</title>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.145/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.145/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
+  <style>
+    html, body, #cesiumContainer { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; }
+    #hud {
+      position: absolute; top: 12px; left: 12px; z-index: 10;
+      background: rgba(15, 23, 42, 0.90); color: #f8fafc;
+      padding: 12px 16px; border-radius: 10px; font-family: system-ui, sans-serif; font-size: 13px;
+      box-shadow: 0 4px 18px rgba(0,0,0,0.4); max-width: 400px;
+    }
+    #hud .row { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    #hud label { font-size: 12px; color: #cbd5e1; }
+    #hud .section-title { margin-top: 10px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: #93c5fd; }
+    #hud select, #hud button {
+      padding: 5px 9px; border-radius: 5px; border: 1px solid #475569;
+      background: #1e293b; color: #f8fafc; cursor: pointer; font-size: 12px;
+    }
+    #hud button:hover, #hud select:hover { background: #334155; }
+    #hud button.active { background: #1d4ed8; border-color: #3b82f6; }
+    #hud button.layer-on { background: #14532d; border-color: #22c55e; }
+    #cursorInfo { margin-top: 8px; font-family: monospace; font-size: 11px; color: #94a3b8; }
+    #featureCard {
+      display: none; position: absolute; top: 12px; right: 12px; z-index: 10;
+      background: rgba(15, 23, 42, 0.93); color: #f8fafc;
+      padding: 12px 16px; border-radius: 10px; font-family: system-ui, sans-serif; font-size: 12px;
+      box-shadow: 0 4px 18px rgba(0,0,0,0.45); min-width: 240px; max-width: 330px;
+      border: 1px solid #334155;
+    }
+    #featureCard h4 { margin: 0 0 8px 0; font-size: 13px; color: #fbbf24; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    #featureCard .kv { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border-bottom: 1px solid rgba(71,85,105,0.4); }
+    #featureCard .k { color: #94a3b8; }
+    #featureCard .v { color: #f8fafc; font-weight: 500; text-align: right; word-break: break-word; }
+    .searchBox { display: none; position: relative; margin-top: 8px; }
+    .searchBox input { width: 100%; box-sizing: border-box; padding: 6px 9px; border-radius: 5px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; font-size: 12px; }
+    .searchList { position: absolute; left: 0; right: 0; top: 100%; margin-top: 2px; background: #0f172a; border: 1px solid #334155; border-radius: 6px; max-height: 260px; overflow-y: auto; display: none; z-index: 20; }
+    .searchList div { padding: 6px 9px; cursor: pointer; font-size: 12px; border-bottom: 1px solid rgba(71,85,105,0.35); }
+    .searchList div.active, .searchList div:hover { background: #1e3a8a; }
+    .searchList .small { color: #93c5fd; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <div id="cesiumContainer"></div>
+  <div id="featureCard">
+    <h4><span id="fcTitle">Feature</span><button id="fcClose" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:15px;">×</button></h4>
+    <div id="fcBody"></div>
+  </div>
+  <div id="hud">
+    <div><strong>TIN Quantized-Mesh 1.0 &amp; draped vector layers</strong></div>
+    <div id="status" style="margin-top:4px; color:#93c5fd;">Loading <code>/tiles/layer.json</code>…</div>
+    <div class="row">
+      <label for="imagerySelect">Base imagery:</label>
+      <select id="imagerySelect">
+        <option value="eox_s2" selected>EOX Sentinel-2 Cloudless (Global WMS)</option>
+        <option value="esri">Esri World Imagery (Global)</option>
+        <option value="osm">OpenStreetMap (Global)</option>
+      </select>
+    </div>
+    <div class="row">
+      <button id="toggleWire">Wireframe</button>
+      <button id="toggleLight">Lighting</button>
+      <button id="flyZone">Fit Extent</button>
+      <select id="exagSelect" title="Vertical exaggeration">
+        <option value="1" selected>Relief 1×</option>
+        <option value="1.5">Relief 1.5×</option>
+        <option value="2">Relief 2×</option>
+        <option value="3">Relief 3×</option>
+      </select>
+    </div>
+    <div id="layersBox" style="display:none;">
+      <div class="section-title">Vector layers</div>
+      <div class="row" id="layerButtons"></div>
+    </div>
+    <div id="parcelBox" class="searchBox">
+      <input id="parcelInput" type="search" autocomplete="off" placeholder="Search a parcel (IDU, section, number…)" />
+      <div id="parcelList" class="searchList"></div>
+    </div>
+    <div id="geoBox" class="searchBox">
+      <input id="geoInput" type="search" autocomplete="off" placeholder="Search an address (offline)…" />
+      <div id="geoList" class="searchList"></div>
+    </div>
+    <div id="cursorInfo">Hover terrain for lon / lat / WGS84 ellipsoidal height…</div>
+  </div>
+  <script>
+    (async () => {
+      const statusEl = document.getElementById("status");
+      const cursorEl = document.getElementById("cursorInfo");
+      const imgSelect = document.getElementById("imagerySelect");
+
+      let customWms = null;
+      let localImagery = null;
+      let hasGeocoder = false;
+      let cadastreCfg = null;
+      let tilesets3d = [];
+      try {
+        const cfg = await (await fetch("/viewer-config.json")).json();
+        hasGeocoder = !!(cfg && cfg.hasGeocoder);
+        cadastreCfg = (cfg && cfg.cadastre) ? cfg.cadastre : null;
+        tilesets3d = (cfg && Array.isArray(cfg.tilesets3d)) ? cfg.tilesets3d : [];
+        if (cfg && cfg.wmsUrl && cfg.wmsLayer) {
+          customWms = cfg;
+          const opt = document.createElement("option");
+          opt.value = "custom_wms";
+          opt.textContent = `Custom WMS (${cfg.wmsLayer})`;
+          imgSelect.insertBefore(opt, imgSelect.firstChild);
+          imgSelect.value = "custom_wms";
+        }
+        if (cfg && cfg.localImagery) {
+          localImagery = cfg.localImagery;
+          const opt = document.createElement("option");
+          opt.value = "local_imagery";
+          opt.textContent = `Local Offline Imagery (${localImagery.projection}, z${localImagery.minzoom}..${localImagery.maxzoom})`;
+          imgSelect.insertBefore(opt, imgSelect.firstChild);
+          imgSelect.value = "local_imagery";
+        }
+      } catch (_) {}
+
+      function createImageryProvider(key) {
+        if (key === "local_imagery" && localImagery) {
+          const scheme = localImagery.projection === "EPSG:4326"
+            ? new Cesium.GeographicTilingScheme()
+            : new Cesium.WebMercatorTilingScheme();
+          const b = localImagery.bounds;
+          return new Cesium.UrlTemplateImageryProvider({
+            url: localImagery.url,
+            tilingScheme: scheme,
+            minimumLevel: localImagery.minzoom,
+            maximumLevel: localImagery.maxzoom,
+            tileWidth: localImagery.tileSize || 256,
+            tileHeight: localImagery.tileSize || 256,
+            rectangle: Cesium.Rectangle.fromDegrees(b[0], b[1], b[2], b[3]),
+            credit: "Local Offline Imagery",
+          });
+        }
+        if (key === "custom_wms" && customWms) {
+          return new Cesium.WebMapServiceImageryProvider({
+            url: customWms.wmsUrl,
+            layers: customWms.wmsLayer,
+            parameters: { service: "WMS", version: "1.3.0", format: "image/jpeg", transparent: false, styles: "" },
+          });
+        }
+        if (key === "eox_s2") {
+          return new Cesium.WebMapServiceImageryProvider({
+            url: "https://tiles.maps.eox.at/wms",
+            layers: "s2cloudless-2021_3857",
+            parameters: { service: "WMS", version: "1.1.1", format: "image/jpeg", transparent: false },
+            credit: "Sentinel-2 cloudless — EOX",
+          });
+        }
+        if (key === "esri") {
+          return new Cesium.UrlTemplateImageryProvider({
+            url: "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+            credit: "Esri World Imagery",
+          });
+        }
+        return new Cesium.OpenStreetMapImageryProvider({ url: "https://tile.openstreetmap.org/" });
+      }
+
+      const viewer = new Cesium.Viewer("cesiumContainer", {
+        baseLayer: new Cesium.ImageryLayer(createImageryProvider(imgSelect.value)),
+        baseLayerPicker: false, geocoder: false, timeline: false, animation: false,
+        shouldAnimate: true,
+      });
+      viewer.scene.globe.showWaterEffect = true;
+      window.cesiumViewer = viewer;
+
+      imgSelect.onchange = (ev) => {
+        viewer.imageryLayers.removeAll();
+        viewer.imageryLayers.addImageryProvider(createImageryProvider(ev.target.value));
+      };
+
+      document.getElementById("exagSelect").onchange = (ev) => {
+        viewer.scene.verticalExaggeration = parseFloat(ev.target.value) || 1.0;
+      };
+
+      let rect = null;
+      const extInfo = [];
+      try {
+        const layer = await (await fetch("/tiles/layer.json")).json();
+        const exts = layer.extensions || [];
+        const provider = await Cesium.CesiumTerrainProvider.fromUrl("/tiles", {
+          requestVertexNormals: exts.includes("octvertexnormals"),
+          requestWaterMask: exts.includes("watermask"),
+        });
+        viewer.terrainProvider = provider;
+        viewer.scene.globe.enableLighting = exts.includes("octvertexnormals");
+        const [w, s, e, n] = layer.bounds;
+        // Set summer solar noon directly over the dataset center longitude for crisp lighting & water glint
+        const centerLon = 0.5 * (w + e);
+        const utcHour = ((12.0 - centerLon / 15.0) % 24 + 24) % 24;
+        const hh = String(Math.floor(utcHour)).padStart(2, "0");
+        const mm = String(Math.floor((utcHour % 1) * 60)).padStart(2, "0");
+        viewer.clock.currentTime = Cesium.JulianDate.fromIso8601(`2025-07-15T${hh}:${mm}:00Z`);
+
+        rect = Cesium.Rectangle.fromDegrees(w, s, e, n);
+        viewer.camera.flyTo({ destination: rect, duration: 1.5 });
+        const metaTxt = layer.metadataAvailability ? ` | ext4=${layer.metadataAvailability}` : "";
+        extInfo.push(`Zoom ${layer.minzoom}..${layer.maxzoom} | ${layer.projection} | ext: ${exts.join(", ") || "none"}${metaTxt}`);
+        statusEl.textContent = extInfo[0];
+      } catch (err) {
+        statusEl.textContent = `Error: ${err.message}`;
+        console.error(err);
+      }
+
+      const layersBox = document.getElementById("layersBox");
+      const layerButtons = document.getElementById("layerButtons");
+      const layerState = []; // { name, kind, show, set }
+
+      function registerLayerButton(label, initialShow, onToggle) {
+        const btn = document.createElement("button");
+        btn.textContent = label;
+        btn.className = initialShow ? "layer-on" : "";
+        btn.onclick = () => {
+          const now = !btn.classList.contains("layer-on");
+          btn.classList.toggle("layer-on", now);
+          onToggle(now);
+        };
+        layerButtons.appendChild(btn);
+        layersBox.style.display = "flex";
+        layersBox.style.flexDirection = "column";
+        return btn;
+      }
+
+      // Optional OGC 3D Tiles 1.1 overlays (buildings, etc.), one per named source.
+      if (tilesets3d.length === 0) {
+        try {
+          const probe = await fetch("/tiles3d/tileset.json", { method: "HEAD" });
+          if (probe.ok) tilesets3d = [{ name: "3D Tiles", url: "/tiles3d/tileset.json" }];
+        } catch (_) {}
+      }
+      for (const src of tilesets3d) {
+        try {
+          const tileset = await Cesium.Cesium3DTileset.fromUrl(src.url, { maximumScreenSpaceError: 16 });
+          viewer.scene.primitives.add(tileset);
+          registerLayerButton(src.name, true, (on) => { tileset.show = on; });
+          extInfo.push(`3D Tiles [${src.name}]`);
+        } catch (err) {
+          console.warn(`3D Tiles [${src.name}] failed`, err);
+        }
+      }
+
+      // Optional draped cadastral MVT (Mapbox Vector Tiles) provider.
+      let cadastreProvider = null;
+      let cadastreShow = true;
+      if (cadastreCfg && Cesium.MVTDataProvider) {
+        try {
+          const b = cadastreCfg.bounds || [-180, -85, 180, 85];
+          cadastreProvider = await Cesium.MVTDataProvider.fromUrl(cadastreCfg.url, {
+            minZoom: cadastreCfg.minzoom ?? 0,
+            maxZoom: cadastreCfg.maxzoom ?? 14,
+            extent: Cesium.Rectangle.fromDegrees(b[0], b[1], b[2], b[3]),
+            featureIdProperty: cadastreCfg.featureId || "idu",
+            heightReference: Cesium.HeightReference.CLAMP_TO_TERRAIN,
+            scene: viewer.scene,
+          });
+          viewer.scene.primitives.add(cadastreProvider);
+          const applyStyle = () => {
+            const ts = cadastreProvider.tileset;
+            if (!ts) return false;
+            try {
+              ts.style = new Cesium.Cesium3DTileStyle({
+                color: "color('#f59e0b', 0.95)",
+              });
+            } catch (_) {}
+            return true;
+          };
+          if (!applyStyle()) {
+            const off = viewer.scene.postRender.addEventListener(() => {
+              if (applyStyle()) off();
+            });
+          }
+          registerLayerButton(`Cadastre (${cadastreCfg.count ?? "?"} parcels)`, true, (on) => {
+            cadastreShow = on;
+            cadastreProvider.show = on;
+            if (cadastreProvider.tileset) cadastreProvider.tileset.show = on;
+          });
+          extInfo.push(`Cadastre MVT z${cadastreCfg.minzoom}..${cadastreCfg.maxzoom}`);
+        } catch (err) {
+          console.warn("Cadastral MVT provider failed", err);
+        }
+      }
+      if (extInfo.length) statusEl.textContent = extInfo.join(" | ");
+
+      // Live cursor lon / lat / altitude readout
+      const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+      handler.setInputAction((movement) => {
+        const ray = viewer.camera.getPickRay(movement.endPosition);
+        if (!ray) return;
+        const pos = viewer.scene.globe.pick(ray, viewer.scene);
+        if (!pos) return;
+        const carto = Cesium.Cartographic.fromCartesian(pos);
+        const lon = Cesium.Math.toDegrees(carto.longitude).toFixed(5);
+        const lat = Cesium.Math.toDegrees(carto.latitude).toFixed(5);
+        const h = carto.height.toFixed(1);
+        cursorEl.textContent = `Lon ${lon}° | Lat ${lat}° | h = ${h} m (WGS84)`;
+      }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+
+      let selectedFeature = null;
+      let selectedOrigColor = null;
+      const fcEl = document.getElementById("featureCard");
+      const fcTitle = document.getElementById("fcTitle");
+      const fcBody = document.getElementById("fcBody");
+      function clearSelection() {
+        if (selectedFeature && selectedOrigColor) {
+          try { selectedFeature.color = selectedOrigColor; } catch (_) {}
+        }
+        selectedFeature = null;
+        selectedOrigColor = null;
+        fcEl.style.display = "none";
+      }
+      document.getElementById("fcClose").onclick = () => {
+        clearSelection();
+        clearHighlight();
+      };
+
+      const escHtml = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+      const kvRow = (label, v) => `<div class="kv"><span class="k">${escHtml(label)}</span><span class="v">${escHtml(v)}</span></div>`;
+      const num = (v, digits = 1) => (v === null || v === undefined || isNaN(Number(v))) ? null : Number(v).toFixed(digits);
+      let clickMarker = null;
+      function setMarker(lon, lat, text, color) {
+        if (clickMarker) viewer.entities.remove(clickMarker);
+        clickMarker = viewer.entities.add({
+          position: Cesium.Cartesian3.fromDegrees(lon, lat),
+          point: { pixelSize: 9, color: color || Cesium.Color.ORANGE, outlineColor: Cesium.Color.WHITE, outlineWidth: 2,
+                   heightReference: Cesium.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY },
+          label: text ? { text, font: "12px system-ui, sans-serif", fillColor: Cesium.Color.WHITE, showBackground: true,
+                   backgroundColor: Cesium.Color.fromCssColorString("rgba(15,23,42,0.85)"), pixelOffset: new Cesium.Cartesian2(0, -20),
+                   heightReference: Cesium.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: Number.POSITIVE_INFINITY } : undefined,
+        });
+      }
+
+      // Draped parcel highlight (GeoJSON polygon clamped to terrain)
+      let highlightDs = null;
+      function clearHighlight() {
+        if (highlightDs) {
+          viewer.dataSources.remove(highlightDs, true);
+          highlightDs = null;
+        }
+      }
+      function collectLonLat(coords, out) {
+        if (!Array.isArray(coords)) return;
+        if (typeof coords[0] === "number") {
+          out.push(coords[0], coords[1]);
+        } else {
+          for (const c of coords) collectLonLat(c, out);
+        }
+      }
+      async function highlightParcelGeometry(geometry) {
+        clearHighlight();
+        if (!geometry) return;
+        const data = {
+          type: "FeatureCollection",
+          features: [{ type: "Feature", geometry, properties: {} }],
+        };
+        try {
+          highlightDs = await Cesium.GeoJsonDataSource.load(data, {
+            clampToGround: true,
+            fill: Cesium.Color.fromCssColorString("#fbbf24").withAlpha(0.35),
+          });
+          // Crisp draped outline: ground-clamped polygon outlines are unsupported by Cesium,
+          // so draw each ring as its own clamp-to-ground polyline instead.
+          for (const entity of highlightDs.entities.values) {
+            if (entity.polygon) {
+              entity.polygon.material = Cesium.Color.fromCssColorString("#fbbf24").withAlpha(0.35);
+              entity.polygon.outline = false;
+            }
+          }
+          for (const ring of geometryRings(geometry)) {
+            const flat = [];
+            for (const pt of ring) flat.push(pt[0], pt[1]);
+            if (flat.length < 4) continue;
+            highlightDs.entities.add({
+              polyline: {
+                positions: Cesium.Cartesian3.fromDegreesArray(flat),
+                clampToGround: true,
+                width: 3,
+                material: Cesium.Color.fromCssColorString("#f59e0b"),
+              },
+            });
+          }
+          viewer.dataSources.add(highlightDs);
+        } catch (err) {
+          console.warn("Parcel highlight failed", err);
+        }
+      }
+      function geometryRings(geometry) {
+        const rings = [];
+        if (!geometry) return rings;
+        if (geometry.type === "Polygon") {
+          for (const ring of geometry.coordinates) rings.push(ring);
+        } else if (geometry.type === "MultiPolygon") {
+          for (const poly of geometry.coordinates) for (const ring of poly) rings.push(ring);
+        }
+        return rings;
+      }
+      function flyToGeometry(geometry) {
+        if (!geometry) return;
+        const flat = [];
+        collectLonLat(geometry.coordinates, flat);
+        if (flat.length < 4) return;
+        const positions = Cesium.Cartesian3.fromDegreesArray(flat);
+        const sphere = Cesium.BoundingSphere.fromPoints(positions);
+        const range = Math.max(sphere.radius * 6, 220);
+        viewer.camera.flyToBoundingSphere(sphere, {
+          offset: new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-70), range),
+          duration: 1.4,
+        });
+      }
+
+      async function reverseGeocode(lon, lat, radius) {
+        try {
+          const r = await fetch(`/api/reverse?lon=${lon.toFixed(7)}&lat=${lat.toFixed(7)}&radius=${radius}`);
+          return r.ok ? await r.json() : null;
+        } catch (_) { return null; }
+      }
+      async function reverseParcel(lon, lat) {
+        if (!cadastreCfg) return null;
+        try {
+          const r = await fetch(`/api/parcelle/reverse?lon=${lon.toFixed(7)}&lat=${lat.toFixed(7)}`);
+          if (!r.ok) return null;
+          const data = await r.json();
+          return data && data.parcel ? data.parcel : null;
+        } catch (_) { return null; }
+      }
+      async function parcelDetail(hit) {
+        if (!cadastreCfg) return null;
+        const q = hit && hit.idu ? `idu=${encodeURIComponent(hit.idu)}` : `id=${hit.id}`;
+        try {
+          const r = await fetch(`/api/parcelle/detail?${q}`);
+          if (!r.ok) return null;
+          const data = await r.json();
+          return data && data.parcel ? data : null;
+        } catch (_) { return null; }
+      }
+
+      function showParcelCard(hit, geometry, opts = {}) {
+        const rows = [];
+        rows.push(kvRow("IDU", hit.idu || "—"));
+        if (hit.nom_com) rows.push(kvRow("Commune", `${hit.nom_com} (${hit.code_dep || "?"}${hit.code_com ? " " + hit.code_com : ""})`));
+        if (hit.section) rows.push(kvRow("Section", hit.section));
+        if (hit.numero) rows.push(kvRow("Number", hit.numero));
+        if (hit.feuille) rows.push(kvRow("Sheet", hit.feuille));
+        const area = num(hit.area_m2, 1);
+        if (area !== null) rows.push(kvRow("Area", `${area} m²`));
+        if (hit.distance_m !== undefined && hit.distance_m !== null) {
+          rows.push(kvRow("Distance", `${num(hit.distance_m, 0)} m`));
+        }
+        rows.push(kvRow("Lon / Lat", `${Number(hit.lon).toFixed(6)}°, ${Number(hit.lat).toFixed(6)}°`));
+        fcTitle.textContent = "Cadastral parcel";
+        fcBody.innerHTML = rows.join("");
+        fcEl.style.display = "block";
+        if (opts.fly) flyToGeometry(geometry);
+        highlightParcelGeometry(geometry);
+        setMarker(hit.lon, hit.lat, hit.idu || hit.label, Cesium.Color.GOLD);
+      }
+
+      function clickLonLat(position) {
+        let cart = null;
+        if (viewer.scene.pickPositionSupported) cart = viewer.scene.pickPosition(position);
+        if (!cart) {
+          const ray = viewer.camera.getPickRay(position);
+          if (ray) cart = viewer.scene.globe.pick(ray, viewer.scene);
+        }
+        if (!cart) return null;
+        const c = Cesium.Cartographic.fromCartesian(cart);
+        return [Cesium.Math.toDegrees(c.longitude), Cesium.Math.toDegrees(c.latitude)];
+      }
+
+      handler.setInputAction(async (click) => {
+        const picked = viewer.scene.pick(click.position);
+        clearSelection();
+        const ll = clickLonLat(click.position);
+
+        if (picked instanceof Cesium.Cesium3DTileFeature) {
+          const getProp = (...keys) => {
+            for (const k of keys) {
+              try {
+                const v = picked.getProperty(k);
+                if (v !== undefined && v !== null && v !== "") return v;
+              } catch (_) {}
+            }
+            return null;
+          };
+          const idu = getProp("idu");
+          if (idu) {
+            const hit = { id: 0, idu: String(idu), label: String(idu), lon: ll ? ll[0] : 0, lat: ll ? ll[1] : 0 };
+            const detail = await parcelDetail(hit);
+            if (detail) {
+              showParcelCard(detail.parcel, detail.geometry);
+            } else {
+              showParcelCard(hit, null);
+            }
+            return;
+          }
+
+          // Building / generic 3D Tiles feature inspector
+          selectedFeature = picked;
+          selectedOrigColor = Cesium.Color.clone(picked.color, new Cesium.Color());
+          picked.color = Cesium.Color.GOLD.withAlpha(0.95);
+          const title = getProp("category", "type") || "3D Feature";
+          const baked = getProp("address", "adresse");
+          const specs = [
+            ["Address", baked],
+            ["Usage", getProp("usage")],
+            ["Nature", getProp("nature")],
+            ["Height", (() => { const h = getProp("height", "hauteur"); return h ? `${Number(h).toFixed(1)} m` : null; })()],
+            ["Levels", getProp("levels", "etages")],
+            ["Walls", getProp("wall_material", "murs")],
+            ["Roof", getProp("roof_material", "toit")],
+            ["Year", getProp("year", "annee")],
+          ];
+          const render = () => {
+            const rows = specs.filter(([, v]) => v !== null).map(([label, v]) => kvRow(label, v));
+            fcTitle.textContent = String(title);
+            fcBody.innerHTML = rows.length ? rows.join("") : `<div class="k">No attributes available</div>`;
+            fcEl.style.display = "block";
+          };
+          render();
+          if (!baked && hasGeocoder && ll) {
+            const mine = picked;
+            const hit = await reverseGeocode(ll[0], ll[1], 40);
+            if (selectedFeature !== mine) return;
+            specs[0][1] = hit ? `${hit.label} (≈${Number(hit.distance_m).toFixed(0)} m)` : null;
+            render();
+          }
+          return;
+        }
+
+        // Terrain / globe click: reverse parcel lookup first, then postal address.
+        if (!ll) return;
+        const [lon, lat] = ll;
+        if (cadastreCfg) {
+          const hit = await reverseParcel(lon, lat);
+          if (hit) {
+            const detail = await parcelDetail(hit);
+            showParcelCard(hit, detail ? detail.geometry : null);
+            return;
+          }
+        }
+        if (!hasGeocoder) return;
+        const hit = await reverseGeocode(lon, lat, 150);
+        fcTitle.textContent = "Location";
+        const rows = [];
+        if (hit) {
+          rows.push(kvRow("Address", hit.label));
+          rows.push(kvRow("Distance", `${Number(hit.distance_m).toFixed(0)} m`));
+          setMarker(hit.lon, hit.lat, hit.label);
+        } else {
+          rows.push(kvRow("Address", "none within 150 m"));
+        }
+        rows.push(kvRow("Lon / Lat", `${lon.toFixed(5)}°, ${lat.toFixed(5)}°`));
+        fcBody.innerHTML = rows.join("");
+        fcEl.style.display = "block";
+      }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+      // Wire a search box (addresses or parcels) with keyboard navigation.
+      function wireSearch({ boxId, inputId, listId, minChars, fetchItems, choose }) {
+        const box = document.getElementById(boxId);
+        const input = document.getElementById(inputId);
+        const list = document.getElementById(listId);
+        box.style.display = "block";
+        let results = [];
+        let active = -1;
+        let timer = null;
+        let seq = 0;
+        const hideList = () => { list.style.display = "none"; active = -1; };
+        const renderList = () => {
+          list.innerHTML = results.map((h, i) => {
+            const html = choose.optionHtml(h);
+            return `<div data-i="${i}" class="${i === active ? "active" : ""}">${html}</div>`;
+          }).join("");
+          list.style.display = results.length ? "block" : "none";
+        };
+        list.onmousedown = (ev) => {
+          const el = ev.target.closest("[data-i]");
+          if (el) { ev.preventDefault(); choose.pick(results[Number(el.getAttribute("data-i"))], input, hideList); }
+        };
+        input.oninput = () => {
+          clearTimeout(timer);
+          const q = input.value.trim();
+          if (q.length < minChars) { results = []; hideList(); return; }
+          timer = setTimeout(async () => {
+            const my = ++seq;
+            try {
+              const items = await fetchItems(q);
+              if (my !== seq) return;
+              results = Array.isArray(items) ? items : [];
+              active = -1;
+              renderList();
+            } catch (_) {}
+          }, 180);
+        };
+        input.onkeydown = (ev) => {
+          if (ev.key === "ArrowDown" && results.length) { active = (active + 1) % results.length; renderList(); ev.preventDefault(); }
+          else if (ev.key === "ArrowUp" && results.length) { active = (active - 1 + results.length) % results.length; renderList(); ev.preventDefault(); }
+          else if (ev.key === "Enter" && results.length) { choose.pick(results[Math.max(active, 0)], input, hideList); ev.preventDefault(); }
+          else if (ev.key === "Escape") { hideList(); }
+        };
+        input.onblur = () => setTimeout(hideList, 150);
+      }
+
+      // Offline address search bar (optional geocoder)
+      if (hasGeocoder) {
+        wireSearch({
+          boxId: "geoBox",
+          inputId: "geoInput",
+          listId: "geoList",
+          minChars: 3,
+          fetchItems: async (q) => {
+            const r = await fetch(`/api/geocode?q=${encodeURIComponent(q)}&limit=8`);
+            return r.ok ? await r.json() : [];
+          },
+          choose: {
+            optionHtml: (h) => escHtml(h.label),
+            pick: (h, input, hide) => {
+              hide();
+              input.value = h.label;
+              clearHighlight();
+              setMarker(h.lon, h.lat, h.label);
+              viewer.camera.flyTo({
+                destination: Cesium.Cartesian3.fromDegrees(h.lon, h.lat - 0.0025, 380),
+                orientation: { heading: 0, pitch: Cesium.Math.toRadians(-50), roll: 0 },
+                duration: 1.6,
+              });
+            },
+          },
+        });
+      }
+
+      // Cadastral parcel search (optional cadastre database)
+      if (cadastreCfg) {
+        wireSearch({
+          boxId: "parcelBox",
+          inputId: "parcelInput",
+          listId: "parcelList",
+          minChars: 2,
+          fetchItems: async (q) => {
+            const r = await fetch(`/api/parcelle/search?q=${encodeURIComponent(q)}&limit=8`);
+            if (!r.ok) return [];
+            const data = await r.json();
+            return data && Array.isArray(data.results) ? data.results : [];
+          },
+          choose: {
+            optionHtml: (h) => {
+              const where = [h.nom_com, h.section ? `sec. ${h.section}` : null, h.numero ? `n° ${h.numero}` : null]
+                .filter(Boolean).join(" · ");
+              return `${escHtml(h.idu || h.label)}${where ? `<div class="small">${escHtml(where)}</div>` : ""}`;
+            },
+            pick: async (h, input, hide) => {
+              hide();
+              input.value = h.idu || h.label;
+              const detail = await parcelDetail(h);
+              if (detail) {
+                showParcelCard(detail.parcel, detail.geometry, { fly: true });
+              } else {
+                showParcelCard(h, null, { fly: true });
+              }
+            },
+          },
+        });
+      }
+
+      document.getElementById("toggleWire").onclick = () => {
+        try {
+          viewer.scene.globe._surface.tileProvider._debug.wireframe =
+            !viewer.scene.globe._surface.tileProvider._debug.wireframe;
+        } catch (_) {}
+      };
+      document.getElementById("toggleLight").onclick = () => {
+        viewer.scene.globe.enableLighting = !viewer.scene.globe.enableLighting;
+      };
+      document.getElementById("flyZone").onclick = () => {
+        if (rect) viewer.camera.flyTo({ destination: rect, duration: 1.0 });
+      };
+    })();
+  </script>
+</body>
+</html>

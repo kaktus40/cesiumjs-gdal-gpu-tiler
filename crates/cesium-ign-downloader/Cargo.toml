@@ -1,0 +1,22 @@
+[package]
+name = "cesium-ign-downloader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "France-specific IGN Geoplateforme Atom (gpf_dl) downloader & extractor companion for cesium-tiler"
+readme = "../../README.md"
+keywords = ["ign", "geopf", "france", "gis", "downloader"]
+categories = ["command-line-utilities", "science::geo"]
+
+[[bin]]
+name = "cesium-ign-downloader"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+libc.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
