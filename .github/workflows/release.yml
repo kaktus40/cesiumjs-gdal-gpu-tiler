@@ -137,8 +137,15 @@ jobs:
           & "$vcpkgRoot\vcpkg.exe" install gdal:arm64-windows sqlite3:arm64-windows
           $inst = "$vcpkgRoot\installed\arm64-windows"
           if (-not (Test-Path "$inst\lib\gdal_i.lib")) {
-            if (Test-Path "$inst\lib\gdal.lib") {
-              Copy-Item "$inst\lib\gdal.lib" "$inst\lib\gdal_i.lib"
+            $gdalLib = Get-ChildItem "$inst\lib\*gdal*.lib" -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -notmatch '(^|[_-])d\.lib$' } |
+              Select-Object -First 1
+            if ($gdalLib) {
+              Copy-Item $gdalLib.FullName "$inst\lib\gdal_i.lib"
+              Write-Host "Copied $($gdalLib.Name) -> gdal_i.lib"
+            } else {
+              Write-Host "WARNING: no *gdal*.lib found in $inst\lib; available .lib files:"
+              Get-ChildItem "$inst\lib\*.lib" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  $($_.Name)" }
             }
           }
           $libclangDir = @(

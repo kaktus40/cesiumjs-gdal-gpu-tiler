@@ -333,6 +333,11 @@ pub struct ImageryStats {
 
 // --- Direct native-CRS spatial tile mosaic (zero VRT, zero GDALProxyPoolDataset) ---
 
+/// Serializes rare `JP2OpenJPEG` CPU fallback calls (`GDALOpen` / `GDALDatasetRasterIO` / `GDALClose`)
+/// when `nvJPEG2000` is active on GPU, preventing `libopenjp2` concurrent heap corruption (`free(): invalid pointer`)
+/// with zero impact on GPU-accelerated throughput.
+static JP2_GDAL_FALLBACK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct OwnedGdalDs(sys::GDALDatasetH);
 impl Drop for OwnedGdalDs {
     fn drop(&mut self) {
@@ -707,6 +712,17 @@ struct DirectZoneReader {
     nvjpeg2k: Option<crate::nvjpeg2k::NvJpeg2kThreadDecoder>,
 }
 
+impl Drop for DirectZoneReader {
+    fn drop(&mut self) {
+        if self.nvjpeg2k.is_some() && !self.lru.is_empty() {
+            let _guard = JP2_GDAL_FALLBACK_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            self.lru.clear();
+        }
+    }
+}
+
 impl DirectZoneReader {
     fn open(
         zone: Arc<DirectZoneMosaic>,
@@ -944,6 +960,11 @@ impl DirectZoneReader {
                 self.raw_buf.resize(need_len, 0);
             }
             if !decoded_on_gpu {
+                let _jp2_guard = (is_jp2 && self.nvjpeg2k.is_some()).then(|| {
+                    JP2_GDAL_FALLBACK_LOCK
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                });
                 let ds_h = self.get_or_open_ds(tile_idx)?;
                 let raw = &mut self.raw_buf[..need_len];
                 let io_err = unsafe {
