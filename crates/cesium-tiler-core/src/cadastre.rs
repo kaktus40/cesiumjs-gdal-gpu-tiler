@@ -75,6 +75,10 @@ pub struct CadastreConfig {
     pub gzip: bool,
     /// Reserved for symmetry with the other pipelines (GDAL does its own internal threading).
     pub workers: Option<usize>,
+    /// Optional BDTOPO `adresse_ban.parquet` for ADRESSE-PREMIUM parcel address enrichment.
+    pub adresses_ban: Option<PathBuf>,
+    /// Optional ADRESSE-PREMIUM extract root directory (reads `A_ADR-PARC` link tables).
+    pub adresse_premium_root: Option<PathBuf>,
 }
 
 impl Default for CadastreConfig {
@@ -91,6 +95,8 @@ impl Default for CadastreConfig {
             max_tile_size: 2_000_000,
             gzip: true,
             workers: None,
+            adresses_ban: None,
+            adresse_premium_root: None,
         }
     }
 }
@@ -1079,6 +1085,7 @@ fn create_cadastre_schema(conn: &Connection) -> Result<()> {
              code_dep TEXT NOT NULL DEFAULT '',
              code_com TEXT NOT NULL DEFAULT '',
              nom_com TEXT NOT NULL DEFAULT '',
+             address TEXT NOT NULL DEFAULT '',
              lon REAL NOT NULL,
              lat REAL NOT NULL,
              area_m2 REAL NOT NULL DEFAULT 0,
@@ -1099,7 +1106,7 @@ fn create_indexes(conn: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS parcelles_idu_idx ON parcelles(idu);
          CREATE INDEX IF NOT EXISTS parcelles_idu_upper_idx ON parcelles(upper(idu));
          CREATE VIRTUAL TABLE IF NOT EXISTS parcelles_fts USING fts5(
-             label, idu, numero, section, feuille, code_dep, code_com, nom_com,
+             label, idu, numero, section, feuille, code_dep, code_com, nom_com, address,
              content='parcelles', content_rowid='id',
              tokenize='unicode61 remove_diacritics 2'
          );
@@ -1114,10 +1121,204 @@ fn create_indexes(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn collect_adr_parc_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect_adr_parc_files(&path, out)?;
+        } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            let up = name.to_ascii_uppercase();
+            if up.contains("A_ADR-PARC")
+                && matches!(
+                    path.extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.to_ascii_lowercase())
+                        .as_deref(),
+                    Some("shp" | "gpkg" | "parquet" | "fgb")
+                )
+            {
+                out.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn find_field_ci(defn: sys::OGRFeatureDefnH, candidates: &[&str]) -> i32 {
+    let count = unsafe { sys::OGR_FD_GetFieldCount(defn) };
+    for &cand in candidates {
+        for i in 0..count {
+            let fdefn = unsafe { sys::OGR_FD_GetFieldDefn(defn, i) };
+            if fdefn.is_null() {
+                continue;
+            }
+            let raw = unsafe { sys::OGR_Fld_GetNameRef(fdefn) };
+            if raw.is_null() {
+                continue;
+            }
+            let name = unsafe { CStr::from_ptr(raw) }.to_string_lossy();
+            if name.eq_ignore_ascii_case(cand) {
+                return i;
+            }
+        }
+    }
+    -1
+}
+
+/// Load `IDU -> formatted address` from BDTOPO `adresse_ban` and ADRESSE-PREMIUM `A_ADR-PARC` tables via OGR.
+fn load_parcel_addresses_from_premium(
+    adresses_ban: &Path,
+    premium_root: &Path,
+) -> Result<std::collections::HashMap<String, String>> {
+    ensure_gdal_registered();
+    let mut adr_by_id: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let ban_c = CString::new(
+        adresses_ban
+            .to_str()
+            .ok_or_else(|| anyhow!("Non-UTF8 path '{}'", adresses_ban.display()))?,
+    )?;
+    let ban_ds = unsafe {
+        sys::GDALOpenEx(
+            ban_c.as_ptr(),
+            GDAL_OF_VECTOR | GDAL_OF_READONLY,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+        )
+    };
+    if ban_ds.is_null() {
+        bail!(
+            "Failed to open ADRESSE BAN vector '{}'",
+            adresses_ban.display()
+        );
+    }
+    let ban_layer = unsafe { sys::GDALDatasetGetLayer(ban_ds, 0) };
+    if !ban_layer.is_null() {
+        let defn = unsafe { sys::OGR_L_GetLayerDefn(ban_layer) };
+        let i_id = find_field_ci(defn, &["cleabs", "id", "identifiant_adresse", "id_adr"]);
+        let i_num = find_field_ci(defn, &["numero", "housenumber"]);
+        let i_rep = find_field_ci(defn, &["rep", "suffix", "suffixe"]);
+        let i_voie = find_field_ci(defn, &["nom_voie", "voie", "street"]);
+        let i_cp = find_field_ci(defn, &["code_postal", "postcode"]);
+        let i_com = find_field_ci(defn, &["nom_commune", "nom_com", "city"]);
+        let i_lbl = find_field_ci(defn, &["label", "adresse"]);
+        unsafe { sys::OGR_L_ResetReading(ban_layer) };
+        loop {
+            let feat = unsafe { sys::OGR_L_GetNextFeature(ban_layer) };
+            if feat.is_null() {
+                break;
+            }
+            let id = unsafe { opt_string(feat, i_id) };
+            if !id.is_empty() {
+                let lbl = unsafe { opt_string(feat, i_lbl) };
+                let formatted = if !lbl.is_empty() {
+                    lbl
+                } else {
+                    let num = unsafe { opt_string(feat, i_num) };
+                    let rep = unsafe { opt_string(feat, i_rep) };
+                    let voie = unsafe { opt_string(feat, i_voie) };
+                    let cp = unsafe { opt_string(feat, i_cp) };
+                    let com = unsafe { opt_string(feat, i_com) };
+                    let mut parts = Vec::new();
+                    let street = if !num.is_empty() && num != "99999" {
+                        format!("{num}{rep} {voie}").trim().to_string()
+                    } else {
+                        voie
+                    };
+                    if !street.is_empty() {
+                        parts.push(street);
+                    }
+                    let city = format!("{cp} {com}").trim().to_string();
+                    if !city.is_empty() {
+                        parts.push(city);
+                    }
+                    parts.join(", ")
+                };
+                if !formatted.is_empty() {
+                    adr_by_id.insert(id, formatted);
+                }
+            }
+            unsafe { sys::OGR_F_Destroy(feat) };
+        }
+    }
+    unsafe { sys::GDALClose(ban_ds) };
+
+    let mut link_files = Vec::new();
+    collect_adr_parc_files(premium_root, &mut link_files)?;
+    link_files.sort();
+    let mut idu_addrs: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for path in &link_files {
+        let Some(p_str) = path.to_str() else {
+            continue;
+        };
+        let Ok(c_path) = CString::new(p_str) else {
+            continue;
+        };
+        let ds = unsafe {
+            sys::GDALOpenEx(
+                c_path.as_ptr(),
+                GDAL_OF_VECTOR | GDAL_OF_READONLY,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+            )
+        };
+        if ds.is_null() {
+            continue;
+        }
+        let layer = unsafe { sys::GDALDatasetGetLayer(ds, 0) };
+        if !layer.is_null() {
+            let defn = unsafe { sys::OGR_L_GetLayerDefn(layer) };
+            let i_adr = find_field_ci(defn, &["id_adr", "cleabs_adr"]);
+            let i_idu = find_field_ci(defn, &["idu", "id_parc", "parcelle"]);
+            unsafe { sys::OGR_L_ResetReading(layer) };
+            loop {
+                let feat = unsafe { sys::OGR_L_GetNextFeature(layer) };
+                if feat.is_null() {
+                    break;
+                }
+                let id_adr = unsafe { opt_string(feat, i_adr) };
+                let idu = unsafe { opt_string(feat, i_idu) };
+                if !idu.is_empty() {
+                    if let Some(addr) = adr_by_id.get(&id_adr) {
+                        let list = idu_addrs.entry(idu).or_default();
+                        if !list.contains(addr) {
+                            list.push(addr.clone());
+                        }
+                    }
+                }
+                unsafe { sys::OGR_F_Destroy(feat) };
+            }
+        }
+        unsafe { sys::GDALClose(ds) };
+    }
+
+    let out = idu_addrs
+        .into_iter()
+        .map(|(idu, addrs)| {
+            let summary = if addrs.len() > 1 {
+                format!("{} (+{})", addrs[0], addrs.len() - 1)
+            } else {
+                addrs.into_iter().next().unwrap_or_default()
+            };
+            (idu, summary)
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    log::info!(
+        "Loaded {} parcel addresses from ADRESSE-PREMIUM ({} link tables, {} BAN addresses)",
+        out.len(),
+        link_files.len(),
+        adr_by_id.len()
+    );
+    Ok(out)
+}
+
 fn insert_parcelles(
     conn: &mut Connection,
     inputs: &[OpenedInput],
     cfg: &CadastreConfig,
+    parcel_addresses: &std::collections::HashMap<String, String>,
 ) -> Result<(u64, GeoBounds)> {
     let started = Instant::now();
     let mut total: u64 = 0;
@@ -1132,9 +1333,9 @@ fn insert_parcelles(
     conn.execute_batch("BEGIN")?;
     let mut stmt = conn.prepare_cached(
         "INSERT INTO parcelles
-         (id, idu, label, numero, section, feuille, code_dep, code_com, nom_com,
+         (id, idu, label, numero, section, feuille, code_dep, code_com, nom_com, address,
           lon, lat, area_m2, min_lon, max_lon, min_lat, max_lat, wkb)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
     )?;
     let mut since_commit: u64 = 0;
 
@@ -1262,8 +1463,9 @@ fn insert_parcelles(
             bounds.east = bounds.east.max(env.MaxX);
             bounds.north = bounds.north.max(env.MaxY);
 
+            let address = parcel_addresses.get(&idu).map(String::as_str).unwrap_or("");
             stmt.execute(params![
-                id as i64, idu, label, f[1], f[2], f[3], f[4], f[5], f[6], lon, lat, area,
+                id as i64, idu, label, f[1], f[2], f[3], f[4], f[5], f[6], address, lon, lat, area,
                 env.MinX, env.MaxX, env.MinY, env.MaxY, wkb
             ])?;
 
@@ -1273,9 +1475,9 @@ fn insert_parcelles(
                 conn.execute_batch("COMMIT; BEGIN")?;
                 stmt = conn.prepare_cached(
                     "INSERT INTO parcelles
-                     (id, idu, label, numero, section, feuille, code_dep, code_com, nom_com,
+                     (id, idu, label, numero, section, feuille, code_dep, code_com, nom_com, address,
                       lon, lat, area_m2, min_lon, max_lon, min_lat, max_lat, wkb)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
                 )?;
                 since_commit = 0;
             }
@@ -1479,8 +1681,12 @@ pub fn build_cadastre(cfg: &CadastreConfig) -> Result<CadastreStats> {
     // 3. Create the cadastral schema and insert parcels.
     let mut conn = Connection::open(&db_path)
         .with_context(|| format!("Failed to open '{}'", db_path.display()))?;
+    let parcel_addresses = match (&cfg.adresses_ban, &cfg.adresse_premium_root) {
+        (Some(ban), Some(prem)) => load_parcel_addresses_from_premium(ban, prem)?,
+        _ => std::collections::HashMap::new(),
+    };
     create_cadastre_schema(&conn)?;
-    let (total, bounds) = insert_parcelles(&mut conn, &inputs, cfg)?;
+    let (total, bounds) = insert_parcelles(&mut conn, &inputs, cfg, &parcel_addresses)?;
     create_indexes(&conn)?;
 
     let tiles_info = match (&generated, cfg.output_format) {

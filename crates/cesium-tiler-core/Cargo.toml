@@ -15,11 +15,15 @@ libdeflate = []
 
 [dependencies]
 anyhow.workspace = true
+arrow.workspace = true
 bytemuck.workspace = true
 flate2.workspace = true
+flatgeobuf.workspace = true
 gdal-sys.workspace = true
+geozero = { version = "0.15", default-features = false }
 libc.workspace = true
 log.workspace = true
+parquet.workspace = true
 pollster.workspace = true
 rayon.workspace = true
 rusqlite.workspace = true

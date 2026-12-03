@@ -24,6 +24,7 @@ clap = { version = "4.5", features = ["derive"] }
 ctrlc = "3.4"
 env_logger = "0.11"
 flate2 = "1"
+flatgeobuf = { version = "7", default-features = false }
 gdal-sys = { version = "0.12", features = ["bindgen"] }
 libc = "0.2"
 log = "0.4"

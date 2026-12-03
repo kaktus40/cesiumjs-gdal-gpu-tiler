@@ -254,6 +254,9 @@ enum Commands {
         /// Include extra 3D layers (towers/pylons, bridges/dams, sports fields; overrides cesium-tiler.toml)
         #[arg(long, conflicts_with = "buildings_only")]
         include_extra: bool,
+        /// Optional GDAL DEM raster/VRT used to drape 2D layers (e.g. cadastral parcels, 2D forests)
+        #[arg(long)]
+        dem: Option<PathBuf>,
         /// Parallel worker threads (default: nb_cores - 2)
         #[arg(long)]
         workers: Option<usize>,
@@ -294,6 +297,12 @@ enum Commands {
         /// Build only the searchable SQLite database, skip MVT tile generation
         #[arg(long)]
         no_tiles: bool,
+        /// Optional BDTOPO `adresse_ban.parquet` for ADRESSE-PREMIUM parcel address enrichment
+        #[arg(long)]
+        adresses_ban: Option<PathBuf>,
+        /// Optional ADRESSE-PREMIUM extract root directory (reads `A_ADR-PARC` tables)
+        #[arg(long)]
+        adresse_premium_root: Option<PathBuf>,
         /// Parallel worker threads (reserved: GDAL handles its own internal threading)
         #[arg(long)]
         workers: Option<usize>,
@@ -535,6 +544,7 @@ fn main() -> Result<()> {
             gzip,
             buildings_only,
             include_extra,
+            dem,
             workers,
         } => {
             let file_cfg = load_effective_config(cli.config.as_deref(), cli.no_config)?;
@@ -576,6 +586,7 @@ fn main() -> Result<()> {
                 skirt_depth_m: skirt_depth.unwrap_or(file_cfg.skirt_depth),
                 apply_wgs84_geoid: apply_wgs84,
                 geoid_grid: eff_geoid,
+                dem,
                 vertical_shift: vertical_shift.unwrap_or(file_cfg.tiles3d_vertical_shift),
                 gzip: eff_gzip,
                 include_extra: !eff_buildings_only,
@@ -611,6 +622,8 @@ fn main() -> Result<()> {
             no_gzip,
             gzip,
             no_tiles,
+            adresses_ban,
+            adresse_premium_root,
             workers,
         } => {
             let file_cfg = load_effective_config(cli.config.as_deref(), cli.no_config)?;
@@ -644,6 +657,8 @@ fn main() -> Result<()> {
                 max_tile_size: max_tile_size.unwrap_or(2_000_000),
                 gzip: eff_gzip,
                 workers: workers.or(file_cfg.workers),
+                adresses_ban,
+                adresse_premium_root,
             };
             let stats = build_cadastre(&cfg)?;
             println!(

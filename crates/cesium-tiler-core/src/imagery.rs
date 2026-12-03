@@ -2695,6 +2695,7 @@ pub fn build_imagery_pyramid(cfg: &ImageryConfig) -> Result<ImageryStats> {
 
     let mut reorder: BTreeMap<usize, (TileCoord, Option<Vec<u8>>)> = BTreeMap::new();
     let mut expected_idx = resume_start_idx;
+    let resume_base_tiles: u64 = level_stats.iter().map(|l| l.tiles_written).sum();
     let mut interrupted = false;
     let mut progress = ProgressReporter::new(Instant::now());
     let mut last_checkpoint = Instant::now();
@@ -2860,7 +2861,7 @@ pub fn build_imagery_pyramid(cfg: &ImageryConfig) -> Result<ImageryStats> {
                     total_st,
                     100.0 * expected_idx as f64 / total_st.max(1) as f64,
                     total_t,
-                    total_t as f64 / dt,
+                    total_t.saturating_sub(resume_base_tiles) as f64 / dt,
                     format_duration_hms(dt),
                     eta
                 );

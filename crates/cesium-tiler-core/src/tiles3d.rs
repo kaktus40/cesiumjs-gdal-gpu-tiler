@@ -86,9 +86,9 @@ impl Default for VectorFieldMap {
             usage: s(&[
                 "usage", "class", "building", "subtype", "function", "usage_1",
             ]),
-            nature: s(&["nature", "type", "category"]),
+            nature: s(&["nature", "type", "category", "tfv", "essence", "lib_fv"]),
             nature_detail: s(&["subcategory", "nature_detaillee"]),
-            name: s(&["name", "toponyme"]),
+            name: s(&["name", "toponyme", "idu"]),
             roof_material: s(&["roof_material", "roof:material", "materiaux_de_la_toiture"]),
             wall_material: s(&[
                 "wall_material",
@@ -131,7 +131,10 @@ pub struct Tiles3dConfig {
     pub skirt_depth_m: f64,
     /// Apply WGS84 geoid undulation (default: true, matching our TIN terrain datum!).
     pub apply_wgs84_geoid: bool,
+    /// Optional GDAL geoid grid file or directory (`geoid_grid`).
     pub geoid_grid: Option<PathBuf>,
+    /// Optional GDAL DEM raster/VRT used to drape 2D layers (e.g. cadastral parcels, 2D forests).
+    pub dem: Option<PathBuf>,
     pub vertical_shift: f64,
     /// Gzip-compress `.glb` tiles (default: true for SQLite / Apache / Nginx).
     pub gzip: bool,
@@ -154,6 +157,7 @@ impl Default for Tiles3dConfig {
             skirt_depth_m: 2.5,
             apply_wgs84_geoid: true,
             geoid_grid: None,
+            dem: None,
             vertical_shift: 0.0,
             gzip: true,
             include_extra: true,
@@ -176,16 +180,21 @@ pub struct Tiles3dStats {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LayerKind {
+pub(crate) enum LayerKind {
     Building,
     Tank,
     Structure,
     Tower,
     SportsField,
+    PointConstruction,
+    LinearConstruction,
+    PowerLine,
+    Vegetation,
+    Cadastre,
 }
 
 impl LayerKind {
-    fn from_path(path: &Path) -> Self {
+    pub(crate) fn from_path(path: &Path) -> Self {
         let lc = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -199,6 +208,26 @@ impl LayerKind {
             || lc.contains("construction_surfacique")
         {
             LayerKind::Structure
+        } else if lc.contains("ponctuelle") {
+            LayerKind::PointConstruction
+        } else if lc.contains("lineaire") {
+            LayerKind::LinearConstruction
+        } else if lc.contains("ligne_electrique")
+            || lc.contains("power_line")
+            || lc.contains("powerline")
+        {
+            LayerKind::PowerLine
+        } else if lc.contains("bdforet")
+            || lc.contains("foret")
+            || lc.contains("forest")
+            || lc.contains("haie")
+            || lc.contains("hedge")
+            || lc.contains("vegetation")
+            || lc.contains("boisement")
+        {
+            LayerKind::Vegetation
+        } else if lc.contains("parcelle") || lc.contains("cadastre") {
+            LayerKind::Cadastre
         } else if lc.contains("tower") || lc.contains("pylon") || lc.contains("mast") {
             LayerKind::Tower
         } else if lc.contains("sport") || lc.contains("pitch") || lc.contains("stadium") {
@@ -215,32 +244,37 @@ impl LayerKind {
             LayerKind::Structure => "Structure",
             LayerKind::Tower => "Tower",
             LayerKind::SportsField => "SportsField",
+            LayerKind::PointConstruction => "PointConstruction",
+            LayerKind::LinearConstruction => "LinearConstruction",
+            LayerKind::PowerLine => "PowerLine",
+            LayerKind::Vegetation => "Vegetation",
+            LayerKind::Cadastre => "Cadastre",
         }
     }
 }
 
 /// Extracted 3D footprint + semantic metadata ready for triangulation & glTF encoding.
 #[derive(Debug, Clone)]
-struct BuildingFeature {
+pub(crate) struct BuildingFeature {
     /// Rings in `(lon_deg, lat_deg)`: `[0]` = exterior, `[1..]` = holes.
-    rings: Vec<Vec<(f64, f64)>>,
-    lon_c: f64,
-    lat_c: f64,
-    z_bot: f64,
+    pub(crate) rings: Vec<Vec<(f64, f64)>>,
+    pub(crate) lon_c: f64,
+    pub(crate) lat_c: f64,
+    pub(crate) z_bot: f64,
     /// Eaves elevation (for pitched roofs on convex 4-vertex houses); equals `z_top` for flat roofs.
-    z_eaves: f64,
-    z_top: f64,
-    approx_area_m2: f64,
-    roof_rgba: [u8; 4],
-    wall_rgba: [u8; 4],
-    layer_kind: LayerKind,
-    usage: String,
-    nature: String,
-    height_m: f32,
-    floors: u16,
-    wall_mat: String,
-    roof_mat: String,
-    year: String,
+    pub(crate) z_eaves: f64,
+    pub(crate) z_top: f64,
+    pub(crate) approx_area_m2: f64,
+    pub(crate) roof_rgba: [u8; 4],
+    pub(crate) wall_rgba: [u8; 4],
+    pub(crate) layer_kind: LayerKind,
+    pub(crate) usage: String,
+    pub(crate) nature: String,
+    pub(crate) height_m: f32,
+    pub(crate) floors: u16,
+    pub(crate) wall_mat: String,
+    pub(crate) roof_mat: String,
+    pub(crate) year: String,
 }
 
 fn is_vector_ext(path: &Path) -> bool {
@@ -299,11 +333,16 @@ fn collect_vector_recursive(dir: &Path, include_extra: bool, out: &mut Vec<PathB
             // Skip known non-3D link/auxiliary tables in multi-layer GIS archives
             let is_non_3d_aux = lc.contains("_lien_")
                 || lc.contains("_link_")
+                || lc.contains("adresse_ban")
+                || lc.contains("bassin_versant")
+                || lc.contains("cours_d_eau")
+                || lc.contains("plan_d_eau")
+                || lc.contains("surface_hydrographique")
+                || lc.contains("troncon_hydrographique")
+                || lc.contains("limite_terre_mer")
                 || lc.contains("cimetiere")
                 || lc.contains("cemetery")
-                || lc.contains("lineaire")
-                || lc.contains("orographique")
-                || lc.contains("ponctuelle");
+                || lc.contains("orographique");
             if is_non_3d_aux {
                 continue;
             }
@@ -317,7 +356,7 @@ fn collect_vector_recursive(dir: &Path, include_extra: bool, out: &mut Vec<PathB
 }
 
 /// Choose realistic PBR roof & wall colors from generic (English/French/OSM) attributes.
-fn classify_colors(
+pub(crate) fn classify_colors(
     kind: LayerKind,
     usage: &str,
     nature: &str,
@@ -364,6 +403,52 @@ fn classify_colors(
                 return ([72, 146, 76, 255], [60, 120, 64, 255]);
             }
             return ([112, 142, 118, 255], [96, 122, 100, 255]);
+        }
+        LayerKind::PointConstruction => {
+            if n.contains("eolienne") || n.contains("éolienne") || n.contains("wind") {
+                return ([242, 244, 248, 255], [232, 236, 240, 255]);
+            } else if n.contains("phare") || n.contains("lighthouse") {
+                return ([215, 72, 62, 255], [238, 240, 244, 255]);
+            } else if n.contains("clocher") || n.contains("minaret") || n.contains("spire") {
+                return ([105, 118, 134, 255], [214, 206, 190, 255]);
+            } else if n.contains("chemin") || n.contains("torch") {
+                return ([178, 96, 74, 255], [148, 136, 126, 255]);
+            } else if n.contains("croix") || n.contains("calvaire") {
+                return ([196, 190, 178, 255], [182, 176, 164, 255]);
+            }
+            return ([162, 170, 180, 255], [148, 156, 166, 255]);
+        }
+        LayerKind::LinearConstruction => {
+            if n.contains("pont") || n.contains("viaduc") || n.contains("bridge") {
+                return ([172, 176, 182, 255], [154, 158, 164, 255]);
+            } else if n.contains("portique") {
+                return ([196, 86, 62, 255], [176, 76, 54, 255]);
+            } else if n.contains("barrage") || n.contains("quai") {
+                return ([162, 164, 168, 255], [144, 146, 150, 255]);
+            } else if n.contains("clôture") || n.contains("cloture") {
+                return ([122, 126, 118, 255], [108, 112, 104, 255]);
+            }
+            return ([202, 194, 178, 255], [188, 180, 164, 255]);
+        }
+        LayerKind::PowerLine => return ([168, 176, 186, 255], [150, 158, 168, 255]),
+        LayerKind::Cadastre => return ([218, 196, 140, 255], [186, 164, 114, 255]),
+        LayerKind::Vegetation => {
+            if n.contains("conif")
+                || n.contains("résineux")
+                || n.contains("resineux")
+                || n.contains("pin")
+                || n.contains("sapin")
+                || n.contains("épicéa")
+                || n.contains("epicea")
+                || n.contains("douglas")
+                || n.contains("mélèze")
+                || n.contains("meleze")
+            {
+                return ([42, 88, 48, 255], [34, 72, 40, 255]);
+            } else if n.contains("haie") || n.contains("hedge") || n.contains("arbust") {
+                return ([72, 124, 58, 255], [58, 102, 46, 255]);
+            }
+            return ([58, 112, 52, 255], [46, 92, 42, 255]);
         }
         LayerKind::Building => {}
     }
@@ -522,6 +607,208 @@ unsafe fn extract_points_with_z(
     }
 }
 
+unsafe fn extract_linestrings_with_z(
+    geom: sys::OGRGeometryH,
+    to_wgs84_ct: sys::OGRCoordinateTransformationH,
+    out: &mut Vec<Vec<(f64, f64, f64)>>,
+) {
+    let raw_type = (sys::OGR_G_GetGeometryType(geom) as u32) & 0xff;
+    match raw_type {
+        2 => {
+            let n_pts = sys::OGR_G_GetPointCount(geom);
+            if n_pts >= 2 {
+                let mut line: Vec<(f64, f64, f64)> = Vec::with_capacity(n_pts as usize);
+                for i in 0..n_pts {
+                    let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
+                    sys::OGR_G_GetPoint(geom, i, &mut x, &mut y, &mut z);
+                    if !z.is_finite() || z <= -500.0 || z >= 9000.0 {
+                        continue;
+                    }
+                    let z_orig = z;
+                    if !to_wgs84_ct.is_null() {
+                        let mut dummy_z = 0.0;
+                        sys::OCTTransform(to_wgs84_ct, 1, &mut x, &mut y, &mut dummy_z);
+                    }
+                    if let Some(&(lx, ly, _)) = line.last() {
+                        if (lx - x).abs() < 1e-9 && (ly - y).abs() < 1e-9 {
+                            continue;
+                        }
+                    }
+                    line.push((x, y, z_orig));
+                }
+                if line.len() >= 2 {
+                    out.push(line);
+                }
+            }
+        }
+        5 | 7 => {
+            let n_sub = sys::OGR_G_GetGeometryCount(geom);
+            for i in 0..n_sub {
+                let sub = sys::OGR_G_GetGeometryRef(geom, i);
+                if !sub.is_null() {
+                    extract_linestrings_with_z(sub, to_wgs84_ct, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn build_regular_polygon(
+    lon_c: f64,
+    lat_c: f64,
+    radius_m: f64,
+    sides: usize,
+) -> Vec<(f64, f64)> {
+    let n = sides.max(4);
+    let m_per_deg_lat = 111_320.0;
+    let m_per_deg_lon = 111_320.0 * lat_c.to_radians().cos().abs().max(0.1);
+    let mut ring = Vec::with_capacity(n);
+    for i in 0..n {
+        let ang = (i as f64) * std::f64::consts::TAU / (n as f64) + std::f64::consts::FRAC_PI_4;
+        ring.push((
+            lon_c + (radius_m * ang.cos()) / m_per_deg_lon,
+            lat_c + (radius_m * ang.sin()) / m_per_deg_lat,
+        ));
+    }
+    ring
+}
+
+pub(crate) fn build_ribbon_polygon(
+    pts: &[(f64, f64)],
+    half_width_m: f64,
+) -> Option<Vec<(f64, f64)>> {
+    if pts.len() < 2 {
+        return None;
+    }
+    let lat_mid = pts[pts.len() / 2].1;
+    let m_per_deg_lat = 111_320.0;
+    let m_per_deg_lon = 111_320.0 * lat_mid.to_radians().cos().abs().max(0.1);
+    let mut left = Vec::with_capacity(pts.len());
+    let mut right = Vec::with_capacity(pts.len());
+
+    for i in 0..pts.len() {
+        let (p_prev, p_next) = if i == 0 {
+            (pts[0], pts[1])
+        } else if i + 1 == pts.len() {
+            (pts[i - 1], pts[i])
+        } else {
+            (pts[i - 1], pts[i + 1])
+        };
+        let dx = (p_next.0 - p_prev.0) * m_per_deg_lon;
+        let dy = (p_next.1 - p_prev.1) * m_per_deg_lat;
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 1e-6 {
+            continue;
+        }
+        let nx = -dy / len;
+        let ny = dx / len;
+        let dlon = (nx * half_width_m) / m_per_deg_lon;
+        let dlat = (ny * half_width_m) / m_per_deg_lat;
+        left.push((pts[i].0 + dlon, pts[i].1 + dlat));
+        right.push((pts[i].0 - dlon, pts[i].1 - dlat));
+    }
+    if left.len() < 2 {
+        return None;
+    }
+    left.extend(right.into_iter().rev());
+    Some(left)
+}
+
+/// Return `(radius_m, sides, default_height_m, eaves_ratio, is_wind_turbine)` for BD TOPO point constructions.
+pub(crate) fn point_construction_spec(
+    nature: &str,
+    hauteur: Option<f64>,
+) -> (f64, usize, f64, f64, bool) {
+    let n = nature.to_ascii_lowercase();
+    if n.contains("eolienne") || n.contains("éolienne") || n.contains("wind") {
+        let h = hauteur.filter(|&v| v >= 10.0).unwrap_or(80.0);
+        (2.4, 8, h, 1.0, true)
+    } else if n.contains("phare") || n.contains("lighthouse") {
+        let h = hauteur.filter(|&v| v >= 3.0).unwrap_or(25.0);
+        (3.0, 8, h, 0.85, false)
+    } else if n.contains("clocher") || n.contains("minaret") || n.contains("spire") {
+        let h = hauteur.filter(|&v| v >= 3.0).unwrap_or(25.0);
+        (2.6, 4, h, 0.72, false)
+    } else if n.contains("chemin") || n.contains("torch") {
+        let h = hauteur.filter(|&v| v >= 3.0).unwrap_or(30.0);
+        (1.8, 8, h, 1.0, false)
+    } else if n.contains("antenne") {
+        let h = hauteur.filter(|&v| v >= 3.0).unwrap_or(30.0);
+        (1.0, 4, h, 1.0, false)
+    } else if n.contains("transformateur") {
+        let h = hauteur.filter(|&v| v >= 1.5).unwrap_or(3.2);
+        (1.8, 4, h, 1.0, false)
+    } else if n.contains("puits") {
+        let h = hauteur.filter(|&v| v >= 1.5).unwrap_or(5.0);
+        (2.0, 4, h, 1.0, false)
+    } else if n.contains("croix") || n.contains("calvaire") {
+        let h = hauteur.filter(|&v| v >= 1.5).unwrap_or(3.5);
+        (0.6, 4, h, 1.0, false)
+    } else {
+        let h = hauteur.filter(|&v| v >= 1.5).unwrap_or(15.0);
+        (2.2, 6, h, 1.0, false)
+    }
+}
+
+/// Return `Some((half_width_m, height_m))` for linear constructions / hedges (`None` skips underground tunnels).
+pub(crate) fn linear_construction_spec(kind: LayerKind, nature: &str) -> Option<(f64, f64)> {
+    let n = nature.to_ascii_lowercase();
+    if n.contains("tunnel") {
+        return None;
+    }
+    if kind == LayerKind::Vegetation {
+        return Some((1.2, 3.0));
+    }
+    if n.contains("pont") || n.contains("viaduc") || n.contains("bridge") {
+        Some((3.0, 1.8))
+    } else if n.contains("barrage") || n.contains("dam") {
+        Some((2.0, 8.0))
+    } else if n.contains("quai") {
+        Some((1.5, 2.5))
+    } else if n.contains("portique") {
+        Some((1.2, 18.0))
+    } else if n.contains("fronton") {
+        Some((0.6, 10.0))
+    } else if n.contains("anti-bruit") {
+        Some((0.35, 3.5))
+    } else if n.contains("mur") {
+        Some((0.35, 2.5))
+    } else if n.contains("ruine") {
+        Some((0.45, 1.5))
+    } else if n.contains("clôture") || n.contains("cloture") {
+        Some((0.18, 1.5))
+    } else {
+        Some((0.4, 2.0))
+    }
+}
+
+pub(crate) fn vegetation_height_m(nature: &str, hauteur: Option<f64>) -> f64 {
+    if let Some(h) = hauteur.filter(|&v| v >= 1.5) {
+        return h;
+    }
+    let n = nature.to_ascii_lowercase();
+    if n.contains("conif")
+        || n.contains("résineux")
+        || n.contains("resineux")
+        || n.contains("pin")
+        || n.contains("sapin")
+        || n.contains("épicéa")
+        || n.contains("epicea")
+        || n.contains("douglas")
+    {
+        18.0
+    } else if n.contains("taillis")
+        || n.contains("lande")
+        || n.contains("fourré")
+        || n.contains("haie")
+    {
+        5.5
+    } else {
+        14.0
+    }
+}
+
 unsafe fn extract_polygons_from_geom(
     geom: sys::OGRGeometryH,
     out_polys: &mut Vec<Vec<Vec<(f64, f64)>>>,
@@ -581,6 +868,136 @@ unsafe fn extract_polygons_from_geom(
             }
         }
         _ => {}
+    }
+}
+
+/// Lightweight GDAL raster sampler used to drape 2D layers (e.g. cadastral parcels, 2D forests).
+pub(crate) struct DemSampler {
+    pub(crate) path: PathBuf,
+    ds: sys::GDALDatasetH,
+    band: sys::GDALRasterBandH,
+    width: i32,
+    height: i32,
+    inv_gt: [f64; 6],
+    to_dem_ct: sys::OGRCoordinateTransformationH,
+}
+
+impl DemSampler {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
+        ensure_gdal_registered();
+        let path_str = path
+            .to_str()
+            .ok_or_else(|| anyhow!("Non-UTF8 DEM path '{}'", path.display()))?;
+        let c_path = CString::new(path_str)?;
+        let ds = unsafe { sys::GDALOpen(c_path.as_ptr(), sys::GDALAccess::GA_ReadOnly) };
+        if ds.is_null() {
+            return Err(anyhow!("Failed to open DEM raster '{}'", path.display()));
+        }
+        let width = unsafe { sys::GDALGetRasterXSize(ds) };
+        let height = unsafe { sys::GDALGetRasterYSize(ds) };
+        let band = unsafe { sys::GDALGetRasterBand(ds, 1) };
+        if band.is_null() || width <= 0 || height <= 0 {
+            unsafe { sys::GDALClose(ds) };
+            return Err(anyhow!(
+                "DEM '{}' has no valid raster band 1",
+                path.display()
+            ));
+        }
+        let mut gt = [0.0_f64; 6];
+        let mut inv_gt = [0.0_f64; 6];
+        if unsafe { sys::GDALGetGeoTransform(ds, gt.as_mut_ptr()) } != sys::CPLErr::CE_None
+            || unsafe { sys::GDALInvGeoTransform(gt.as_mut_ptr(), inv_gt.as_mut_ptr()) } == 0
+        {
+            unsafe { sys::GDALClose(ds) };
+            return Err(anyhow!(
+                "DEM '{}' has no invertible GeoTransform",
+                path.display()
+            ));
+        }
+        let mut to_dem_ct: sys::OGRCoordinateTransformationH = std::ptr::null_mut();
+        let dem_srs = unsafe { sys::GDALGetSpatialRef(ds) };
+        if !dem_srs.is_null() {
+            let srs_4326 = unsafe { sys::OSRNewSpatialReference(std::ptr::null()) };
+            if !srs_4326.is_null() {
+                unsafe {
+                    sys::OSRImportFromEPSG(srs_4326, 4326);
+                    sys::OSRSetAxisMappingStrategy(
+                        srs_4326,
+                        sys::OSRAxisMappingStrategy::OAMS_TRADITIONAL_GIS_ORDER,
+                    );
+                    let dem_clone = sys::OSRClone(dem_srs);
+                    if !dem_clone.is_null() {
+                        sys::OSRSetAxisMappingStrategy(
+                            dem_clone,
+                            sys::OSRAxisMappingStrategy::OAMS_TRADITIONAL_GIS_ORDER,
+                        );
+                        if sys::OSRIsSame(srs_4326, dem_clone) == 0 {
+                            to_dem_ct = sys::OCTNewCoordinateTransformation(srs_4326, dem_clone);
+                        }
+                        sys::OSRDestroySpatialReference(dem_clone);
+                    }
+                    sys::OSRDestroySpatialReference(srs_4326);
+                }
+            }
+        }
+        Ok(Self {
+            path: path.to_path_buf(),
+            ds,
+            band,
+            width,
+            height,
+            inv_gt,
+            to_dem_ct,
+        })
+    }
+
+    pub(crate) fn sample_lonlat(&self, lon: f64, lat: f64) -> Option<f64> {
+        let (mut x, mut y, mut z) = (lon, lat, 0.0);
+        if !self.to_dem_ct.is_null()
+            && unsafe { sys::OCTTransform(self.to_dem_ct, 1, &mut x, &mut y, &mut z) } == 0
+        {
+            return None;
+        }
+        let px = (self.inv_gt[0] + self.inv_gt[1] * x + self.inv_gt[2] * y).floor() as i32;
+        let py = (self.inv_gt[3] + self.inv_gt[4] * x + self.inv_gt[5] * y).floor() as i32;
+        if px < 0 || py < 0 || px >= self.width || py >= self.height {
+            return None;
+        }
+        let mut val = 0.0_f64;
+        let err = unsafe {
+            sys::GDALRasterIO(
+                self.band,
+                sys::GDALRWFlag::GF_Read,
+                px,
+                py,
+                1,
+                1,
+                (&mut val as *mut f64) as *mut std::ffi::c_void,
+                1,
+                1,
+                sys::GDALDataType::GDT_Float64,
+                0,
+                0,
+            )
+        };
+        if err == sys::CPLErr::CE_None && val.is_finite() && val > -500.0 && val < 9000.0 {
+            Some(val)
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for DemSampler {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.to_dem_ct.is_null() {
+                sys::OCTDestroyCoordinateTransformation(self.to_dem_ct);
+            }
+            if !self.ds.is_null() {
+                sys::GDALClose(self.ds);
+            }
+        }
     }
 }
 
@@ -703,6 +1120,7 @@ impl OpenedBatiFile {
         vertical_shift: f64,
         skirt_depth_m: f64,
         field_map: &VectorFieldMap,
+        dem: Option<&DemSampler>,
         out: &mut Vec<BuildingFeature>,
     ) -> Result<()> {
         let mc_b = mc.bounds();
@@ -776,6 +1194,7 @@ impl OpenedBatiFile {
             sys::OGR_L_ResetReading(self.layer);
             let mut polys: Vec<Vec<Vec<(f64, f64)>>> = Vec::new();
             let mut pts_z: Vec<(f64, f64, f64)> = Vec::new();
+            let mut lines_z: Vec<Vec<(f64, f64, f64)>> = Vec::new();
             loop {
                 let feat = sys::OGR_L_GetNextFeature(self.layer);
                 if feat.is_null() {
@@ -807,13 +1226,37 @@ impl OpenedBatiFile {
                         String::new()
                     };
 
-                    if self.kind == LayerKind::Tower {
+                    if matches!(self.kind, LayerKind::Tower | LayerKind::PointConstruction) {
                         pts_z.clear();
                         extract_points_with_z(geom, self.to_wgs84_ct, &mut pts_z);
-                        let h_pyl = get_opt_double(feat, idx_hauteur)
-                            .filter(|&h| (3.0..=350.0).contains(&h))
-                            .unwrap_or(25.0);
-                        let (roof_rgba, wall_rgba) = classify_colors(self.kind, "", "", "", "");
+                        let nature_raw = get_opt_string(feat, idx_nature);
+                        let nature_det = get_opt_string(feat, idx_nature_det);
+                        let nature = if !nature_det.is_empty() {
+                            nature_det
+                        } else if !nature_raw.is_empty() {
+                            nature_raw
+                        } else if self.kind == LayerKind::Tower {
+                            "Tower".to_string()
+                        } else {
+                            "Construction".to_string()
+                        };
+                        let hauteur_opt = get_opt_double(feat, idx_hauteur);
+                        let (radius_m, sides, h_pt, eaves_ratio, is_wind_turbine) =
+                            if self.kind == LayerKind::Tower {
+                                (
+                                    3.0,
+                                    4,
+                                    hauteur_opt
+                                        .filter(|&h| (3.0..=350.0).contains(&h))
+                                        .unwrap_or(25.0),
+                                    1.0,
+                                    false,
+                                )
+                            } else {
+                                point_construction_spec(&nature, hauteur_opt)
+                            };
+                        let (roof_rgba, wall_rgba) =
+                            classify_colors(self.kind, "", &nature, "", "");
                         for (lon_c, lat_c, z_base_o) in pts_z.drain(..) {
                             if coord_for_lonlat(mc.z, lon_c, lat_c) != mc {
                                 continue;
@@ -829,34 +1272,179 @@ impl OpenedBatiFile {
                             }
                             let geoid_n = geoid.map_or(0.0, |g| g.undulation_m(lon_c, lat_c));
                             let z_bot = z_base_o + geoid_n + vertical_shift - skirt_depth_m;
-                            let z_top = z_base_o + h_pyl + geoid_n + vertical_shift;
-                            let dlat = 3.0 / 111_320.0;
-                            let dlon = 3.0 / (111_320.0 * lat_c.to_radians().cos().abs().max(0.1));
-                            let footprint = vec![vec![
-                                (lon_c - dlon, lat_c - dlat),
-                                (lon_c + dlon, lat_c - dlat),
-                                (lon_c + dlon, lat_c + dlat),
-                                (lon_c - dlon, lat_c + dlat),
-                            ]];
+                            let z_top = z_base_o + h_pt + geoid_n + vertical_shift;
+                            let z_eaves = z_base_o + h_pt * eaves_ratio + geoid_n + vertical_shift;
+                            let footprint =
+                                vec![build_regular_polygon(lon_c, lat_c, radius_m, sides)];
                             out.push(BuildingFeature {
                                 rings: footprint,
                                 lon_c,
                                 lat_c,
                                 z_bot,
-                                z_eaves: z_top,
+                                z_eaves,
                                 z_top,
-                                approx_area_m2: 36.0,
+                                approx_area_m2: std::f64::consts::PI * radius_m * radius_m,
                                 roof_rgba,
                                 wall_rgba,
-                                layer_kind: LayerKind::Tower,
+                                layer_kind: self.kind,
                                 usage: "Utility".to_string(),
-                                nature: "Tower".to_string(),
-                                height_m: h_pyl as f32,
+                                nature: nature.clone(),
+                                height_m: h_pt as f32,
                                 floors: 0,
                                 wall_mat: "Steel".to_string(),
                                 roof_mat: String::new(),
                                 year: year.clone(),
                             });
+                            if is_wind_turbine {
+                                let m_per_deg_lat = 111_320.0;
+                                let m_per_deg_lon =
+                                    111_320.0 * lat_c.to_radians().cos().abs().max(0.1);
+                                let rx = 14.0 / m_per_deg_lon;
+                                let ry = 1.2 / m_per_deg_lat;
+                                out.push(BuildingFeature {
+                                    rings: vec![vec![
+                                        (lon_c - rx, lat_c - ry),
+                                        (lon_c + rx, lat_c - ry),
+                                        (lon_c + rx, lat_c + ry),
+                                        (lon_c - rx, lat_c + ry),
+                                    ]],
+                                    lon_c,
+                                    lat_c,
+                                    z_bot: z_top - 1.4,
+                                    z_eaves: z_top + 1.4,
+                                    z_top: z_top + 1.4,
+                                    approx_area_m2: 67.2,
+                                    roof_rgba,
+                                    wall_rgba,
+                                    layer_kind: self.kind,
+                                    usage: "Energy".to_string(),
+                                    nature: nature.clone(),
+                                    height_m: 2.8,
+                                    floors: 0,
+                                    wall_mat: "Composite".to_string(),
+                                    roof_mat: String::new(),
+                                    year: year.clone(),
+                                });
+                            }
+                        }
+                    } else if self.kind == LayerKind::PowerLine {
+                        let nature = get_opt_string(feat, idx_nature);
+                        lines_z.clear();
+                        extract_linestrings_with_z(geom, self.to_wgs84_ct, &mut lines_z);
+                        let (roof_rgba, wall_rgba) =
+                            classify_colors(self.kind, "PowerLine", &nature, "", "");
+                        for line in lines_z.drain(..) {
+                            let z_mean_o =
+                                line.iter().map(|p| p.2).sum::<f64>() / line.len() as f64;
+                            let pts_2d: Vec<(f64, f64)> =
+                                line.iter().map(|&(lo, la, _)| (lo, la)).collect();
+                            let Some(ring) = build_ribbon_polygon(&pts_2d, 0.25) else {
+                                continue;
+                            };
+                            let lon_c = ring.iter().map(|p| p.0).sum::<f64>() / ring.len() as f64;
+                            let lat_c = ring.iter().map(|p| p.1).sum::<f64>() / ring.len() as f64;
+                            if coord_for_lonlat(mc.z, lon_c, lat_c) != mc {
+                                continue;
+                            }
+                            if let Some(b) = clip_bbox {
+                                if lon_c < b.west
+                                    || lon_c > b.east
+                                    || lat_c < b.south
+                                    || lat_c > b.north
+                                {
+                                    continue;
+                                }
+                            }
+                            let geoid_n = geoid.map_or(0.0, |g| g.undulation_m(lon_c, lat_c));
+                            let z_mid = z_mean_o + geoid_n + vertical_shift;
+                            let m_per_deg_lon = 111_320.0 * lat_c.to_radians().cos().abs().max(0.1);
+                            let approx_area_m2 =
+                                ring_signed_area(&ring).abs() * 111_320.0 * m_per_deg_lon;
+                            out.push(BuildingFeature {
+                                rings: vec![ring],
+                                lon_c,
+                                lat_c,
+                                z_bot: z_mid - 0.15,
+                                z_eaves: z_mid + 0.15,
+                                z_top: z_mid + 0.15,
+                                approx_area_m2: approx_area_m2.max(1.0),
+                                roof_rgba,
+                                wall_rgba,
+                                layer_kind: self.kind,
+                                usage: "PowerLine".to_string(),
+                                nature: nature.clone(),
+                                height_m: 0.3,
+                                floors: 0,
+                                wall_mat: "Steel".to_string(),
+                                roof_mat: String::new(),
+                                year: year.clone(),
+                            });
+                        }
+                    } else if self.kind == LayerKind::LinearConstruction {
+                        let nature_raw = get_opt_string(feat, idx_nature);
+                        let nature_det = get_opt_string(feat, idx_nature_det);
+                        let nature = if !nature_det.is_empty() {
+                            nature_det
+                        } else {
+                            nature_raw
+                        };
+                        if let Some((half_w, h_lin)) = linear_construction_spec(self.kind, &nature)
+                        {
+                            lines_z.clear();
+                            extract_linestrings_with_z(geom, self.to_wgs84_ct, &mut lines_z);
+                            let (roof_rgba, wall_rgba) =
+                                classify_colors(self.kind, "", &nature, "", "");
+                            for line in lines_z.drain(..) {
+                                let z_base_o =
+                                    line.iter().map(|p| p.2).sum::<f64>() / line.len() as f64;
+                                let pts_2d: Vec<(f64, f64)> =
+                                    line.iter().map(|&(lo, la, _)| (lo, la)).collect();
+                                let Some(ring) = build_ribbon_polygon(&pts_2d, half_w) else {
+                                    continue;
+                                };
+                                let lon_c =
+                                    ring.iter().map(|p| p.0).sum::<f64>() / ring.len() as f64;
+                                let lat_c =
+                                    ring.iter().map(|p| p.1).sum::<f64>() / ring.len() as f64;
+                                if coord_for_lonlat(mc.z, lon_c, lat_c) != mc {
+                                    continue;
+                                }
+                                if let Some(b) = clip_bbox {
+                                    if lon_c < b.west
+                                        || lon_c > b.east
+                                        || lat_c < b.south
+                                        || lat_c > b.north
+                                    {
+                                        continue;
+                                    }
+                                }
+                                let geoid_n = geoid.map_or(0.0, |g| g.undulation_m(lon_c, lat_c));
+                                let z_bot = z_base_o + geoid_n + vertical_shift - skirt_depth_m;
+                                let z_top = z_base_o + h_lin + geoid_n + vertical_shift;
+                                let m_per_deg_lon =
+                                    111_320.0 * lat_c.to_radians().cos().abs().max(0.1);
+                                let approx_area_m2 =
+                                    ring_signed_area(&ring).abs() * 111_320.0 * m_per_deg_lon;
+                                out.push(BuildingFeature {
+                                    rings: vec![ring],
+                                    lon_c,
+                                    lat_c,
+                                    z_bot,
+                                    z_eaves: z_top,
+                                    z_top,
+                                    approx_area_m2: approx_area_m2.max(1.0),
+                                    roof_rgba,
+                                    wall_rgba,
+                                    layer_kind: self.kind,
+                                    usage: "Infrastructure".to_string(),
+                                    nature: nature.clone(),
+                                    height_m: h_lin as f32,
+                                    floors: 0,
+                                    wall_mat: String::new(),
+                                    roof_mat: String::new(),
+                                    year: year.clone(),
+                                });
+                            }
                         }
                     } else {
                         let floors = get_opt_int(feat, idx_etages);
@@ -872,34 +1460,46 @@ impl OpenedBatiFile {
                         let toit_min = get_opt_double(feat, idx_alt_toit_min);
                         let toit_max = get_opt_double(feat, idx_alt_toit_max);
 
-                        let base_ortho =
-                            if matches!(self.kind, LayerKind::Structure | LayerKind::SportsField) {
-                                let (mut z_sum, mut z_cnt) = (0.0, 0usize);
-                                extract_valid_z_mean(geom, &mut z_sum, &mut z_cnt);
-                                if z_cnt > 0 {
-                                    Some(z_sum / z_cnt as f64)
-                                } else {
-                                    None
-                                }
+                        let base_ortho = if matches!(
+                            self.kind,
+                            LayerKind::Structure
+                                | LayerKind::SportsField
+                                | LayerKind::Vegetation
+                                | LayerKind::Cadastre
+                        ) {
+                            let (mut z_sum, mut z_cnt) = (0.0, 0usize);
+                            extract_valid_z_mean(geom, &mut z_sum, &mut z_cnt);
+                            if z_cnt > 0 {
+                                Some(z_sum / z_cnt as f64)
                             } else {
-                                sol_min.or(sol_max).or_else(|| {
-                                    match (toit_min.or(toit_max), hauteur) {
-                                        (Some(t), Some(h)) => Some(t - h),
-                                        _ => {
-                                            // Fallback to 3D geometry vertex Z (e.g. CityGML / 3D GeoJSON)
-                                            let (mut z_sum, mut z_cnt) = (0.0, 0usize);
-                                            extract_valid_z_mean(geom, &mut z_sum, &mut z_cnt);
-                                            if z_cnt > 0 {
-                                                Some(z_sum / z_cnt as f64)
-                                            } else {
-                                                None
-                                            }
+                                None
+                            }
+                        } else {
+                            sol_min.or(sol_max).or_else(|| {
+                                match (toit_min.or(toit_max), hauteur) {
+                                    (Some(t), Some(h)) => Some(t - h),
+                                    _ => {
+                                        // Fallback to 3D geometry vertex Z (e.g. CityGML / 3D GeoJSON)
+                                        let (mut z_sum, mut z_cnt) = (0.0, 0usize);
+                                        extract_valid_z_mean(geom, &mut z_sum, &mut z_cnt);
+                                        if z_cnt > 0 {
+                                            Some(z_sum / z_cnt as f64)
+                                        } else {
+                                            None
                                         }
                                     }
-                                })
-                            };
+                                }
+                            })
+                        };
 
-                        if let Some(z_base_o) = base_ortho {
+                        let can_sample_dem = dem.is_some()
+                            && matches!(
+                                self.kind,
+                                LayerKind::Cadastre
+                                    | LayerKind::Vegetation
+                                    | LayerKind::SportsField
+                            );
+                        if base_ortho.is_some() || can_sample_dem {
                             let nature_raw = get_opt_string(feat, idx_nature);
                             let nature_det = get_opt_string(feat, idx_nature_det);
                             let nature = if !nature_det.is_empty() {
@@ -916,131 +1516,164 @@ impl OpenedBatiFile {
                                 }
                             };
 
-                            let (z_eaves_o, z_top_o) = match self.kind {
-                                LayerKind::SportsField => (z_base_o + 0.45, z_base_o + 0.45),
-                                LayerKind::Structure => {
-                                    let nl = nature.to_ascii_lowercase();
-                                    let thick = if nl.contains("dam")
-                                        || nl.contains("barrage")
-                                        || nl.contains("dike")
-                                        || nl.contains("digue")
-                                    {
-                                        4.0
-                                    } else if nl.contains("bridge")
-                                        || nl.contains("pont")
-                                        || nl.contains("viaduc")
-                                    {
-                                        2.2
-                                    } else {
-                                        1.5
-                                    };
-                                    (z_base_o + thick, z_base_o + thick)
-                                }
-                                _ => {
-                                    let top_o = match (toit_max.or(toit_min), hauteur) {
-                                        (Some(t), Some(h)) => t.max(z_base_o + h.min(3.0)),
-                                        (Some(t), None) => t.max(z_base_o + 3.0),
-                                        (None, Some(h)) => z_base_o + h,
-                                        (None, None) => z_base_o + 4.5,
-                                    };
-                                    let eaves_o = match (toit_min, toit_max) {
-                                        (Some(tmin), Some(tmax))
-                                            if tmax > tmin + 0.8 && tmin > z_base_o + 1.8 =>
-                                        {
-                                            tmin
-                                        }
-                                        _ => top_o,
-                                    };
-                                    (eaves_o, top_o)
-                                }
-                            };
+                            let roof_mat = get_opt_string(feat, idx_roof_mat);
+                            let wall_mat = get_opt_string(feat, idx_wall_mat);
+                            let (roof_rgba, wall_rgba) =
+                                classify_colors(self.kind, &usage, &nature, &roof_mat, &wall_mat);
 
-                            if z_top_o > z_base_o + 0.3 {
-                                let roof_mat = get_opt_string(feat, idx_roof_mat);
-                                let wall_mat = get_opt_string(feat, idx_wall_mat);
-                                let (roof_rgba, wall_rgba) = classify_colors(
-                                    self.kind, &usage, &nature, &roof_mat, &wall_mat,
-                                );
-
-                                polys.clear();
-                                if !self.to_wgs84_ct.is_null() {
-                                    let cloned = sys::OGR_G_Clone(geom);
-                                    if !cloned.is_null() {
-                                        if sys::OGR_G_Transform(cloned, self.to_wgs84_ct) == 0 {
-                                            extract_polygons_from_geom(cloned, &mut polys);
-                                        }
-                                        sys::OGR_G_DestroyGeometry(cloned);
+                            polys.clear();
+                            if !self.to_wgs84_ct.is_null() {
+                                let cloned = sys::OGR_G_Clone(geom);
+                                if !cloned.is_null() {
+                                    if sys::OGR_G_Transform(cloned, self.to_wgs84_ct) == 0 {
+                                        extract_polygons_from_geom(cloned, &mut polys);
                                     }
+                                    sys::OGR_G_DestroyGeometry(cloned);
+                                }
+                            } else {
+                                extract_polygons_from_geom(geom, &mut polys);
+                            }
+                            if polys.is_empty() && self.kind == LayerKind::Vegetation {
+                                lines_z.clear();
+                                extract_linestrings_with_z(geom, self.to_wgs84_ct, &mut lines_z);
+                                if let Some((half_w, _)) =
+                                    linear_construction_spec(self.kind, &nature)
+                                {
+                                    for line in lines_z.drain(..) {
+                                        let pts_2d: Vec<(f64, f64)> =
+                                            line.iter().map(|&(lo, la, _)| (lo, la)).collect();
+                                        if let Some(ring) = build_ribbon_polygon(&pts_2d, half_w) {
+                                            polys.push(vec![ring]);
+                                        }
+                                    }
+                                }
+                            }
+
+                            for rings in polys.drain(..) {
+                                let ext = &rings[0];
+                                let mut sum_lon = 0.0;
+                                let mut sum_lat = 0.0;
+                                for &(lo, la) in ext {
+                                    sum_lon += lo;
+                                    sum_lat += la;
+                                }
+                                let lon_c = sum_lon / ext.len() as f64;
+                                let lat_c = sum_lat / ext.len() as f64;
+
+                                // Strict ownership check: guarantees ZERO duplicate objects across macro-cells!
+                                if coord_for_lonlat(mc.z, lon_c, lat_c) != mc {
+                                    continue;
+                                }
+                                if let Some(b) = clip_bbox {
+                                    if lon_c < b.west
+                                        || lon_c > b.east
+                                        || lat_c < b.south
+                                        || lat_c > b.north
+                                    {
+                                        continue;
+                                    }
+                                }
+
+                                let Some(z_base_o) = base_ortho
+                                    .or_else(|| dem.and_then(|d| d.sample_lonlat(lon_c, lat_c)))
+                                else {
+                                    continue;
+                                };
+
+                                let (z_eaves_o, z_top_o) = match self.kind {
+                                    LayerKind::SportsField => (z_base_o + 0.45, z_base_o + 0.45),
+                                    LayerKind::Cadastre => (z_base_o + 0.35, z_base_o + 0.35),
+                                    LayerKind::Vegetation => {
+                                        let h_veg = vegetation_height_m(&nature, hauteur);
+                                        (z_base_o + h_veg, z_base_o + h_veg)
+                                    }
+                                    LayerKind::Structure => {
+                                        let nl = nature.to_ascii_lowercase();
+                                        let thick = if nl.contains("dam")
+                                            || nl.contains("barrage")
+                                            || nl.contains("dike")
+                                            || nl.contains("digue")
+                                        {
+                                            4.0
+                                        } else if nl.contains("bridge")
+                                            || nl.contains("pont")
+                                            || nl.contains("viaduc")
+                                        {
+                                            2.2
+                                        } else {
+                                            1.5
+                                        };
+                                        (z_base_o + thick, z_base_o + thick)
+                                    }
+                                    _ => {
+                                        let top_o = match (toit_max.or(toit_min), hauteur) {
+                                            (Some(t), Some(h)) => t.max(z_base_o + h.min(3.0)),
+                                            (Some(t), None) => t.max(z_base_o + 3.0),
+                                            (None, Some(h)) => z_base_o + h,
+                                            (None, None) => z_base_o + 4.5,
+                                        };
+                                        let eaves_o = match (toit_min, toit_max) {
+                                            (Some(tmin), Some(tmax))
+                                                if tmax > tmin + 0.8 && tmin > z_base_o + 1.8 =>
+                                            {
+                                                tmin
+                                            }
+                                            _ => top_o,
+                                        };
+                                        (eaves_o, top_o)
+                                    }
+                                };
+                                if z_top_o <= z_base_o + 0.3 {
+                                    continue;
+                                }
+
+                                let area_deg2 = ring_signed_area(ext).abs();
+                                let m_per_deg_lat = 111_320.0;
+                                let m_per_deg_lon =
+                                    111_320.0 * lat_c.to_radians().cos().abs().max(0.1);
+                                let approx_area_m2 = area_deg2 * m_per_deg_lat * m_per_deg_lon;
+                                let min_area = if matches!(
+                                    self.kind,
+                                    LayerKind::Vegetation | LayerKind::Cadastre
+                                ) {
+                                    0.5
                                 } else {
-                                    extract_polygons_from_geom(geom, &mut polys);
+                                    4.0
+                                };
+                                if approx_area_m2 < min_area {
+                                    continue;
                                 }
 
+                                let geoid_n = geoid.map_or(0.0, |g| g.undulation_m(lon_c, lat_c));
+                                let skirt = match self.kind {
+                                    LayerKind::SportsField => 0.8,
+                                    LayerKind::Cadastre => 0.6,
+                                    _ => skirt_depth_m,
+                                };
+                                let z_bot = z_base_o + geoid_n + vertical_shift - skirt;
+                                let z_eaves = z_eaves_o + geoid_n + vertical_shift;
+                                let z_top = z_top_o + geoid_n + vertical_shift;
                                 let height_m = (z_top_o - z_base_o) as f32;
-                                for rings in polys.drain(..) {
-                                    let ext = &rings[0];
-                                    let mut sum_lon = 0.0;
-                                    let mut sum_lat = 0.0;
-                                    for &(lo, la) in ext {
-                                        sum_lon += lo;
-                                        sum_lat += la;
-                                    }
-                                    let lon_c = sum_lon / ext.len() as f64;
-                                    let lat_c = sum_lat / ext.len() as f64;
 
-                                    // Strict ownership check: guarantees ZERO duplicate objects across macro-cells!
-                                    if coord_for_lonlat(mc.z, lon_c, lat_c) != mc {
-                                        continue;
-                                    }
-                                    if let Some(b) = clip_bbox {
-                                        if lon_c < b.west
-                                            || lon_c > b.east
-                                            || lat_c < b.south
-                                            || lat_c > b.north
-                                        {
-                                            continue;
-                                        }
-                                    }
-
-                                    let area_deg2 = ring_signed_area(ext).abs();
-                                    let m_per_deg_lat = 111_320.0;
-                                    let m_per_deg_lon =
-                                        111_320.0 * lat_c.to_radians().cos().abs().max(0.1);
-                                    let approx_area_m2 = area_deg2 * m_per_deg_lat * m_per_deg_lon;
-                                    if approx_area_m2 < 4.0 {
-                                        continue;
-                                    }
-
-                                    let geoid_n =
-                                        geoid.map_or(0.0, |g| g.undulation_m(lon_c, lat_c));
-                                    let skirt = if self.kind == LayerKind::SportsField {
-                                        0.8
-                                    } else {
-                                        skirt_depth_m
-                                    };
-                                    let z_bot = z_base_o + geoid_n + vertical_shift - skirt;
-                                    let z_eaves = z_eaves_o + geoid_n + vertical_shift;
-                                    let z_top = z_top_o + geoid_n + vertical_shift;
-
-                                    out.push(BuildingFeature {
-                                        rings,
-                                        lon_c,
-                                        lat_c,
-                                        z_bot,
-                                        z_eaves,
-                                        z_top,
-                                        approx_area_m2,
-                                        roof_rgba,
-                                        wall_rgba,
-                                        layer_kind: self.kind,
-                                        usage: usage.clone(),
-                                        nature: nature.clone(),
-                                        height_m,
-                                        floors,
-                                        wall_mat: wall_mat.clone(),
-                                        roof_mat: roof_mat.clone(),
-                                        year: year.clone(),
-                                    });
-                                }
+                                out.push(BuildingFeature {
+                                    rings,
+                                    lon_c,
+                                    lat_c,
+                                    z_bot,
+                                    z_eaves,
+                                    z_top,
+                                    approx_area_m2,
+                                    roof_rgba,
+                                    wall_rgba,
+                                    layer_kind: self.kind,
+                                    usage: usage.clone(),
+                                    nature: nature.clone(),
+                                    height_m,
+                                    floors,
+                                    wall_mat: wall_mat.clone(),
+                                    roof_mat: roof_mat.clone(),
+                                    year: year.clone(),
+                                });
                             }
                         }
                     }
@@ -1071,7 +1704,7 @@ impl Drop for OpenedBatiFile {
 // --- Pure-Rust 2D polygon-with-holes ear-clipping triangulator ---
 
 #[inline]
-fn ring_signed_area(pts: &[(f64, f64)]) -> f64 {
+pub(crate) fn ring_signed_area(pts: &[(f64, f64)]) -> f64 {
     let n = pts.len();
     if n < 3 {
         return 0.0;
@@ -1871,7 +2504,7 @@ fn assign_building_zoom(b: &BuildingFeature, leaf_zoom: u8, min_lod_zoom: u8) ->
     }
 }
 
-fn coord_for_lonlat(z: u8, lon: f64, lat: f64) -> TileCoord {
+pub(crate) fn coord_for_lonlat(z: u8, lon: f64, lat: f64) -> TileCoord {
     let deg = TileCoord::tile_deg(z);
     let nx = TileCoord::nx(z);
     let ny = TileCoord::ny(z);
@@ -1912,16 +2545,116 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
         .num_threads(workers)
         .build()?;
 
-    let mut opened_files: Vec<OpenedBatiFile> = Vec::with_capacity(files.len());
+    enum VectorSource {
+        Parquet(crate::tiles3d_fast_io::NativeParquetSource),
+        FlatGeobuf(crate::tiles3d_fast_io::NativeFgbSource),
+        Ogr(OpenedBatiFile),
+    }
+
+    impl VectorSource {
+        fn open(path: &Path) -> Result<Option<Self>> {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase());
+            match ext.as_deref() {
+                Some("parquet") => {
+                    if let Some(p) = crate::tiles3d_fast_io::NativeParquetSource::open(path)? {
+                        return Ok(Some(Self::Parquet(p)));
+                    }
+                }
+                Some("fgb") => {
+                    if let Some(f) = crate::tiles3d_fast_io::NativeFgbSource::open(path)? {
+                        return Ok(Some(Self::FlatGeobuf(f)));
+                    }
+                }
+                _ => {}
+            }
+            Ok(OpenedBatiFile::open(path)?.map(Self::Ogr))
+        }
+
+        fn path(&self) -> &Path {
+            match self {
+                Self::Parquet(p) => &p.path,
+                Self::FlatGeobuf(f) => &f.path,
+                Self::Ogr(o) => &o.path,
+            }
+        }
+
+        fn bounds_4326(&self) -> GeoBounds {
+            match self {
+                Self::Parquet(p) => p.bounds_4326,
+                Self::FlatGeobuf(f) => f.bounds_4326,
+                Self::Ogr(o) => o.bounds_4326,
+            }
+        }
+
+        fn backend_name(&self) -> &'static str {
+            match self {
+                Self::Parquet(_) => "native-parquet",
+                Self::FlatGeobuf(_) => "native-flatgeobuf",
+                Self::Ogr(_) => "ogr",
+            }
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn read_macro_cell(
+            &self,
+            mc: TileCoord,
+            clip_bbox: Option<GeoBounds>,
+            geoid: Option<&GeoidModel>,
+            vertical_shift: f64,
+            skirt_depth_m: f64,
+            field_map: &VectorFieldMap,
+            dem: Option<&DemSampler>,
+            out: &mut Vec<BuildingFeature>,
+        ) -> Result<()> {
+            match self {
+                Self::Parquet(p) => p.read_macro_cell(
+                    mc,
+                    clip_bbox,
+                    geoid,
+                    vertical_shift,
+                    skirt_depth_m,
+                    field_map,
+                    dem,
+                    out,
+                ),
+                Self::FlatGeobuf(f) => f.read_macro_cell(
+                    mc,
+                    clip_bbox,
+                    geoid,
+                    vertical_shift,
+                    skirt_depth_m,
+                    field_map,
+                    dem,
+                    out,
+                ),
+                Self::Ogr(o) => o.read_macro_cell(
+                    mc,
+                    clip_bbox,
+                    geoid,
+                    vertical_shift,
+                    skirt_depth_m,
+                    field_map,
+                    dem,
+                    out,
+                ),
+            }
+        }
+    }
+
+    let mut opened_files: Vec<VectorSource> = Vec::with_capacity(files.len());
     for f in &files {
-        if let Some(of) = OpenedBatiFile::open(f)? {
+        if let Some(of) = VectorSource::open(f)? {
             log::info!(
-                "Opened '{}' (extent=[{:.3}, {:.3}, {:.3}, {:.3}])",
-                of.path.display(),
-                of.bounds_4326.west,
-                of.bounds_4326.south,
-                of.bounds_4326.east,
-                of.bounds_4326.north
+                "Opened '{}' [{}] (extent=[{:.3}, {:.3}, {:.3}, {:.3}])",
+                of.path().display(),
+                of.backend_name(),
+                of.bounds_4326().west,
+                of.bounds_4326().south,
+                of.bounds_4326().east,
+                of.bounds_4326().north
             );
             opened_files.push(of);
         }
@@ -1941,16 +2674,16 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
     let mut mc_set: std::collections::HashSet<TileCoord> = std::collections::HashSet::new();
     for of in &opened_files {
         let eff = if let Some(b) = cfg.bbox {
-            let w = of.bounds_4326.west.max(b.west);
-            let s = of.bounds_4326.south.max(b.south);
-            let e = of.bounds_4326.east.min(b.east);
-            let n = of.bounds_4326.north.min(b.north);
+            let w = of.bounds_4326().west.max(b.west);
+            let s = of.bounds_4326().south.max(b.south);
+            let e = of.bounds_4326().east.min(b.east);
+            let n = of.bounds_4326().north.min(b.north);
             if w >= e || s >= n {
                 continue;
             }
             GeoBounds::new(w, s, e, n)
         } else {
-            of.bounds_4326
+            of.bounds_4326()
         };
         for c in tiles_for_bounds(z_macro, &eff).iter(z_macro) {
             mc_set.insert(c);
@@ -2113,6 +2846,8 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
     let mut root_children: Vec<TileNodeJson> = Vec::new();
     let mut mc_buildings: Vec<BuildingFeature> = Vec::new();
 
+    let dem_sampler = cfg.dem.as_deref().map(DemSampler::open).transpose()?;
+
     let mut progress = ProgressReporter::new(t0);
     for (mi, &mc) in macro_cells.iter().enumerate() {
         mc_buildings.clear();
@@ -2124,6 +2859,7 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                 cfg.vertical_shift,
                 cfg.skirt_depth_m,
                 &cfg.field_map,
+                dem_sampler.as_ref(),
                 &mut mc_buildings,
             )?;
         }
@@ -2594,5 +3330,54 @@ mod tests {
         assert!(json_str.contains("EXT_mesh_features"));
         assert!(json_str.contains("EXT_structural_metadata"));
         assert!(json_str.contains("\"featureCount\":3"));
+    }
+
+    #[test]
+    fn layer_kind_and_procedural_specs_cover_all_bdtopo_layers() {
+        assert_eq!(
+            LayerKind::from_path(Path::new("construction_ponctuelle.parquet")),
+            LayerKind::PointConstruction
+        );
+        assert_eq!(
+            LayerKind::from_path(Path::new("construction_lineaire.parquet")),
+            LayerKind::LinearConstruction
+        );
+        assert_eq!(
+            LayerKind::from_path(Path::new("BDFORET_2-0_GPKG.gpkg")),
+            LayerKind::Vegetation
+        );
+        assert_eq!(
+            LayerKind::from_path(Path::new("BD-HAIE_haie.gpkg")),
+            LayerKind::Vegetation
+        );
+        assert_eq!(
+            LayerKind::from_path(Path::new("ligne_electrique.gpkg")),
+            LayerKind::PowerLine
+        );
+
+        let (r, sides, h, eaves, rotor) = point_construction_spec("Eolienne", None);
+        assert!(r > 1.0 && sides == 8 && h >= 80.0 && (eaves - 1.0).abs() < 1e-6 && rotor);
+
+        let (_, _, h_clocher, eaves_clocher, rotor_clocher) =
+            point_construction_spec("Clocher", Some(32.0));
+        assert!((h_clocher - 32.0).abs() < 1e-6 && eaves_clocher < 1.0 && !rotor_clocher);
+
+        assert!(linear_construction_spec(LayerKind::LinearConstruction, "Tunnel").is_none());
+        assert_eq!(
+            linear_construction_spec(LayerKind::LinearConstruction, "Pont"),
+            Some((3.0, 1.8))
+        );
+        assert_eq!(
+            linear_construction_spec(LayerKind::Vegetation, "Haie"),
+            Some((1.2, 3.0))
+        );
+
+        let poly = build_regular_polygon(2.35, 48.85, 2.5, 8);
+        assert_eq!(poly.len(), 8);
+        let ribbon = build_ribbon_polygon(&[(2.35, 48.85), (2.351, 48.85)], 1.5).unwrap();
+        assert_eq!(ribbon.len(), 4);
+        assert!(
+            vegetation_height_m("Forêt de conifères", None) > vegetation_height_m("Taillis", None)
+        );
     }
 }

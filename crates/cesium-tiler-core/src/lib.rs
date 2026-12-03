@@ -38,6 +38,7 @@ pub mod quantized_mesh;
 pub mod rtin_cpu;
 pub mod storage;
 pub mod tiles3d;
+mod tiles3d_fast_io;
 pub mod tiling;
 pub mod vrt;
 pub mod watermask_vec;
