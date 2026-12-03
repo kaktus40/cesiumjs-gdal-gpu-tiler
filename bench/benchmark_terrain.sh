@@ -33,6 +33,7 @@ SKIP_DOWNLOAD=0
 SKIP_SETUP=0
 RUN_SYNTHETIC=0
 WITH_NORMALS=0
+CROP_KM=0
 DATASETS=()
 
 usage() {
@@ -50,6 +51,7 @@ Options:
   --with-normals        Enable oct-encoded vertex normals where supported
   --skip-download       Reuse existing bench/data/dept_* without calling cesium-ign-downloader
   --skip-setup          Skip cloning/building local competitor binaries
+  --crop-km KM          Crop a central KM x KM square from each department (e.g. 10)
   --synthetic           Generate a synthetic 4096x4096 DEM instead of downloading IGN data
   -h, --help            Show this help
 EOF
@@ -67,6 +69,7 @@ while [[ $# -gt 0 ]]; do
     --with-normals) WITH_NORMALS=1; shift ;;
     --skip-download) SKIP_DOWNLOAD=1; shift ;;
     --skip-setup) SKIP_SETUP=1; shift ;;
+    --crop-km) CROP_KM="$2"; shift 2 ;;
     --synthetic) RUN_SYNTHETIC=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage; exit 1 ;;
@@ -130,7 +133,25 @@ elif [[ ${#DATASETS[@]} -eq 0 ]]; then
         echo "-> Reusing existing DEM files in ${dept_dir}"
       fi
     fi
-    DATASETS+=("dept_${dept_clean}=${dept_dir}")
+    if [[ "${CROP_KM}" -gt 0 ]]; then
+      crop_tif="${WORK_DIR}/dept_${dept_clean}_${RESOLUTION}_${CROP_KM}km.tif"
+      if [[ ! -f "${crop_tif}" ]]; then
+        echo "-> Cropping central ${CROP_KM}x${CROP_KM} km square for dept_${dept_clean} (${RESOLUTION})..."
+        crop_vrt="${WORK_DIR}/dept_${dept_clean}_${RESOLUTION}_crop.vrt"
+        find "${dept_dir}" -type f \( -iname '*.tif' -o -iname '*.tiff' -o -iname '*.asc' -o -iname '*.vrt' \) | sort > "${WORK_DIR}/dept_${dept_clean}_${RESOLUTION}_files.txt"
+        gdalbuildvrt -input_file_list "${WORK_DIR}/dept_${dept_clean}_${RESOLUTION}_files.txt" "${crop_vrt}" >/dev/null
+        read -r cx cy < <(gdalinfo -nomd -noct "${crop_vrt}" | awk -F'[(), ]+' '/^Center/ {print $2, $3; exit}')
+        half_m="$(awk -v km="${CROP_KM}" 'BEGIN {printf "%.0f", (km * 1000.0) / 2.0}')"
+        ulx="$(awk -v c="${cx}" -v h="${half_m}" 'BEGIN {printf "%.0f", c - h}')"
+        uly="$(awk -v c="${cy}" -v h="${half_m}" 'BEGIN {printf "%.0f", c + h}')"
+        lrx="$(awk -v c="${cx}" -v h="${half_m}" 'BEGIN {printf "%.0f", c + h}')"
+        lry="$(awk -v c="${cy}" -v h="${half_m}" 'BEGIN {printf "%.0f", c - h}')"
+        gdal_translate -projwin "${ulx}" "${uly}" "${lrx}" "${lry}" -co COMPRESS=LZW -co TILED=YES "${crop_vrt}" "${crop_tif}" >/dev/null
+      fi
+      DATASETS+=("dept_${dept_clean}_${CROP_KM}km=${crop_tif}")
+    else
+      DATASETS+=("dept_${dept_clean}=${dept_dir}")
+    fi
   done
 fi
 
@@ -183,8 +204,12 @@ if command -v /usr/bin/time >/dev/null 2>&1 && /usr/bin/time -v true >/dev/null 
   GNU_TIME="/usr/bin/time"
 fi
 
-CSV_FILE="${OUT_DIR}/results.csv"
-MD_FILE="${OUT_DIR}/RESULTS.md"
+CROP_SUFFIX=""
+if [[ "${CROP_KM}" -gt 0 ]]; then
+  CROP_SUFFIX="_${CROP_KM}km"
+fi
+CSV_FILE="${OUT_DIR}/results_${RESOLUTION}${CROP_SUFFIX}_z${MAX_ZOOM}.csv"
+MD_FILE="${OUT_DIR}/RESULTS_${RESOLUTION}${CROP_SUFFIX}_z${MAX_ZOOM}.md"
 echo "dataset,tool,status,prep_s,run_s,total_s,max_rss_mib,cpu_pct,tiles,tiles_per_s,disk_bytes,disk_human,avg_tile_kib" > "${CSV_FILE}"
 
 CPU_MODEL="$(LC_ALL=C lscpu 2>/dev/null | awk -F: '/Model name/ {gsub(/^[ \t]+/, "", $2); print $2; exit}' || uname -m)"
@@ -365,6 +390,9 @@ for entry in "${DATASETS[@]}"; do
     fi
   fi
 done
+
+cp "${CSV_FILE}" "${OUT_DIR}/results.csv"
+cp "${MD_FILE}" "${OUT_DIR}/RESULTS.md"
 
 echo ""
 echo "Benchmark complete:"

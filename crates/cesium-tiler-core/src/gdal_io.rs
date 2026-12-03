@@ -355,6 +355,41 @@ impl DemMetadata {
     }
 }
 
+struct BandWindow {
+    raw: Vec<f32>,
+    x0: isize,
+    y0: isize,
+    win_w: usize,
+    win_h: usize,
+    buf_w: usize,
+    buf_h: usize,
+}
+
+impl BandWindow {
+    /// Sample source pixel `(col, row)` in dataset coordinates, mapping cleanly when downsampled.
+    #[inline]
+    fn sample(&self, col: isize, row: isize, w: isize, h: isize) -> Option<f32> {
+        if col < 0 || col >= w || row < 0 || row >= h {
+            return None;
+        }
+        let cc = if self.buf_w == self.win_w {
+            (col - self.x0).clamp(0, self.buf_w as isize - 1) as usize
+        } else {
+            (((col - self.x0) as f64 * self.buf_w as f64) / self.win_w as f64)
+                .floor()
+                .clamp(0.0, (self.buf_w - 1) as f64) as usize
+        };
+        let rr = if self.buf_h == self.win_h {
+            (row - self.y0).clamp(0, self.buf_h as isize - 1) as usize
+        } else {
+            (((row - self.y0) as f64 * self.buf_h as f64) / self.win_h as f64)
+                .floor()
+                .clamp(0.0, (self.buf_h - 1) as f64) as usize
+        };
+        Some(self.raw[rr * self.buf_w + cc])
+    }
+}
+
 /// Output of reading an entire `S × S` aligned super-tile in ONE single GDALRasterIO + ONE OCTTransform.
 pub struct SuperTileGrid {
     /// Grid side length in samples: `S * 64 + 5` (covers `S` tiles with 2-pixel halo on all sides).
@@ -510,16 +545,20 @@ impl ThreadDemReader {
         Ok(grid.extract_subtile(0, 0))
     }
 
-    /// Read a Float32 GDAL band window, falling back to row-by-row tolerant reads
-    /// if a source TIFF strip/block is truncated or corrupted (unreadable rows become NaN/NoData).
-    fn read_band_f32_tolerant(
+    /// Read a Float32 GDAL band window, downsampling directly in GDAL when the source window
+    /// exceeds `max_buf_dim` (coarse low-zoom super-tiles), and recovering row-by-row on partial
+    /// I/O errors (unreadable rows become NaN/NoData).
+    fn read_band_window(
         band: sys::GDALRasterBandH,
         x0: isize,
         y0: isize,
         win_w: usize,
         win_h: usize,
-    ) -> Vec<f32> {
-        let mut raw = vec![f32::NAN; win_w * win_h];
+        max_buf_dim: usize,
+    ) -> BandWindow {
+        let buf_w = win_w.min(max_buf_dim).max(1);
+        let buf_h = win_h.min(max_buf_dim).max(1);
+        let mut raw = vec![f32::NAN; buf_w * buf_h];
         let io_err = unsafe {
             sys::GDALRasterIO(
                 band,
@@ -529,43 +568,56 @@ impl ThreadDemReader {
                 win_w as c_int,
                 win_h as c_int,
                 raw.as_mut_ptr() as *mut c_void,
-                win_w as c_int,
-                win_h as c_int,
+                buf_w as c_int,
+                buf_h as c_int,
                 sys::GDALDataType::GDT_Float32,
                 0,
                 0,
             )
         };
-        if io_err == sys::CPLErr::CE_None {
-            return raw;
-        }
-
-        log::warn!(
-        "GDALRasterIO failed on window ({x0}, {y0}, {win_w}x{win_h}, err={io_err:?}); recovering valid scanlines..."
-    );
-        for dy in 0..win_h {
-            let row_slice = &mut raw[dy * win_w..(dy + 1) * win_w];
-            let row_err = unsafe {
-                sys::GDALRasterIO(
-                    band,
-                    sys::GDALRWFlag::GF_Read,
-                    x0 as c_int,
-                    (y0 + dy as isize) as c_int,
-                    win_w as c_int,
-                    1,
-                    row_slice.as_mut_ptr() as *mut c_void,
-                    win_w as c_int,
-                    1,
-                    sys::GDALDataType::GDT_Float32,
-                    0,
-                    0,
-                )
-            };
-            if row_err != sys::CPLErr::CE_None {
-                row_slice.fill(f32::NAN);
+        if io_err != sys::CPLErr::CE_None {
+            log::warn!(
+                "GDALRasterIO failed on window ({x0}, {y0}, {win_w}x{win_h} -> {buf_w}x{buf_h}, err={io_err:?}); recovering valid scanlines..."
+            );
+            for dy in 0..buf_h {
+                let src_y = if buf_h == win_h {
+                    y0 + dy as isize
+                } else {
+                    y0 + (((dy as f64 + 0.5) * win_h as f64) / buf_h as f64)
+                        .floor()
+                        .clamp(0.0, (win_h - 1) as f64) as isize
+                };
+                let row_slice = &mut raw[dy * buf_w..(dy + 1) * buf_w];
+                let row_err = unsafe {
+                    sys::GDALRasterIO(
+                        band,
+                        sys::GDALRWFlag::GF_Read,
+                        x0 as c_int,
+                        src_y as c_int,
+                        win_w as c_int,
+                        1,
+                        row_slice.as_mut_ptr() as *mut c_void,
+                        buf_w as c_int,
+                        1,
+                        sys::GDALDataType::GDT_Float32,
+                        0,
+                        0,
+                    )
+                };
+                if row_err != sys::CPLErr::CE_None {
+                    row_slice.fill(f32::NAN);
+                }
             }
         }
-        raw
+        BandWindow {
+            raw,
+            x0,
+            y0,
+            win_w,
+            win_h,
+            buf_w,
+            buf_h,
+        }
     }
 
     fn read_regular_grid(
@@ -655,23 +707,13 @@ impl ThreadDemReader {
             if band.is_null() {
                 return Err(anyhow!("GDALGetRasterBand(1) returned null"));
             }
-            let raw = Self::read_band_f32_tolerant(band, x0, y0, win_w, win_h);
-            if !raw.iter().any(|&v| is_valid(v)) {
+            let win = Self::read_band_window(band, x0, y0, win_w, win_h, side_samples * 2);
+            if !win.raw.iter().any(|&v| is_valid(v)) {
                 return Ok(None);
             }
 
             let sample_px = |col: isize, row: isize| -> Option<f32> {
-                if col < 0 || col >= w || row < 0 || row >= h {
-                    return None;
-                }
-                let cc = (col - x0).clamp(0, win_w as isize - 1) as usize;
-                let rr = (row - y0).clamp(0, win_h as isize - 1) as usize;
-                let v = raw[rr * win_w + cc];
-                if is_valid(v) {
-                    Some(v)
-                } else {
-                    None
-                }
+                win.sample(col, row, w, h).filter(|&v| is_valid(v))
             };
 
             let mut heights = Vec::with_capacity(n);
@@ -817,23 +859,13 @@ impl ThreadDemReader {
             if band.is_null() {
                 return Err(anyhow!("GDALGetRasterBand(1) returned null"));
             }
-            let raw = Self::read_band_f32_tolerant(band, x0, y0, win_w, win_h);
-            if !raw.iter().any(|&v| is_valid(v)) {
+            let win = Self::read_band_window(band, x0, y0, win_w, win_h, side_samples * 2);
+            if !win.raw.iter().any(|&v| is_valid(v)) {
                 return Ok(None);
             }
 
             let sample_px = |col: isize, row: isize| -> Option<f32> {
-                if col < 0 || col >= w || row < 0 || row >= h {
-                    return None;
-                }
-                let cc = (col - x0).clamp(0, win_w as isize - 1) as usize;
-                let rr = (row - y0).clamp(0, win_h as isize - 1) as usize;
-                let v = raw[rr * win_w + cc];
-                if is_valid(v) {
-                    Some(v)
-                } else {
-                    None
-                }
+                win.sample(col, row, w, h).filter(|&v| is_valid(v))
             };
 
             let mut heights = Vec::with_capacity(n);
@@ -1041,23 +1073,13 @@ impl ThreadDemReader {
         if band.is_null() {
             return Err(anyhow!("GDALGetRasterBand(1) returned null"));
         }
-        let raw = Self::read_band_f32_tolerant(band, x0, y0, win_w, win_h);
-        if !raw.iter().any(|&v| is_valid(v)) {
+        let win = Self::read_band_window(band, x0, y0, win_w, win_h, side_samples * 2);
+        if !win.raw.iter().any(|&v| is_valid(v)) {
             return Ok(None);
         }
 
         let sample_px = |col: isize, row: isize| -> Option<f32> {
-            if col < 0 || col >= w || row < 0 || row >= h {
-                return None;
-            }
-            let cc = (col - x0).clamp(0, win_w as isize - 1) as usize;
-            let rr = (row - y0).clamp(0, win_h as isize - 1) as usize;
-            let v = raw[rr * win_w + cc];
-            if is_valid(v) {
-                Some(v)
-            } else {
-                None
-            }
+            win.sample(col, row, w, h).filter(|&v| is_valid(v))
         };
 
         let mut heights = Vec::with_capacity(n);

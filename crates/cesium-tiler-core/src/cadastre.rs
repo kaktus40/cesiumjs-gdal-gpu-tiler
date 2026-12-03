@@ -20,11 +20,17 @@
 //! or unpacked by `cesium-export`.
 
 use crate::gdal_io::ensure_gdal_registered;
+use crate::gzip_fast::{gzip_compress, gzip_decompress, DEFAULT_GZIP_LEVEL};
+use crate::mvt::{
+    clip_rings_to_tile, lat_to_merc_y, lon_to_merc_x, merc_bounds_to_tile_range, MvtLayerEncoder,
+};
 use crate::storage::OutputFormat;
 use crate::tiling::GeoBounds;
 use anyhow::{anyhow, bail, Context, Result};
 use gdal_sys as sys;
+use rayon::prelude::*;
 use rusqlite::{params, Connection};
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -89,7 +95,7 @@ impl Default for CadastreConfig {
             output_format: OutputFormat::Sqlite,
             build_tiles: true,
             bbox: None,
-            min_zoom: 0,
+            min_zoom: 12,
             max_zoom: 14,
             simplification: 1.0,
             max_tile_size: 2_000_000,
@@ -633,266 +639,219 @@ unsafe fn collect_polygon_rings(geom: sys::OGRGeometryH, out: &mut Vec<sys::OGRG
     }
 }
 
-/// Turn all rings of one parcel into a single `MULTILINESTRING` boundary geometry.
-unsafe fn rings_to_multiline(rings: &[sys::OGRGeometryH]) -> sys::OGRGeometryH {
-    let multi = sys::OGR_G_CreateGeometry(sys::OGRwkbGeometryType::wkbMultiLineString);
-    if multi.is_null() {
-        return ptr::null_mut();
-    }
-    for &ring in rings {
-        let n = sys::OGR_G_GetPointCount(ring);
-        if n < 2 {
-            continue;
-        }
-        let line = sys::OGR_G_CreateGeometry(sys::OGRwkbGeometryType::wkbLineString);
-        if line.is_null() {
-            continue;
-        }
-        for i in 0..n {
-            let (mut x, mut y, mut z) = (0.0_f64, 0.0_f64, 0.0_f64);
-            sys::OGR_G_GetPoint(ring, i, &mut x, &mut y, &mut z);
-            sys::OGR_G_AddPoint_2D(line, x, y);
-        }
-        if sys::OGR_G_AddGeometryDirectly(multi, line) != sys::OGRErr::OGRERR_NONE {
-            sys::OGR_G_DestroyGeometry(line);
-        }
-    }
-    if sys::OGR_G_GetGeometryCount(multi) == 0 {
-        sys::OGR_G_DestroyGeometry(multi);
-        ptr::null_mut()
-    } else {
-        multi
-    }
-}
-
-/// Stream every parcel boundary into a temporary FlatGeobuf layer (`MULTILINESTRING`, EPSG:4326).
-///
-/// This is the crash-free replacement for the GDAL SQLite dialect `ST_Boundary()` approach: GDAL's
-/// spatialite-enabled SQLite dialect cannot coexist with the statically bundled SQLite used by
-/// `rusqlite` (two SQLite copies in one process). Pre-computing boundaries here also avoids loading
-/// all parcels into memory.
-fn write_boundaries_fgb(
-    cfg: &CadastreConfig,
-    inputs: &[OpenedInput],
-    path: &Path,
-) -> Result<(u64, GeoBounds)> {
-    ensure_gdal_registered();
-    if path.exists() {
-        std::fs::remove_file(path)?;
-    }
-    let drv_name = CString::new("FlatGeobuf")?;
-    let drv = unsafe { sys::GDALGetDriverByName(drv_name.as_ptr()) };
-    if drv.is_null() {
-        bail!("The GDAL 'FlatGeobuf' driver is required to build cadastral vector tiles");
-    }
-    let path_str = path
-        .to_str()
-        .ok_or_else(|| anyhow!("Non-UTF8 output path '{}'", path.display()))?;
-    let path_c = CString::new(path_str)?;
-    let ds = unsafe {
-        sys::GDALCreate(
-            drv,
-            path_c.as_ptr(),
-            0,
-            0,
-            0,
-            sys::GDALDataType::GDT_Unknown,
-            ptr::null_mut(),
-        )
-    };
-    if ds.is_null() {
-        bail!("Failed to create FlatGeobuf '{}'", path.display());
-    }
-
-    let result = (|| -> Result<(u64, GeoBounds)> {
-        let wgs84 = unsafe { sys::OSRNewSpatialReference(ptr::null()) };
-        if wgs84.is_null() {
-            bail!("Failed to allocate WGS84 spatial reference");
-        }
-        unsafe {
-            sys::OSRImportFromEPSG(wgs84, 4326);
-            sys::OSRSetAxisMappingStrategy(
-                wgs84,
-                sys::OSRAxisMappingStrategy::OAMS_TRADITIONAL_GIS_ORDER,
-            );
-        }
-        let layer_c = CString::new("parcelles")?;
-        let layer = unsafe {
-            sys::GDALDatasetCreateLayer(
-                ds,
-                layer_c.as_ptr(),
-                wgs84,
-                sys::OGRwkbGeometryType::wkbMultiLineString,
-                ptr::null_mut(),
-            )
-        };
-        unsafe { sys::OSRDestroySpatialReference(wgs84) };
-        if layer.is_null() {
-            bail!("Failed to create the FlatGeobuf 'parcelles' layer");
-        }
-        for name in CADASTRE_FIELDS {
-            let c = CString::new(name)?;
-            let fd = unsafe { sys::OGR_Fld_Create(c.as_ptr(), sys::OGRFieldType::OFTString) };
-            if fd.is_null() {
-                bail!("Failed to create FlatGeobuf field '{name}'");
-            }
-            let err = unsafe { sys::OGR_L_CreateField(layer, fd, 1) };
-            unsafe { sys::OGR_Fld_Destroy(fd) };
-            if err != sys::OGRErr::OGRERR_NONE {
-                bail!("Failed to add FlatGeobuf field '{name}'");
-            }
-        }
-        let defn = unsafe { sys::OGR_L_GetLayerDefn(layer) };
-
-        let mut total: u64 = 0;
-        let mut bounds = GeoBounds::new(
-            f64::INFINITY,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NEG_INFINITY,
-        );
-        for input in inputs {
-            let src_layer = input.layer;
-            let src_defn = unsafe { sys::OGR_L_GetLayerDefn(src_layer) };
-            let idx = resolve_field_indices(src_defn, &input.fields);
-            let spatial = cfg
-                .bbox
-                .and_then(|b| transform_bounds_to_layer(input.to_layer, &b));
-            unsafe {
-                if let Some((w, s, e, n)) = spatial {
-                    sys::OGR_L_SetSpatialFilterRect(src_layer, w, s, e, n);
-                } else {
-                    sys::OGR_L_SetSpatialFilter(src_layer, ptr::null_mut());
-                }
-                sys::OGR_L_ResetReading(src_layer);
-            }
-
-            loop {
-                let feat = unsafe { sys::OGR_L_GetNextFeature(src_layer) };
-                if feat.is_null() {
-                    break;
-                }
-                let geom = unsafe { sys::OGR_F_GetGeometryRef(feat) };
-                if geom.is_null() || !is_polygon_geom(geom) {
-                    unsafe { sys::OGR_F_Destroy(feat) };
-                    continue;
-                }
-                let clone = unsafe { sys::OGR_G_Clone(geom) };
-                if clone.is_null() {
-                    unsafe { sys::OGR_F_Destroy(feat) };
-                    continue;
-                }
-                if !input.to_wgs84.is_null() {
-                    unsafe {
-                        sys::OGR_G_Transform(clone, input.to_wgs84);
-                    }
-                }
-
-                let mut env = sys::OGREnvelope {
-                    MinX: 0.0,
-                    MaxX: 0.0,
-                    MinY: 0.0,
-                    MaxY: 0.0,
-                };
-                unsafe { sys::OGR_G_GetEnvelope(clone, &mut env) };
-                let outside = !(env.MaxX > env.MinX && env.MaxY > env.MinY)
-                    || cfg.bbox.is_some_and(|b| {
-                        env.MaxX < b.west
-                            || env.MinX > b.east
-                            || env.MaxY < b.south
-                            || env.MinY > b.north
-                    });
-                if outside {
-                    unsafe {
-                        sys::OGR_G_DestroyGeometry(clone);
-                        sys::OGR_F_Destroy(feat);
-                    }
-                    continue;
-                }
-
-                let mut rings: Vec<sys::OGRGeometryH> = Vec::with_capacity(2);
-                let multi = unsafe {
-                    collect_polygon_rings(clone, &mut rings);
-                    rings_to_multiline(&rings)
-                };
-                if multi.is_null() {
-                    unsafe {
-                        sys::OGR_G_DestroyGeometry(clone);
-                        sys::OGR_F_Destroy(feat);
-                    }
-                    continue;
-                }
-
-                let values = [
-                    unsafe { opt_string(feat, idx[0]) },
-                    unsafe { opt_string(feat, idx[1]) },
-                    unsafe { opt_string(feat, idx[2]) },
-                    unsafe { opt_string(feat, idx[3]) },
-                    unsafe { opt_string(feat, idx[4]) },
-                    unsafe { opt_string(feat, idx[5]) },
-                    unsafe { opt_string(feat, idx[6]) },
-                ];
-                unsafe {
-                    sys::OGR_G_DestroyGeometry(clone);
-                    sys::OGR_F_Destroy(feat);
-                }
-
-                let out_feat = unsafe { sys::OGR_F_Create(defn) };
-                if out_feat.is_null() {
-                    unsafe { sys::OGR_G_DestroyGeometry(multi) };
-                    continue;
-                }
-                for (k, value) in values.iter().enumerate() {
-                    let c = CString::new(value.as_str()).unwrap_or_default();
-                    unsafe { sys::OGR_F_SetFieldString(out_feat, k as i32, c.as_ptr()) };
-                }
-                let set_err = unsafe { sys::OGR_F_SetGeometryDirectly(out_feat, multi) };
-                if set_err != sys::OGRErr::OGRERR_NONE {
-                    unsafe {
-                        sys::OGR_G_DestroyGeometry(multi);
-                        sys::OGR_F_Destroy(out_feat);
-                    }
-                    continue;
-                }
-                let create_err = unsafe { sys::OGR_L_CreateFeature(layer, out_feat) };
-                unsafe { sys::OGR_F_Destroy(out_feat) };
-                if create_err != sys::OGRErr::OGRERR_NONE {
-                    continue;
-                }
-
-                total += 1;
-                bounds.west = bounds.west.min(env.MinX);
-                bounds.south = bounds.south.min(env.MinY);
-                bounds.east = bounds.east.max(env.MaxX);
-                bounds.north = bounds.north.max(env.MaxY);
-                if total.is_multiple_of(100_000) {
-                    eprintln!("  cadastre: {total} boundary features written");
-                }
-            }
-            eprintln!(
-                "  cadastre: boundaries for '{}' done ({total} total)",
-                input.path.display()
-            );
-        }
-        if total == 0 {
-            bail!("No cadastral polygon found (check inputs / --bbox)");
-        }
-        Ok((total, bounds))
-    })();
-
-    unsafe { sys::GDALClose(ds) };
-    result
-}
-
 struct TileOutput {
     /// Final tile destination (MBTiles file or static directory) before DB creation.
     path: PathBuf,
+}
+
+struct DeptParcel {
+    id: u64,
+    rings_merc: Vec<Vec<[f64; 2]>>,
+    min_mx: f64,
+    min_my: f64,
+    max_mx: f64,
+    max_my: f64,
+    attrs: [String; 7],
+}
+
+/// Read all valid parcels from a single input shapefile/layer into normalized WebMercator rings.
+fn read_dept_parcels(
+    input: &OpenedInput,
+    cfg: &CadastreConfig,
+    next_id: &mut u64,
+) -> Result<Vec<DeptParcel>> {
+    let src_layer = input.layer;
+    let src_defn = unsafe { sys::OGR_L_GetLayerDefn(src_layer) };
+    let idx = resolve_field_indices(src_defn, &input.fields);
+    let spatial = cfg
+        .bbox
+        .and_then(|b| transform_bounds_to_layer(input.to_layer, &b));
+    unsafe {
+        if let Some((w, s, e, n)) = spatial {
+            sys::OGR_L_SetSpatialFilterRect(src_layer, w, s, e, n);
+        } else {
+            sys::OGR_L_SetSpatialFilter(src_layer, ptr::null_mut());
+        }
+        sys::OGR_L_ResetReading(src_layer);
+    }
+
+    let mut parcels = Vec::new();
+    let mut rings: Vec<sys::OGRGeometryH> = Vec::with_capacity(2);
+    loop {
+        let feat = unsafe { sys::OGR_L_GetNextFeature(src_layer) };
+        if feat.is_null() {
+            break;
+        }
+        let geom = unsafe { sys::OGR_F_GetGeometryRef(feat) };
+        if geom.is_null() || !is_polygon_geom(geom) {
+            unsafe { sys::OGR_F_Destroy(feat) };
+            continue;
+        }
+        let clone = unsafe { sys::OGR_G_Clone(geom) };
+        if clone.is_null() {
+            unsafe { sys::OGR_F_Destroy(feat) };
+            continue;
+        }
+        if !input.to_wgs84.is_null() {
+            unsafe {
+                sys::OGR_G_Transform(clone, input.to_wgs84);
+            }
+        }
+
+        let mut env = sys::OGREnvelope {
+            MinX: 0.0,
+            MaxX: 0.0,
+            MinY: 0.0,
+            MaxY: 0.0,
+        };
+        unsafe { sys::OGR_G_GetEnvelope(clone, &mut env) };
+        let outside = !(env.MaxX > env.MinX && env.MaxY > env.MinY)
+            || cfg.bbox.is_some_and(|b| {
+                env.MaxX < b.west || env.MinX > b.east || env.MaxY < b.south || env.MinY > b.north
+            });
+        if outside {
+            unsafe {
+                sys::OGR_G_DestroyGeometry(clone);
+                sys::OGR_F_Destroy(feat);
+            }
+            continue;
+        }
+
+        rings.clear();
+        unsafe { collect_polygon_rings(clone, &mut rings) };
+        let mut rings_merc = Vec::with_capacity(rings.len());
+        let (mut min_mx, mut max_mx) = (f64::INFINITY, f64::NEG_INFINITY);
+        let (mut min_my, mut max_my) = (f64::INFINITY, f64::NEG_INFINITY);
+        for &ring in &rings {
+            let n_pts = unsafe { sys::OGR_G_GetPointCount(ring) };
+            if n_pts < 2 {
+                continue;
+            }
+            let mut pts = Vec::with_capacity(n_pts as usize);
+            for k in 0..n_pts {
+                let (mut lon, mut lat, mut _z) = (0.0_f64, 0.0_f64, 0.0_f64);
+                unsafe { sys::OGR_G_GetPoint(ring, k, &mut lon, &mut lat, &mut _z) };
+                let mx = lon_to_merc_x(lon);
+                let my = lat_to_merc_y(lat);
+                min_mx = min_mx.min(mx);
+                max_mx = max_mx.max(mx);
+                min_my = min_my.min(my);
+                max_my = max_my.max(my);
+                pts.push([mx, my]);
+            }
+            if pts.len() >= 2 {
+                rings_merc.push(pts);
+            }
+        }
+        unsafe {
+            sys::OGR_G_DestroyGeometry(clone);
+        }
+        if rings_merc.is_empty() {
+            unsafe { sys::OGR_F_Destroy(feat) };
+            continue;
+        }
+
+        let attrs = [
+            unsafe { opt_string(feat, idx[0]) },
+            unsafe { opt_string(feat, idx[1]) },
+            unsafe { opt_string(feat, idx[2]) },
+            unsafe { opt_string(feat, idx[3]) },
+            unsafe { opt_string(feat, idx[4]) },
+            unsafe { opt_string(feat, idx[5]) },
+            unsafe { opt_string(feat, idx[6]) },
+        ];
+        unsafe { sys::OGR_F_Destroy(feat) };
+
+        *next_id += 1;
+        parcels.push(DeptParcel {
+            id: *next_id,
+            rings_merc,
+            min_mx,
+            min_my,
+            max_mx,
+            max_my,
+            attrs,
+        });
+    }
+    Ok(parcels)
+}
+
+/// Encode all MVT tiles at zoom `z` for one department in parallel using `rayon`.
+fn encode_dept_zoom_tiles(
+    parcels: &[DeptParcel],
+    z: u8,
+    simplification: f64,
+    max_tile_size: u32,
+) -> Vec<((u32, u32), Vec<u8>)> {
+    let mut tile_index: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    for (idx, p) in parcels.iter().enumerate() {
+        let (x0, y0, x1, y1) = merc_bounds_to_tile_range(z, p.min_mx, p.min_my, p.max_mx, p.max_my);
+        for ty in y0..=y1 {
+            for tx in x0..=x1 {
+                tile_index.entry((tx, ty)).or_default().push(idx);
+            }
+        }
+    }
+
+    let entries: Vec<((u32, u32), Vec<usize>)> = tile_index.into_iter().collect();
+    let max_uncompressed = (max_tile_size as usize).saturating_mul(2).max(65_536);
+
+    entries
+        .into_par_iter()
+        .filter_map(|((tx, ty), indices)| {
+            let mut enc = MvtLayerEncoder::new("parcelles");
+            for &idx in &indices {
+                if enc.approx_bytes() >= max_uncompressed {
+                    break;
+                }
+                let p = &parcels[idx];
+                let lines = clip_rings_to_tile(&p.rings_merc, z, tx, ty, simplification);
+                if lines.is_empty() {
+                    continue;
+                }
+                let attrs = [
+                    (CADASTRE_FIELDS[0], p.attrs[0].as_str()),
+                    (CADASTRE_FIELDS[1], p.attrs[1].as_str()),
+                    (CADASTRE_FIELDS[2], p.attrs[2].as_str()),
+                    (CADASTRE_FIELDS[3], p.attrs[3].as_str()),
+                    (CADASTRE_FIELDS[4], p.attrs[4].as_str()),
+                    (CADASTRE_FIELDS[5], p.attrs[5].as_str()),
+                    (CADASTRE_FIELDS[6], p.attrs[6].as_str()),
+                ];
+                enc.add_multilinestring(p.id, &lines, &attrs);
+            }
+            let raw = enc.finish_tile();
+            if raw.is_empty() {
+                None
+            } else {
+                Some(((tx, ty), raw))
+            }
+        })
+        .collect()
+}
+
+/// Merge an existing tile (when two departments share a border tile) or compress directly.
+fn finalize_tile_payload(existing: Option<Vec<u8>>, new_raw: &[u8], gzip: bool) -> Result<Vec<u8>> {
+    let combined = match existing {
+        Some(prev) => {
+            let mut base = if gzip { gzip_decompress(&prev)? } else { prev };
+            base.extend_from_slice(new_raw);
+            base
+        }
+        None => new_raw.to_vec(),
+    };
+    if gzip {
+        gzip_compress(&combined, DEFAULT_GZIP_LEVEL)
+    } else {
+        Ok(combined)
+    }
 }
 
 fn generate_mvt_tiles(
     cfg: &CadastreConfig,
     inputs: &[OpenedInput],
 ) -> Result<(TileOutput, u64, u64)> {
+    let started = Instant::now();
     let (dest, is_sqlite) = match cfg.output_format {
         OutputFormat::Sqlite => {
             let p = PathBuf::from(format!("{}.tiles.tmp.mbtiles", cfg.output.display()));
@@ -915,107 +874,197 @@ fn generate_mvt_tiles(
         }
     }
 
-    // 1. Stream parcel boundaries to a temporary FlatGeobuf (EPSG:4326).
-    let fgb_path = std::env::temp_dir().join(format!(
-        "cesium-cadastre-boundaries-{}-{}.fgb",
-        std::process::id(),
+    let mut conn = if is_sqlite {
+        let c = Connection::open(&dest)
+            .with_context(|| format!("Failed to open temporary MVT SQLite '{}'", dest.display()))?;
+        c.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;
+             PRAGMA page_size = 16384;
+             PRAGMA temp_store = MEMORY;
+             CREATE TABLE IF NOT EXISTS metadata (name TEXT, value TEXT);
+             CREATE TABLE IF NOT EXISTS tiles (
+                 zoom_level INTEGER,
+                 tile_column INTEGER,
+                 tile_row INTEGER,
+                 tile_data BLOB
+             );
+             CREATE UNIQUE INDEX IF NOT EXISTS tile_index
+                 ON tiles (zoom_level, tile_column, tile_row);",
+        )?;
+        Some(c)
+    } else {
+        std::fs::create_dir_all(&dest)?;
+        None
+    };
+
+    let pool = cfg
+        .workers
+        .filter(|&w| w > 0)
+        .map(|w| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(w)
+                .build()
+                .context("Failed to build MVT rayon thread pool")
+        })
+        .transpose()?;
+
+    eprintln!(
+        "  cadastre: native Rust MVT pipeline (z={}..={}, {} input file(s))...",
+        cfg.min_zoom,
+        cfg.max_zoom,
         inputs.len()
-    ));
-    let result = (|| -> Result<()> {
-        write_boundaries_fgb(cfg, inputs, &fgb_path)?;
+    );
 
-        // 2. Translate the boundary layer to MVT (no SQL dialect, so no SQLite/spatialite conflict).
-        let src_ds = open_vector(&fgb_path)?;
-        let src_layer = unsafe { sys::GDALDatasetGetLayer(src_ds, 0) };
-        if src_layer.is_null() {
-            unsafe { sys::GDALClose(src_ds) };
-            bail!("FlatGeobuf boundary layer is empty");
-        }
+    let mut seen_tiles: HashSet<(u8, u32, u32)> = HashSet::new();
+    let mut next_id: u64 = 0;
 
-        let dest_str = dest
-            .to_str()
-            .ok_or_else(|| anyhow!("Non-UTF8 output path '{}'", dest.display()))?;
-        let mut argv: Vec<String> = vec![
-            "-f".into(),
-            "MVT".into(),
-            "-lco".into(),
-            "NAME=parcelles".into(),
-            "-lco".into(),
-            "DESCRIPTION=Parcelles cadastrales".into(),
-            "-dsco".into(),
-            if is_sqlite {
-                "FORMAT=MBTILES".into()
-            } else {
-                "FORMAT=DIRECTORY".into()
-            },
-            "-dsco".into(),
-            format!("MINZOOM={}", cfg.min_zoom),
-            "-dsco".into(),
-            format!("MAXZOOM={}", cfg.max_zoom),
-            "-dsco".into(),
-            format!("SIMPLIFICATION={}", cfg.simplification),
-            "-dsco".into(),
-            format!("MAX_SIZE={}", cfg.max_tile_size.max(100)),
-            "-dsco".into(),
-            format!("COMPRESS={}", if cfg.gzip { "YES" } else { "NO" }),
-        ];
-        if let Some(b) = cfg.bbox {
-            // The boundary FGB is already in EPSG:4326.
-            argv.push("-spat".into());
-            argv.push(format!("{:.8}", b.west));
-            argv.push(format!("{:.8}", b.south));
-            argv.push(format!("{:.8}", b.east));
-            argv.push(format!("{:.8}", b.north));
-        }
-
-        let cstrings: Vec<CString> = argv
-            .iter()
-            .map(|s| CString::new(s.as_str()))
-            .collect::<std::result::Result<_, _>>()?;
-        let mut ptrs: Vec<*mut std::ffi::c_char> = cstrings
-            .iter()
-            .map(|c| c.as_ptr() as *mut std::ffi::c_char)
-            .collect();
-        ptrs.push(ptr::null_mut());
-
-        let opts =
-            unsafe { sys::GDALVectorTranslateOptionsNew(ptrs.as_mut_ptr(), ptr::null_mut()) };
-        if opts.is_null() {
-            unsafe { sys::GDALClose(src_ds) };
-            bail!("GDALVectorTranslateOptionsNew rejected the MVT options");
-        }
-        let mut srcs = [src_ds];
-        let mut usage_error = 0;
-        let dest_c = CString::new(dest_str)?;
-        let out_ds = unsafe {
-            sys::GDALVectorTranslate(
-                dest_c.as_ptr(),
-                ptr::null_mut(),
-                1,
-                srcs.as_mut_ptr(),
-                opts,
-                &mut usage_error,
-            )
-        };
-        unsafe {
-            sys::GDALVectorTranslateOptionsFree(opts);
-        }
-        if out_ds.is_null() {
-            unsafe { sys::GDALClose(src_ds) };
-            bail!(
-                "GDALVectorTranslate failed to build MVT tiles (usage_error={usage_error}). \
-                 Check that the GDAL 'MVT' driver is available."
+    for (file_idx, input) in inputs.iter().enumerate() {
+        let file_t0 = Instant::now();
+        let parcels = read_dept_parcels(input, cfg, &mut next_id)?;
+        if parcels.is_empty() {
+            eprintln!(
+                "  cadastre: MVT [{}/{}] '{}' -> 0 parcels in bounds (skipped)",
+                file_idx + 1,
+                inputs.len(),
+                input.path.display()
             );
+            continue;
         }
-        unsafe {
-            sys::GDALClose(out_ds);
-            sys::GDALClose(src_ds);
-        }
-        Ok(())
-    })();
 
-    let _ = std::fs::remove_file(&fgb_path);
-    result?;
+        let mut file_tiles = 0u64;
+        for z in cfg.min_zoom..=cfg.max_zoom {
+            let encoded = match pool.as_ref() {
+                Some(p) => p.install(|| {
+                    encode_dept_zoom_tiles(&parcels, z, cfg.simplification, cfg.max_tile_size)
+                }),
+                None => encode_dept_zoom_tiles(&parcels, z, cfg.simplification, cfg.max_tile_size),
+            };
+            if encoded.is_empty() {
+                continue;
+            }
+
+            // Partition into fresh tiles (compress in parallel) and border tiles (merge sequentially).
+            let mut fresh = Vec::new();
+            let mut border = Vec::new();
+            for (coord, raw) in encoded {
+                if seen_tiles.contains(&(z, coord.0, coord.1)) {
+                    border.push((coord, raw));
+                } else {
+                    fresh.push((coord, raw));
+                }
+            }
+
+            let gzip = cfg.gzip;
+            let compressed_fresh: Vec<((u32, u32), Vec<u8>)> = match pool.as_ref() {
+                Some(p) => p.install(|| {
+                    fresh
+                        .into_par_iter()
+                        .filter_map(|(coord, raw)| {
+                            finalize_tile_payload(None, &raw, gzip)
+                                .ok()
+                                .filter(|b| b.len() <= cfg.max_tile_size as usize)
+                                .map(|b| (coord, b))
+                        })
+                        .collect()
+                }),
+                None => fresh
+                    .into_par_iter()
+                    .filter_map(|(coord, raw)| {
+                        finalize_tile_payload(None, &raw, gzip)
+                            .ok()
+                            .filter(|b| b.len() <= cfg.max_tile_size as usize)
+                            .map(|b| (coord, b))
+                    })
+                    .collect(),
+            };
+
+            let tms_max = (1u32 << z) - 1;
+            if let Some(ref mut c) = conn {
+                let tx = c.unchecked_transaction()?;
+                {
+                    let mut ins = tx.prepare_cached(
+                        "INSERT OR REPLACE INTO tiles (zoom_level, tile_column, tile_row, tile_data)
+                         VALUES (?1, ?2, ?3, ?4)",
+                    )?;
+                    for ((tx_c, ty_c), data) in &compressed_fresh {
+                        let tms_y = tms_max - *ty_c;
+                        ins.execute(params![z as i64, *tx_c as i64, tms_y as i64, data])?;
+                        seen_tiles.insert((z, *tx_c, *ty_c));
+                        file_tiles += 1;
+                    }
+                    if !border.is_empty() {
+                        let mut sel = tx.prepare_cached(
+                            "SELECT tile_data FROM tiles
+                             WHERE zoom_level = ?1 AND tile_column = ?2 AND tile_row = ?3",
+                        )?;
+                        for ((tx_c, ty_c), raw) in border {
+                            let tms_y = tms_max - ty_c;
+                            let prev: Option<Vec<u8>> = sel
+                                .query_row(params![z as i64, tx_c as i64, tms_y as i64], |r| {
+                                    r.get(0)
+                                })
+                                .ok();
+                            if let Ok(merged) = finalize_tile_payload(prev, &raw, gzip) {
+                                if merged.len() <= cfg.max_tile_size as usize {
+                                    ins.execute(params![
+                                        z as i64,
+                                        tx_c as i64,
+                                        tms_y as i64,
+                                        &merged
+                                    ])?;
+                                    file_tiles += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                tx.commit()?;
+            } else {
+                for ((tx_c, ty_c), data) in compressed_fresh {
+                    let tile_path = dest
+                        .join(z.to_string())
+                        .join(tx_c.to_string())
+                        .join(format!("{ty_c}.pbf"));
+                    if let Some(p) = tile_path.parent() {
+                        std::fs::create_dir_all(p)?;
+                    }
+                    std::fs::write(&tile_path, &data)?;
+                    seen_tiles.insert((z, tx_c, ty_c));
+                    file_tiles += 1;
+                }
+                for ((tx_c, ty_c), raw) in border {
+                    let tile_path = dest
+                        .join(z.to_string())
+                        .join(tx_c.to_string())
+                        .join(format!("{ty_c}.pbf"));
+                    let prev = std::fs::read(&tile_path).ok();
+                    if let Ok(merged) = finalize_tile_payload(prev, &raw, gzip) {
+                        if merged.len() <= cfg.max_tile_size as usize {
+                            std::fs::write(&tile_path, &merged)?;
+                            file_tiles += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        eprintln!(
+            "  cadastre: MVT [{}/{}] '{}' -> {} parcels, {} tiles in {:.1} s ({} total unique tiles, elapsed {:.1} s)",
+            file_idx + 1,
+            inputs.len(),
+            input.path.display(),
+            parcels.len(),
+            file_tiles,
+            file_t0.elapsed().as_secs_f64(),
+            seen_tiles.len(),
+            started.elapsed().as_secs_f64()
+        );
+    }
+
+    if let Some(c) = conn {
+        let _ = c.execute_batch("PRAGMA journal_mode=DELETE;");
+    }
 
     let (count, bytes) = count_tiles(&dest)?;
     Ok((TileOutput { path: dest }, count, bytes))
@@ -1126,9 +1175,9 @@ fn collect_adr_parc_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         let path = entry?.path();
         if path.is_dir() {
             collect_adr_parc_files(&path, out)?;
-        } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            let up = name.to_ascii_uppercase();
-            if up.contains("A_ADR-PARC")
+        } else {
+            let up = path.to_string_lossy().to_ascii_uppercase();
+            if (up.contains("A_ADR-PARC") || up.contains("LIEN_ADRESSE-PARCELLE"))
                 && matches!(
                     path.extension()
                         .and_then(|e| e.to_str())
@@ -1192,6 +1241,8 @@ fn load_parcel_addresses_from_premium(
             adresses_ban.display()
         );
     }
+    let mut idu_addrs: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
     let ban_layer = unsafe { sys::GDALDatasetGetLayer(ban_ds, 0) };
     if !ban_layer.is_null() {
         let defn = unsafe { sys::OGR_L_GetLayerDefn(ban_layer) };
@@ -1202,6 +1253,7 @@ fn load_parcel_addresses_from_premium(
         let i_cp = find_field_ci(defn, &["code_postal", "postcode"]);
         let i_com = find_field_ci(defn, &["nom_commune", "nom_com", "city"]);
         let i_lbl = find_field_ci(defn, &["label", "adresse"]);
+        let i_parcs = find_field_ci(defn, &["parcelles_cadastrales", "idu", "parcelle"]);
         unsafe { sys::OGR_L_ResetReading(ban_layer) };
         loop {
             let feat = unsafe { sys::OGR_L_GetNextFeature(ban_layer) };
@@ -1209,7 +1261,8 @@ fn load_parcel_addresses_from_premium(
                 break;
             }
             let id = unsafe { opt_string(feat, i_id) };
-            if !id.is_empty() {
+            let parcs = unsafe { opt_string(feat, i_parcs) };
+            if !id.is_empty() || !parcs.is_empty() {
                 let lbl = unsafe { opt_string(feat, i_lbl) };
                 let formatted = if !lbl.is_empty() {
                     lbl
@@ -1235,7 +1288,21 @@ fn load_parcel_addresses_from_premium(
                     parts.join(", ")
                 };
                 if !formatted.is_empty() {
-                    adr_by_id.insert(id, formatted);
+                    if !parcs.is_empty() {
+                        for idu in parcs
+                            .split(|c: char| c == ',' || c == ';' || c == '|' || c.is_whitespace())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let list = idu_addrs.entry(idu.to_string()).or_default();
+                            if !list.contains(&formatted) {
+                                list.push(formatted.clone());
+                            }
+                        }
+                    }
+                    if !id.is_empty() {
+                        adr_by_id.insert(id, formatted);
+                    }
                 }
             }
             unsafe { sys::OGR_F_Destroy(feat) };
@@ -1246,8 +1313,6 @@ fn load_parcel_addresses_from_premium(
     let mut link_files = Vec::new();
     collect_adr_parc_files(premium_root, &mut link_files)?;
     link_files.sort();
-    let mut idu_addrs: std::collections::HashMap<String, Vec<String>> =
-        std::collections::HashMap::new();
     for path in &link_files {
         let Some(p_str) = path.to_str() else {
             continue;

@@ -31,6 +31,7 @@ pub mod gpu;
 pub mod gzip_fast;
 pub mod imagery;
 mod imagery_checkpoint;
+pub mod mvt;
 pub mod nvjpeg2k;
 pub mod progress;
 pub mod pyramid;

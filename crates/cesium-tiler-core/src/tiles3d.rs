@@ -871,9 +871,133 @@ unsafe fn extract_polygons_from_geom(
     }
 }
 
+pub(crate) enum DemSampler {
+    Gdal(GdalDemSampler),
+    TerrainSqlite(TerrainSqliteSampler),
+}
+
+impl DemSampler {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
+        let is_sqlite = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("sqlite") || e.eq_ignore_ascii_case("mbtiles"));
+        if is_sqlite {
+            Ok(Self::TerrainSqlite(TerrainSqliteSampler::open(path)?))
+        } else {
+            Ok(Self::Gdal(GdalDemSampler::open(path)?))
+        }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            Self::Gdal(g) => &g.path,
+            Self::TerrainSqlite(s) => &s.path,
+        }
+    }
+
+    pub(crate) fn is_wgs84_ellipsoidal(&self) -> bool {
+        matches!(self, Self::TerrainSqlite(_))
+    }
+
+    pub(crate) fn sample_lonlat(&self, lon: f64, lat: f64) -> Option<f64> {
+        match self {
+            Self::Gdal(g) => g.sample_lonlat(lon, lat),
+            Self::TerrainSqlite(s) => s.sample_lonlat(lon, lat),
+        }
+    }
+}
+
+pub(crate) struct TerrainSqliteSampler {
+    path: PathBuf,
+    reader: crate::storage::SqliteTileReader,
+    sample_zoom: u8,
+    cache: std::cell::RefCell<Vec<(TileCoord, crate::quantized_mesh::DecodedQuantizedMesh)>>,
+}
+
+impl TerrainSqliteSampler {
+    fn open(path: &Path) -> Result<Self> {
+        let reader = crate::storage::SqliteTileReader::open(path)?;
+        let conn = rusqlite::Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let max_z: i64 = conn
+            .query_row("SELECT COALESCE(MAX(zoom_level), 14) FROM tiles", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(14);
+        let sample_zoom = (max_z as u8).clamp(4, 15);
+        Ok(Self {
+            path: path.to_path_buf(),
+            reader,
+            sample_zoom,
+            cache: std::cell::RefCell::new(Vec::with_capacity(64)),
+        })
+    }
+
+    fn sample_lonlat(&self, lon: f64, lat: f64) -> Option<f64> {
+        let coord = coord_for_lonlat(self.sample_zoom, lon, lat);
+        let mut cache = self.cache.borrow_mut();
+        let pos = if let Some(p) = cache.iter().position(|(c, _)| *c == coord) {
+            p
+        } else {
+            let bytes = self.reader.get_tile(coord.z, coord.x, coord.y)?;
+            let mesh = crate::quantized_mesh::decode_quantized_mesh(&bytes).ok()?;
+            if cache.len() >= 64 {
+                cache.remove(0);
+            }
+            cache.push((coord, mesh));
+            cache.len() - 1
+        };
+        let (_, mesh) = &cache[pos];
+        let b = coord.bounds();
+        let u_q = ((lon - b.west) / (b.east - b.west).max(1e-12)).clamp(0.0, 1.0) * 32767.0;
+        let v_q = ((lat - b.south) / (b.north - b.south).max(1e-12)).clamp(0.0, 1.0) * 32767.0;
+
+        let mut h_q_opt = None;
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            let (x0, y0) = (mesh.u[i0] as f64, mesh.v[i0] as f64);
+            let (x1, y1) = (mesh.u[i1] as f64, mesh.v[i1] as f64);
+            let (x2, y2) = (mesh.u[i2] as f64, mesh.v[i2] as f64);
+            let det = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+            if det.abs() < 1e-6 {
+                continue;
+            }
+            let l0 = ((y1 - y2) * (u_q - x2) + (x2 - x1) * (v_q - y2)) / det;
+            let l1 = ((y2 - y0) * (u_q - x2) + (x0 - x2) * (v_q - y2)) / det;
+            let l2 = 1.0 - l0 - l1;
+            if l0 >= -1e-4 && l1 >= -1e-4 && l2 >= -1e-4 {
+                h_q_opt = Some(
+                    l0 * mesh.height[i0] as f64
+                        + l1 * mesh.height[i1] as f64
+                        + l2 * mesh.height[i2] as f64,
+                );
+                break;
+            }
+        }
+        let h_q = h_q_opt.or_else(|| {
+            mesh.u
+                .iter()
+                .zip(mesh.v.iter())
+                .zip(mesh.height.iter())
+                .min_by(|((au, av), _), ((bu, bv), _)| {
+                    let da = (**au as f64 - u_q).powi(2) + (**av as f64 - v_q).powi(2);
+                    let db = (**bu as f64 - u_q).powi(2) + (**bv as f64 - v_q).powi(2);
+                    da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|((_, _), &h)| h as f64)
+        })?;
+        let h_min = mesh.header.minimum_height as f64;
+        let h_max = mesh.header.maximum_height as f64;
+        Some(h_min + (h_q / 32767.0) * (h_max - h_min))
+    }
+}
+
 /// Lightweight GDAL raster sampler used to drape 2D layers (e.g. cadastral parcels, 2D forests).
-pub(crate) struct DemSampler {
-    pub(crate) path: PathBuf,
+pub(crate) struct GdalDemSampler {
+    path: PathBuf,
     ds: sys::GDALDatasetH,
     band: sys::GDALRasterBandH,
     width: i32,
@@ -882,8 +1006,8 @@ pub(crate) struct DemSampler {
     to_dem_ct: sys::OGRCoordinateTransformationH,
 }
 
-impl DemSampler {
-    pub(crate) fn open(path: &Path) -> Result<Self> {
+impl GdalDemSampler {
+    fn open(path: &Path) -> Result<Self> {
         ensure_gdal_registered();
         let path_str = path
             .to_str()
@@ -951,7 +1075,7 @@ impl DemSampler {
         })
     }
 
-    pub(crate) fn sample_lonlat(&self, lon: f64, lat: f64) -> Option<f64> {
+    fn sample_lonlat(&self, lon: f64, lat: f64) -> Option<f64> {
         let (mut x, mut y, mut z) = (lon, lat, 0.0);
         if !self.to_dem_ct.is_null()
             && unsafe { sys::OCTTransform(self.to_dem_ct, 1, &mut x, &mut y, &mut z) } == 0
@@ -988,7 +1112,7 @@ impl DemSampler {
     }
 }
 
-impl Drop for DemSampler {
+impl Drop for GdalDemSampler {
     fn drop(&mut self) {
         unsafe {
             if !self.to_dem_ct.is_null() {
@@ -1644,7 +1768,13 @@ impl OpenedBatiFile {
                                     continue;
                                 }
 
-                                let geoid_n = geoid.map_or(0.0, |g| g.undulation_m(lon_c, lat_c));
+                                let geoid_n = if base_ortho.is_none()
+                                    && dem.is_some_and(|d| d.is_wgs84_ellipsoidal())
+                                {
+                                    0.0
+                                } else {
+                                    geoid.map_or(0.0, |g| g.undulation_m(lon_c, lat_c))
+                                };
                                 let skirt = match self.kind {
                                     LayerKind::SportsField => 0.8,
                                     LayerKind::Cadastre => 0.6,

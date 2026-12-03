@@ -71,6 +71,20 @@ brew install gdal libdeflate
 | **Standalone Test Server (`cesium-viewer`)** | HTTP/1.1 Keep-Alive + SQLite pool | Terrain + 3D Tiles + Offline Imagery | RAM < 100 MiB | **7,280 req/s** |
 | **Standalone Static Exporter (`cesium-export`)** | SQLite/MBTiles → Apache/Nginx files | `.terrain` / `.glb` / `.webp` + `.htaccess` | — | **42,025 tiles/s** |
 
+### Comparative Terrain Benchmark (3 × 1 m Departments, `z = 0..17`, 62 GiB RAM)
+
+Reproducible native-binary comparison ([`bench/benchmark_terrain.sh`](bench/benchmark_terrain.sh)) on **IGN RGE ALTI 1 m** (`40` Landes flat, `29` Finistère coastal, `73` Savoie alpine — `z=0..17`, `E=1.0 m`, `--format dir` writing `.terrain` files directly):
+
+| Tool | Completed | Prep (`gdalwarp`) | Conversion | Total Time | Peak RAM | Throughput |
+|---|---|---:|---:|---:|---:|---:|
+| **`cesium-tiler`** | **3 / 3** | **0.0 s** *(reads `EPSG:2154` directly)* | **253.5 s (4 min 14 s)** | **253.5 s** | **2.53–2.60 GiB** | **7,034–7,970 tiles/s** |
+| `ctb-tile` (`ahuarte47`) | 0 / 3 *(OOM `SIGKILL`)* | 1,461.9 s *(24 min 22 s)* | >2,931.6 s *(partial)* | >4,393.4 s *(>73 min)* | **43.8–50.2 GiB** | 1,258–1,442 tiles/s |
+| `tin-terrain` (`heremaps`) | 0 / 3 *(`bad_alloc`/OOM)* | 1,580.7 s *(26 min 21 s)* | 186.4 s *(0 tiles)* | 1,767.1 s *(~29 min)* | up to **52.3 GiB** | 0 tiles/s |
+
+- **Zero preparation overhead**: `ctb-tile` (`EPSG:4326`) and `tin-terrain` (`EPSG:3857`) spend **24–26 minutes** in `gdalwarp` reprojection *alone* (6× longer than `cesium-tiler`'s entire 3-department build!) before tiling even begins.
+- **Constant ~2.6 GiB RAM vs 44–52 GiB OOM**: `cesium-tiler` completes all 3 departments (`1,941,088` tiles, `8.4 GiB`) in **4 min 14 s** while both C++ competitors exhaust 62 GiB RAM.
+- Full breakdown, per-department metrics, and methodology: **[`bench/ANALYSIS.md`](bench/ANALYSIS.md)**.
+
 ---
 
 ## Quick Start (60 Seconds)

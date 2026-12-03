@@ -505,7 +505,11 @@ fn emit_raw_feature_into(
         if approx_area_m2 < min_area {
             continue;
         }
-        let geoid_n = geoid.map_or(0.0, |g| g.undulation_m(lon_c, lat_c));
+        let geoid_n = if base_ortho.is_none() && dem.is_some_and(|d| d.is_wgs84_ellipsoidal()) {
+            0.0
+        } else {
+            geoid.map_or(0.0, |g| g.undulation_m(lon_c, lat_c))
+        };
         let skirt = match kind {
             LayerKind::SportsField => 0.8,
             LayerKind::Cadastre => 0.6,
@@ -1046,7 +1050,7 @@ impl NativeParquetSource {
             lookup_name(i_yr),
         );
 
-        let dem_path = dem.map(|d| d.path.as_path());
+        let dem_path = dem.map(|d| d.path());
         let per_rg: Result<Vec<Vec<BuildingFeature>>> = matching_rgs
             .par_iter()
             .map_init(

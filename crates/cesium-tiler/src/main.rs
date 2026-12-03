@@ -276,7 +276,7 @@ enum Commands {
         /// Optional geographic clip bbox in EPSG:4326 degrees: "west,south,east,north"
         #[arg(long)]
         bbox: Option<String>,
-        /// Minimum vector-tile zoom level (default: 0)
+        /// Minimum vector-tile zoom level (default: 12)
         #[arg(long)]
         min_zoom: Option<u8>,
         /// Maximum vector-tile zoom level (default: 14)
@@ -651,7 +651,7 @@ fn main() -> Result<()> {
                 output_format,
                 build_tiles: !no_tiles,
                 bbox: parsed_bbox,
-                min_zoom: min_zoom.unwrap_or(0),
+                min_zoom: min_zoom.unwrap_or(12),
                 max_zoom: max_zoom.unwrap_or(14),
                 simplification: simplification.unwrap_or(1.0),
                 max_tile_size: max_tile_size.unwrap_or(2_000_000),

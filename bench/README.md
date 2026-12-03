@@ -40,10 +40,13 @@ sudo apt update && sudo apt install -y \
 chmod +x bench/benchmark_terrain.sh
 
 # Full automated 3-department 1m benchmark (z=0..17):
-./bench/benchmark_terrain.sh
+./bench/benchmark_terrain.sh --max-zoom 17
 
-# Faster 5m run (z=0..15):
-./bench/benchmark_terrain.sh --resolution 5m --max-zoom 15
+# Bounded zoom comparison (e.g. z=0..10):
+./bench/benchmark_terrain.sh --max-zoom 10
+
+# Faster 5m run so non-streaming tools (ctb-tile, tin-terrain) fit in RAM:
+./bench/benchmark_terrain.sh --resolution 5m --max-zoom 10
 
 # Quick synthetic smoke test (no download / no external build):
 ./bench/benchmark_terrain.sh --synthetic --tools cesium-tiler --max-zoom 12 --skip-setup
