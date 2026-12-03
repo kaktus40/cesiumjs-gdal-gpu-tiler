@@ -82,8 +82,9 @@ Reproducible native-binary comparison ([`bench/benchmark_terrain.sh`](bench/benc
 | `tin-terrain` (`heremaps`) | 0 / 3 *(`bad_alloc`/OOM)* | 1,580.7 s *(26 min 21 s)* | 186.4 s *(0 tiles)* | 1,767.1 s *(~29 min)* | up to **52.3 GiB** | 0 tiles/s |
 
 - **Zero preparation overhead**: `ctb-tile` (`EPSG:4326`) and `tin-terrain` (`EPSG:3857`) spend **24–26 minutes** in `gdalwarp` reprojection *alone* (6× longer than `cesium-tiler`'s entire 3-department build!) before tiling even begins.
-- **Constant ~2.6 GiB RAM vs 44–52 GiB OOM**: `cesium-tiler` completes all 3 departments (`1,941,088` tiles, `8.4 GiB`) in **4 min 14 s** while both C++ competitors exhaust 62 GiB RAM.
-- Full breakdown, per-department metrics, and methodology: **[`bench/ANALYSIS.md`](bench/ANALYSIS.md)**.
+- **Constant ~2.6 GiB RAM vs 44–52 GiB OOM**: `cesium-tiler` completes all 3 departments (`1,941,088` tiles, `8.4 GiB`) in **4 min 14 s** while both C++ competitors exhaust 62 GiB RAM (and still fail `0/3` even at `5 m`, `z = 0..10`).
+- **Head-to-head on `3 × 10 km × 10 km` crops (`1 m`, `z = 0..17`, where all 3 tools succeed `3/3`)**: `cesium-tiler` completes all 3 zones in **`4.26 s` total** (`1.42 s` each, `5,720–5,982 tiles/s`, `1.5 GiB` RAM) vs **`40.91 s`** (`9.6×` slower, `8.5–9.5 GiB` RAM) for `ctb-tile` and **`126.77 s`** (`29.8×` slower, up to `57.2×` slower in alpine Savoie) for `tin-terrain`.
+- Full breakdown across all 3 campaigns (`1 m` departments, `5 m z=0..10`, and `10 km` crops): **[`bench/ANALYSIS.md`](bench/ANALYSIS.md)**.
 
 ---
 
@@ -312,14 +313,16 @@ Produces a **single self-contained archive** (or a directory with `--format dir`
 | `-o, --output <PATH>` | `[paths].output_dir/cadastre.*` | `.sqlite` / `.mbtiles` for `--format sqlite` (recommended, single file); a directory for `--format dir`. |
 | `--format <sqlite\|dir>` | auto | `sqlite` writes the MBTiles-compatible search DB + embedded MVT tiles; `dir` writes the DB plus static `{z}/{x}/{y}.pbf` files. |
 | `--bbox <W,S,E,N>` | full extent | Geographic clip in EPSG:4326 degrees, e.g. `--bbox 2.25,48.80,2.40,48.95`. |
-| `--min-zoom <Z>` / `--max-zoom <Z>` | `0` / `14` | MVT zoom range. Source MBTiles use **TMS** rows; `cesium-viewer` and `cesium-export` flip them to **XYZ** for Cesium. |
-| `--simplification <F>` | `1.0` | GDAL MVT simplification factor in tile units; higher values drop more boundary vertices (smaller tiles, coarser outlines). |
-| `--max-tile-size <BYTES>` | `2000000` | Encoded tile size cap passed to the MVT driver. |
-| `--gzip` / `--no-gzip` | `true` | Gzip-compresses each `.pbf` tile (`Content-Encoding: gzip`). Keep enabled for production; server and exporter handle both. |
+| `--min-zoom <Z>` / `--max-zoom <Z>` | `12` / `14` | MVT zoom range. Source MBTiles use **TMS** rows; `cesium-viewer` and `cesium-export` flip them to **XYZ** for Cesium. |
+| `--simplification <F>` | `1.0` | Tile-space vertex deduplication/simplification threshold in `0..=4096` MVT units; higher values drop more micro-segments. |
+| `--max-tile-size <BYTES>` | `2000000` | Encoded MVT tile size cap in bytes. |
+| `--gzip` / `--no-gzip` | `true` | Gzip-compresses each `.pbf` tile via `libdeflate` (`Content-Encoding: gzip`). Keep enabled for production; server and exporter handle both. |
 | `--no-tiles` | `false` | Build only the search DB (FTS5 + R*Tree) without MVT generation — useful for an attribute-only search service. |
-| `--workers <N>` | config `workers` | Reserved for future parallelism; OGR currently owns its own threading. |
+| `--adresses-ban <PARQUET>` | none | Optional BDTOPO `adresse_ban.parquet` (`parcelles_cadastrales` + `adresse_ban`) used to populate parcel `address` values. |
+| `--adresse-premium-root <DIR>` | none | Optional ADRESSE-PREMIUM extract directory (`A_ADR-PARC/Lien_Adresse-Parcelle_*.shp`) paired with `--adresses-ban`. |
+| `--workers <N>` | config `workers` | Rayon worker threads for parallel MVT clipping, Protobuf encoding, and `libdeflate` compression. |
 
-The output DB exposes `parcelles` (WKB `EPSG:4326` geometry + attributes + area), FTS5 (`parcelles_fts`) for `IDU`/number/section/commune lookups, an R*Tree index for point-in-polygon reverse lookup, and MBTiles `tiles` / `metadata` tables (`cesium_profile=cadastre`, `feature_id=idu`, `bounds`, `count`). Boundaries are emitted as `MULTILINESTRING` (parcel polygons are 2D with no altitude); `cesium-viewer` drapes them with `heightReference: CLAMP_TO_TERRAIN`. The pipeline deliberately avoids GDAL's in-process SQLite dialect (mixing bundled `rusqlite` with `libspatialite` can segfault): it uses the OGR C API and a temporary FlatGeobuf interchange file instead.
+The output DB exposes `parcelles` (WKB `EPSG:4326` geometry + attributes + optional `address` + area), FTS5 (`parcelles_fts`, `parcelles_trgm`) for `IDU`/number/section/commune/address lookups, an R*Tree index for point-in-polygon / bbox reverse lookup, and MBTiles `tiles` / `metadata` tables (`cesium_profile=cadastre`, `feature_id=idu`, `bounds`, `count`). Boundaries are clipped and encoded in a **single pass** per input shapefile using a pure-Rust multi-threaded MVT v2.1 encoder (`rayon` + `libdeflate`, no GDAL MVT driver and no temporary FlatGeobuf/SQLite intermediate) and draped by `cesium-viewer` with `heightReference: CLAMP_TO_TERRAIN`.
 
 ---
 
@@ -356,7 +359,11 @@ The browser reads `/viewer-config.json` (`terrain`, `tilesets3d`, `cadastre`, im
 | `--gunzip` | `false` | Decompress gzipped terrain/3D Tiles/MVT during export (ignored for imagery; increases terrain disk usage ~3×). MVT tiles served gzipped keep `Content-Encoding: gzip` in the generated web configs unless this flag is used. |
 | `--service tms\|wmts\|xyz` | `tms` | Imagery only. **TMS** keeps the MBTiles bottom-up rows and writes a complete `tilemapresource.xml` (`global-mercator`/`global-geodetic`, `Origin`, `TileSets`) — the Cesium-ready default. **WMTS** flips to top-down rows and writes `WMTSCapabilities.xml` with RESTful `ResourceURL` templates. **XYZ** flips to top-down rows and writes `tilejson.json` for `UrlTemplateImageryProvider`. |
 | `--wmts-base-url <URL>` | `.` | Public base URL written into the WMTS `GetCapabilities` / `ResourceURL` (use the final HTTPS URL behind your reverse proxy). |
-| `--to-postgis <FILE.sql>` | — | For `cesium-geocoder` archives only: write a standalone PostGIS dump (`geometry(Point,4326)` + GiST + `tsvector`/GIN + `COPY ... FROM STDIN`). |
+| `--to-postgis <FILE.sql>` | — | For `cesium-geocoder` archives: write a standalone PostGIS dump (`geometry(Point,4326)` + GiST + `tsvector`/GIN + `COPY ... FROM STDIN`). |
+| `--to-postgis-cadastre <FILE.sql>` | — | For `cesium-cadastre` archives: write a standalone PostGIS dump (`parcelles` with `GEOMETRY` SRID 4326 + GiST + GIN). |
+| `--to-mysql <FILE.sql[.gz]>` | — | For `cesium-geocoder` archives: write a MySQL 8+ / MariaDB 10.6+ SQL dump (`POINT` SRID 4326 + `SPATIAL` + `FULLTEXT`), auto-gzipped if ending in `.gz`. |
+| `--to-mysql-cadastre <FILE.sql[.gz]>` | — | For `cesium-cadastre` archives: write a MySQL 8+ / MariaDB 10.6+ SQL dump (`GEOMETRY` SRID 4326 + `SPATIAL` + `FULLTEXT`), auto-gzipped if ending in `.gz`. |
+| `--to-mysql-cadastre-tsv <DIR>` | — | For `cesium-cadastre` archives: write `parcelles.tsv` + `load_parcelles.sql` for fast `LOAD DATA LOCAL INFILE` bulk import into MySQL/MariaDB. |
 | `--web-config` | `false` | Writes ready-to-use Apache (`.htaccess`) and Nginx (`nginx_terrain.conf` / `nginx_3dtiles.conf` / `nginx_imagery.conf` / `nginx_cadastre.conf` / `nginx_geocoder.conf`) configs in the output directory. |
 | `--workers <N>` | `cores - 2` | Parallel filesystem writer threads (~40,000 tiles/s on NVMe). |
 | `--resume` | `false` | Skips tiles that already exist on disk (safe resume after `Ctrl-C`). |

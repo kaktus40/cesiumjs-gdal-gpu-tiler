@@ -639,26 +639,32 @@ unsafe fn collect_polygon_rings(geom: sys::OGRGeometryH, out: &mut Vec<sys::OGRG
     }
 }
 
-struct TileOutput {
-    /// Final tile destination (MBTiles file or static directory) before DB creation.
-    path: PathBuf,
-}
-
 struct DeptParcel {
     id: u64,
+    idu: String,
+    label: String,
+    attrs: [String; 7],
+    lon: f64,
+    lat: f64,
+    area_m2: f64,
+    min_lon: f64,
+    max_lon: f64,
+    min_lat: f64,
+    max_lat: f64,
+    wkb: Vec<u8>,
     rings_merc: Vec<Vec<[f64; 2]>>,
     min_mx: f64,
     min_my: f64,
     max_mx: f64,
     max_my: f64,
-    attrs: [String; 7],
 }
 
-/// Read all valid parcels from a single input shapefile/layer into normalized WebMercator rings.
+/// Read all valid parcels from a single input shapefile/layer once (geometry WKB + optional MVT rings).
 fn read_dept_parcels(
     input: &OpenedInput,
     cfg: &CadastreConfig,
     next_id: &mut u64,
+    bounds: &mut GeoBounds,
 ) -> Result<Vec<DeptParcel>> {
     let src_layer = input.layer;
     let src_defn = unsafe { sys::OGR_L_GetLayerDefn(src_layer) };
@@ -717,38 +723,61 @@ fn read_dept_parcels(
             continue;
         }
 
-        rings.clear();
-        unsafe { collect_polygon_rings(clone, &mut rings) };
-        let mut rings_merc = Vec::with_capacity(rings.len());
+        let mut lon = 0.5 * (env.MinX + env.MaxX);
+        let mut lat = 0.5 * (env.MinY + env.MaxY);
+        let centroid = unsafe { sys::OGR_G_CreateGeometry(sys::OGRwkbGeometryType::wkbPoint) };
+        if !centroid.is_null() {
+            unsafe {
+                if sys::OGR_G_Centroid(clone, centroid) == 0 {
+                    let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
+                    sys::OGR_G_GetPoint(centroid, 0, &mut x, &mut y, &mut z);
+                    if x.is_finite() && y.is_finite() {
+                        lon = x;
+                        lat = y;
+                    }
+                }
+                sys::OGR_G_DestroyGeometry(centroid);
+            }
+        }
+
+        let wkb_size = unsafe { sys::OGR_G_WkbSize(clone) };
+        let mut wkb = vec![0u8; wkb_size.max(0) as usize];
+        let wkb_err = unsafe {
+            sys::OGR_G_ExportToWkb(clone, sys::OGRwkbByteOrder::wkbNDR, wkb.as_mut_ptr())
+        };
+        let area_m2 = unsafe { spherical_area(clone) };
+
+        let mut rings_merc = Vec::new();
         let (mut min_mx, mut max_mx) = (f64::INFINITY, f64::NEG_INFINITY);
         let (mut min_my, mut max_my) = (f64::INFINITY, f64::NEG_INFINITY);
-        for &ring in &rings {
-            let n_pts = unsafe { sys::OGR_G_GetPointCount(ring) };
-            if n_pts < 2 {
-                continue;
-            }
-            let mut pts = Vec::with_capacity(n_pts as usize);
-            for k in 0..n_pts {
-                let (mut lon, mut lat, mut _z) = (0.0_f64, 0.0_f64, 0.0_f64);
-                unsafe { sys::OGR_G_GetPoint(ring, k, &mut lon, &mut lat, &mut _z) };
-                let mx = lon_to_merc_x(lon);
-                let my = lat_to_merc_y(lat);
-                min_mx = min_mx.min(mx);
-                max_mx = max_mx.max(mx);
-                min_my = min_my.min(my);
-                max_my = max_my.max(my);
-                pts.push([mx, my]);
-            }
-            if pts.len() >= 2 {
-                rings_merc.push(pts);
+        if cfg.build_tiles {
+            rings.clear();
+            unsafe { collect_polygon_rings(clone, &mut rings) };
+            rings_merc.reserve(rings.len());
+            for &ring in &rings {
+                let n_pts = unsafe { sys::OGR_G_GetPointCount(ring) };
+                if n_pts < 2 {
+                    continue;
+                }
+                let mut pts = Vec::with_capacity(n_pts as usize);
+                for k in 0..n_pts {
+                    let (mut rx, mut ry, mut _z) = (0.0_f64, 0.0_f64, 0.0_f64);
+                    unsafe { sys::OGR_G_GetPoint(ring, k, &mut rx, &mut ry, &mut _z) };
+                    let mx = lon_to_merc_x(rx);
+                    let my = lat_to_merc_y(ry);
+                    min_mx = min_mx.min(mx);
+                    max_mx = max_mx.max(mx);
+                    min_my = min_my.min(my);
+                    max_my = max_my.max(my);
+                    pts.push([mx, my]);
+                }
+                if pts.len() >= 2 {
+                    rings_merc.push(pts);
+                }
             }
         }
         unsafe {
             sys::OGR_G_DestroyGeometry(clone);
-        }
-        if rings_merc.is_empty() {
-            unsafe { sys::OGR_F_Destroy(feat) };
-            continue;
         }
 
         let attrs = [
@@ -762,15 +791,42 @@ fn read_dept_parcels(
         ];
         unsafe { sys::OGR_F_Destroy(feat) };
 
+        if wkb_err != sys::OGRErr::OGRERR_NONE || wkb.is_empty() {
+            continue;
+        }
+
         *next_id += 1;
+        let id = *next_id;
+        let mut idu = attrs[0].clone();
+        if idu.is_empty() {
+            idu = format!("P{id:012}");
+        }
+        let label = make_label(&attrs);
+        let label = if label.is_empty() { idu.clone() } else { label };
+
+        bounds.west = bounds.west.min(env.MinX);
+        bounds.south = bounds.south.min(env.MinY);
+        bounds.east = bounds.east.max(env.MaxX);
+        bounds.north = bounds.north.max(env.MaxY);
+
         parcels.push(DeptParcel {
-            id: *next_id,
+            id,
+            idu,
+            label,
+            attrs,
+            lon,
+            lat,
+            area_m2,
+            min_lon: env.MinX,
+            max_lon: env.MaxX,
+            min_lat: env.MinY,
+            max_lat: env.MaxY,
+            wkb,
             rings_merc,
             min_mx,
             min_my,
             max_mx,
             max_my,
-            attrs,
         });
     }
     Ok(parcels)
@@ -785,6 +841,9 @@ fn encode_dept_zoom_tiles(
 ) -> Vec<((u32, u32), Vec<u8>)> {
     let mut tile_index: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
     for (idx, p) in parcels.iter().enumerate() {
+        if p.rings_merc.is_empty() {
+            continue;
+        }
         let (x0, y0, x1, y1) = merc_bounds_to_tile_range(z, p.min_mx, p.min_my, p.max_mx, p.max_my);
         for ty in y0..=y1 {
             for tx in x0..=x1 {
@@ -847,227 +906,119 @@ fn finalize_tile_payload(existing: Option<Vec<u8>>, new_raw: &[u8], gzip: bool) 
     }
 }
 
-fn generate_mvt_tiles(
+/// Encode and write one department's MVT tiles directly into `conn` (Sqlite) or `tiles_dir` (Dir).
+fn write_dept_mvt_tiles(
+    parcels: &[DeptParcel],
     cfg: &CadastreConfig,
-    inputs: &[OpenedInput],
-) -> Result<(TileOutput, u64, u64)> {
-    let started = Instant::now();
-    let (dest, is_sqlite) = match cfg.output_format {
-        OutputFormat::Sqlite => {
-            let p = PathBuf::from(format!("{}.tiles.tmp.mbtiles", cfg.output.display()));
-            if p.exists() {
-                std::fs::remove_file(&p)?;
-            }
-            (p, true)
-        }
-        OutputFormat::Dir => {
-            let p = cfg.output.join(".tiles.tmp");
-            if p.exists() {
-                std::fs::remove_dir_all(&p)?;
-            }
-            (p, false)
-        }
-    };
-    if let Some(parent) = dest.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-
-    let mut conn = if is_sqlite {
-        let c = Connection::open(&dest)
-            .with_context(|| format!("Failed to open temporary MVT SQLite '{}'", dest.display()))?;
-        c.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
-             PRAGMA page_size = 16384;
-             PRAGMA temp_store = MEMORY;
-             CREATE TABLE IF NOT EXISTS metadata (name TEXT, value TEXT);
-             CREATE TABLE IF NOT EXISTS tiles (
-                 zoom_level INTEGER,
-                 tile_column INTEGER,
-                 tile_row INTEGER,
-                 tile_data BLOB
-             );
-             CREATE UNIQUE INDEX IF NOT EXISTS tile_index
-                 ON tiles (zoom_level, tile_column, tile_row);",
-        )?;
-        Some(c)
-    } else {
-        std::fs::create_dir_all(&dest)?;
-        None
-    };
-
-    let pool = cfg
-        .workers
-        .filter(|&w| w > 0)
-        .map(|w| {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(w)
-                .build()
-                .context("Failed to build MVT rayon thread pool")
-        })
-        .transpose()?;
-
-    eprintln!(
-        "  cadastre: native Rust MVT pipeline (z={}..={}, {} input file(s))...",
-        cfg.min_zoom,
-        cfg.max_zoom,
-        inputs.len()
-    );
-
-    let mut seen_tiles: HashSet<(u8, u32, u32)> = HashSet::new();
-    let mut next_id: u64 = 0;
-
-    for (file_idx, input) in inputs.iter().enumerate() {
-        let file_t0 = Instant::now();
-        let parcels = read_dept_parcels(input, cfg, &mut next_id)?;
-        if parcels.is_empty() {
-            eprintln!(
-                "  cadastre: MVT [{}/{}] '{}' -> 0 parcels in bounds (skipped)",
-                file_idx + 1,
-                inputs.len(),
-                input.path.display()
-            );
+    pool: Option<&rayon::ThreadPool>,
+    conn: Option<&mut Connection>,
+    tiles_dir: Option<&Path>,
+    seen_tiles: &mut HashSet<(u8, u32, u32)>,
+) -> Result<u64> {
+    let mut file_tiles = 0u64;
+    let mut conn = conn;
+    for z in cfg.min_zoom..=cfg.max_zoom {
+        let encoded = match pool {
+            Some(p) => p.install(|| {
+                encode_dept_zoom_tiles(parcels, z, cfg.simplification, cfg.max_tile_size)
+            }),
+            None => encode_dept_zoom_tiles(parcels, z, cfg.simplification, cfg.max_tile_size),
+        };
+        if encoded.is_empty() {
             continue;
         }
 
-        let mut file_tiles = 0u64;
-        for z in cfg.min_zoom..=cfg.max_zoom {
-            let encoded = match pool.as_ref() {
-                Some(p) => p.install(|| {
-                    encode_dept_zoom_tiles(&parcels, z, cfg.simplification, cfg.max_tile_size)
-                }),
-                None => encode_dept_zoom_tiles(&parcels, z, cfg.simplification, cfg.max_tile_size),
-            };
-            if encoded.is_empty() {
-                continue;
+        let mut fresh = Vec::new();
+        let mut border = Vec::new();
+        for (coord, raw) in encoded {
+            if seen_tiles.contains(&(z, coord.0, coord.1)) {
+                border.push((coord, raw));
+            } else {
+                fresh.push((coord, raw));
             }
+        }
 
-            // Partition into fresh tiles (compress in parallel) and border tiles (merge sequentially).
-            let mut fresh = Vec::new();
-            let mut border = Vec::new();
-            for (coord, raw) in encoded {
-                if seen_tiles.contains(&(z, coord.0, coord.1)) {
-                    border.push((coord, raw));
-                } else {
-                    fresh.push((coord, raw));
+        let gzip = cfg.gzip;
+        let max_sz = cfg.max_tile_size as usize;
+        let compress_fresh = |items: Vec<((u32, u32), Vec<u8>)>| -> Vec<((u32, u32), Vec<u8>)> {
+            items
+                .into_par_iter()
+                .filter_map(|(coord, raw)| {
+                    finalize_tile_payload(None, &raw, gzip)
+                        .ok()
+                        .filter(|b| b.len() <= max_sz)
+                        .map(|b| (coord, b))
+                })
+                .collect()
+        };
+        let compressed_fresh = match pool {
+            Some(p) => p.install(|| compress_fresh(fresh)),
+            None => compress_fresh(fresh),
+        };
+
+        let tms_max = (1u32 << z) - 1;
+        if let Some(ref mut c) = conn {
+            let tx = c.unchecked_transaction()?;
+            {
+                let mut ins = tx.prepare_cached(
+                    "INSERT OR REPLACE INTO tiles (zoom_level, tile_column, tile_row, tile_data)
+                     VALUES (?1, ?2, ?3, ?4)",
+                )?;
+                for ((tx_c, ty_c), data) in &compressed_fresh {
+                    let tms_y = tms_max - *ty_c;
+                    ins.execute(params![z as i64, *tx_c as i64, tms_y as i64, data])?;
+                    seen_tiles.insert((z, *tx_c, *ty_c));
+                    file_tiles += 1;
                 }
-            }
-
-            let gzip = cfg.gzip;
-            let compressed_fresh: Vec<((u32, u32), Vec<u8>)> = match pool.as_ref() {
-                Some(p) => p.install(|| {
-                    fresh
-                        .into_par_iter()
-                        .filter_map(|(coord, raw)| {
-                            finalize_tile_payload(None, &raw, gzip)
-                                .ok()
-                                .filter(|b| b.len() <= cfg.max_tile_size as usize)
-                                .map(|b| (coord, b))
-                        })
-                        .collect()
-                }),
-                None => fresh
-                    .into_par_iter()
-                    .filter_map(|(coord, raw)| {
-                        finalize_tile_payload(None, &raw, gzip)
-                            .ok()
-                            .filter(|b| b.len() <= cfg.max_tile_size as usize)
-                            .map(|b| (coord, b))
-                    })
-                    .collect(),
-            };
-
-            let tms_max = (1u32 << z) - 1;
-            if let Some(ref mut c) = conn {
-                let tx = c.unchecked_transaction()?;
-                {
-                    let mut ins = tx.prepare_cached(
-                        "INSERT OR REPLACE INTO tiles (zoom_level, tile_column, tile_row, tile_data)
-                         VALUES (?1, ?2, ?3, ?4)",
+                if !border.is_empty() {
+                    let mut sel = tx.prepare_cached(
+                        "SELECT tile_data FROM tiles
+                         WHERE zoom_level = ?1 AND tile_column = ?2 AND tile_row = ?3",
                     )?;
-                    for ((tx_c, ty_c), data) in &compressed_fresh {
-                        let tms_y = tms_max - *ty_c;
-                        ins.execute(params![z as i64, *tx_c as i64, tms_y as i64, data])?;
-                        seen_tiles.insert((z, *tx_c, *ty_c));
-                        file_tiles += 1;
-                    }
-                    if !border.is_empty() {
-                        let mut sel = tx.prepare_cached(
-                            "SELECT tile_data FROM tiles
-                             WHERE zoom_level = ?1 AND tile_column = ?2 AND tile_row = ?3",
-                        )?;
-                        for ((tx_c, ty_c), raw) in border {
-                            let tms_y = tms_max - ty_c;
-                            let prev: Option<Vec<u8>> = sel
-                                .query_row(params![z as i64, tx_c as i64, tms_y as i64], |r| {
-                                    r.get(0)
-                                })
-                                .ok();
-                            if let Ok(merged) = finalize_tile_payload(prev, &raw, gzip) {
-                                if merged.len() <= cfg.max_tile_size as usize {
-                                    ins.execute(params![
-                                        z as i64,
-                                        tx_c as i64,
-                                        tms_y as i64,
-                                        &merged
-                                    ])?;
-                                    file_tiles += 1;
-                                }
+                    for ((tx_c, ty_c), raw) in border {
+                        let tms_y = tms_max - ty_c;
+                        let prev: Option<Vec<u8>> = sel
+                            .query_row(params![z as i64, tx_c as i64, tms_y as i64], |r| r.get(0))
+                            .ok();
+                        if let Ok(merged) = finalize_tile_payload(prev, &raw, gzip) {
+                            if merged.len() <= max_sz {
+                                ins.execute(params![z as i64, tx_c as i64, tms_y as i64, &merged])?;
+                                file_tiles += 1;
                             }
                         }
                     }
                 }
-                tx.commit()?;
-            } else {
-                for ((tx_c, ty_c), data) in compressed_fresh {
-                    let tile_path = dest
-                        .join(z.to_string())
-                        .join(tx_c.to_string())
-                        .join(format!("{ty_c}.pbf"));
-                    if let Some(p) = tile_path.parent() {
-                        std::fs::create_dir_all(p)?;
-                    }
-                    std::fs::write(&tile_path, &data)?;
-                    seen_tiles.insert((z, tx_c, ty_c));
-                    file_tiles += 1;
+            }
+            tx.commit()?;
+        } else if let Some(dir) = tiles_dir {
+            for ((tx_c, ty_c), data) in compressed_fresh {
+                let tile_path = dir
+                    .join(z.to_string())
+                    .join(tx_c.to_string())
+                    .join(format!("{ty_c}.pbf"));
+                if let Some(p) = tile_path.parent() {
+                    std::fs::create_dir_all(p)?;
                 }
-                for ((tx_c, ty_c), raw) in border {
-                    let tile_path = dest
-                        .join(z.to_string())
-                        .join(tx_c.to_string())
-                        .join(format!("{ty_c}.pbf"));
-                    let prev = std::fs::read(&tile_path).ok();
-                    if let Ok(merged) = finalize_tile_payload(prev, &raw, gzip) {
-                        if merged.len() <= cfg.max_tile_size as usize {
-                            std::fs::write(&tile_path, &merged)?;
-                            file_tiles += 1;
-                        }
+                std::fs::write(&tile_path, &data)?;
+                seen_tiles.insert((z, tx_c, ty_c));
+                file_tiles += 1;
+            }
+            for ((tx_c, ty_c), raw) in border {
+                let tile_path = dir
+                    .join(z.to_string())
+                    .join(tx_c.to_string())
+                    .join(format!("{ty_c}.pbf"));
+                let prev = std::fs::read(&tile_path).ok();
+                if let Ok(merged) = finalize_tile_payload(prev, &raw, gzip) {
+                    if merged.len() <= max_sz {
+                        std::fs::write(&tile_path, &merged)?;
+                        file_tiles += 1;
                     }
                 }
             }
         }
-
-        eprintln!(
-            "  cadastre: MVT [{}/{}] '{}' -> {} parcels, {} tiles in {:.1} s ({} total unique tiles, elapsed {:.1} s)",
-            file_idx + 1,
-            inputs.len(),
-            input.path.display(),
-            parcels.len(),
-            file_tiles,
-            file_t0.elapsed().as_secs_f64(),
-            seen_tiles.len(),
-            started.elapsed().as_secs_f64()
-        );
     }
-
-    if let Some(c) = conn {
-        let _ = c.execute_batch("PRAGMA journal_mode=DELETE;");
-    }
-
-    let (count, bytes) = count_tiles(&dest)?;
-    Ok((TileOutput { path: dest }, count, bytes))
+    Ok(file_tiles)
 }
 
 fn count_tiles(dest: &Path) -> Result<(u64, u64)> {
@@ -1379,199 +1330,6 @@ fn load_parcel_addresses_from_premium(
     Ok(out)
 }
 
-fn insert_parcelles(
-    conn: &mut Connection,
-    inputs: &[OpenedInput],
-    cfg: &CadastreConfig,
-    parcel_addresses: &std::collections::HashMap<String, String>,
-) -> Result<(u64, GeoBounds)> {
-    let started = Instant::now();
-    let mut total: u64 = 0;
-    let mut scanned: u64 = 0;
-    let mut bounds = GeoBounds::new(
-        f64::INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NEG_INFINITY,
-    );
-
-    conn.execute_batch("BEGIN")?;
-    let mut stmt = conn.prepare_cached(
-        "INSERT INTO parcelles
-         (id, idu, label, numero, section, feuille, code_dep, code_com, nom_com, address,
-          lon, lat, area_m2, min_lon, max_lon, min_lat, max_lat, wkb)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
-    )?;
-    let mut since_commit: u64 = 0;
-
-    for input in inputs {
-        let layer = input.layer;
-        let defn = unsafe { sys::OGR_L_GetLayerDefn(layer) };
-        let idx = resolve_field_indices(defn, &input.fields);
-
-        let spatial = cfg
-            .bbox
-            .and_then(|b| transform_bounds_to_layer(input.to_layer, &b));
-        unsafe {
-            if let Some((w, s, e, n)) = spatial {
-                sys::OGR_L_SetSpatialFilterRect(layer, w, s, e, n);
-            } else {
-                sys::OGR_L_SetSpatialFilter(layer, ptr::null_mut());
-            }
-            sys::OGR_L_ResetReading(layer);
-        }
-
-        loop {
-            let feat = unsafe { sys::OGR_L_GetNextFeature(layer) };
-            if feat.is_null() {
-                break;
-            }
-            scanned += 1;
-            let geom = unsafe { sys::OGR_F_GetGeometryRef(feat) };
-            if geom.is_null() || !is_polygon_geom(geom) {
-                unsafe { sys::OGR_F_Destroy(feat) };
-                continue;
-            }
-
-            let clone = unsafe { sys::OGR_G_Clone(geom) };
-            if clone.is_null() {
-                unsafe { sys::OGR_F_Destroy(feat) };
-                continue;
-            }
-            if !input.to_wgs84.is_null() {
-                unsafe {
-                    sys::OGR_G_Transform(clone, input.to_wgs84);
-                }
-            }
-
-            let mut env = sys::OGREnvelope {
-                MinX: 0.0,
-                MaxX: 0.0,
-                MinY: 0.0,
-                MaxY: 0.0,
-            };
-            unsafe { sys::OGR_G_GetEnvelope(clone, &mut env) };
-            if !(env.MaxX > env.MinX && env.MaxY > env.MinY) {
-                unsafe {
-                    sys::OGR_G_DestroyGeometry(clone);
-                    sys::OGR_F_Destroy(feat);
-                }
-                continue;
-            }
-            if let Some(b) = cfg.bbox {
-                if env.MaxX < b.west
-                    || env.MinX > b.east
-                    || env.MaxY < b.south
-                    || env.MinY > b.north
-                {
-                    unsafe {
-                        sys::OGR_G_DestroyGeometry(clone);
-                        sys::OGR_F_Destroy(feat);
-                    }
-                    continue;
-                }
-            }
-
-            let mut lon = 0.5 * (env.MinX + env.MaxX);
-            let mut lat = 0.5 * (env.MinY + env.MaxY);
-            let centroid = unsafe { sys::OGR_G_CreateGeometry(sys::OGRwkbGeometryType::wkbPoint) };
-            if !centroid.is_null() {
-                unsafe {
-                    if sys::OGR_G_Centroid(clone, centroid) == 0 {
-                        let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
-                        sys::OGR_G_GetPoint(centroid, 0, &mut x, &mut y, &mut z);
-                        if x.is_finite() && y.is_finite() {
-                            lon = x;
-                            lat = y;
-                        }
-                    }
-                    sys::OGR_G_DestroyGeometry(centroid);
-                }
-            }
-
-            let wkb_size = unsafe { sys::OGR_G_WkbSize(clone) };
-            let mut wkb = vec![0u8; wkb_size.max(0) as usize];
-            let wkb_err = unsafe {
-                sys::OGR_G_ExportToWkb(clone, sys::OGRwkbByteOrder::wkbNDR, wkb.as_mut_ptr())
-            };
-
-            let f = [
-                unsafe { opt_string(feat, idx[0]) },
-                unsafe { opt_string(feat, idx[1]) },
-                unsafe { opt_string(feat, idx[2]) },
-                unsafe { opt_string(feat, idx[3]) },
-                unsafe { opt_string(feat, idx[4]) },
-                unsafe { opt_string(feat, idx[5]) },
-                unsafe { opt_string(feat, idx[6]) },
-            ];
-            let area = unsafe { spherical_area(clone) };
-
-            unsafe {
-                sys::OGR_G_DestroyGeometry(clone);
-                sys::OGR_F_Destroy(feat);
-            }
-
-            if wkb_err != sys::OGRErr::OGRERR_NONE || wkb.is_empty() {
-                continue;
-            }
-            total += 1;
-            let id = total;
-            let mut idu = f[0].clone();
-            if idu.is_empty() {
-                idu = format!("P{id:012}");
-            }
-            let label = make_label(&f);
-            let label = if label.is_empty() { idu.clone() } else { label };
-
-            bounds.west = bounds.west.min(env.MinX);
-            bounds.south = bounds.south.min(env.MinY);
-            bounds.east = bounds.east.max(env.MaxX);
-            bounds.north = bounds.north.max(env.MaxY);
-
-            let address = parcel_addresses.get(&idu).map(String::as_str).unwrap_or("");
-            stmt.execute(params![
-                id as i64, idu, label, f[1], f[2], f[3], f[4], f[5], f[6], address, lon, lat, area,
-                env.MinX, env.MaxX, env.MinY, env.MaxY, wkb
-            ])?;
-
-            since_commit += 1;
-            if since_commit >= 100_000 {
-                drop(stmt);
-                conn.execute_batch("COMMIT; BEGIN")?;
-                stmt = conn.prepare_cached(
-                    "INSERT INTO parcelles
-                     (id, idu, label, numero, section, feuille, code_dep, code_com, nom_com, address,
-                      lon, lat, area_m2, min_lon, max_lon, min_lat, max_lat, wkb)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
-                )?;
-                since_commit = 0;
-            }
-
-            if total.is_multiple_of(100_000) {
-                let dt = started.elapsed().as_secs_f64().max(1e-6);
-                eprintln!(
-                    "  cadastre: {total} parcelles ({} scanned, {:.0}/s, {:.1} MiB WKB)",
-                    scanned,
-                    total as f64 / dt,
-                    total * 60 / (1024 * 1024)
-                );
-            }
-        }
-        eprintln!(
-            "  cadastre: finished '{}' ({} parcelles total)",
-            input.path.display(),
-            total
-        );
-    }
-    drop(stmt);
-    conn.execute_batch("COMMIT")?;
-
-    if total == 0 {
-        bail!("No cadastral polygon found (check inputs / --bbox)");
-    }
-    Ok((total, bounds))
-}
-
 fn write_metadata(
     conn: &Connection,
     cfg: &CadastreConfig,
@@ -1653,7 +1411,7 @@ fn write_metadata(
     Ok(())
 }
 
-/// Build the cadastral SQLite database and (optionally) the draped MVT tileset.
+/// Build the cadastral SQLite database and (optionally) the draped MVT tileset in a single pass.
 pub fn build_cadastre(cfg: &CadastreConfig) -> Result<CadastreStats> {
     let started = Instant::now();
     if cfg.inputs.is_empty() {
@@ -1674,7 +1432,6 @@ pub fn build_cadastre(cfg: &CadastreConfig) -> Result<CadastreStats> {
         inputs.push(OpenedInput::open(path)?);
     }
 
-    // Decide the final database path and tiles destination.
     let db_path = match cfg.output_format {
         OutputFormat::Sqlite => cfg.output.clone(),
         OutputFormat::Dir => cfg.output.join("cadastre.sqlite"),
@@ -1684,96 +1441,200 @@ pub fn build_cadastre(cfg: &CadastreConfig) -> Result<CadastreStats> {
             std::fs::create_dir_all(parent)?;
         }
     }
-    if cfg.output_format == OutputFormat::Dir {
+    if db_path.exists() {
+        std::fs::remove_file(&db_path)
+            .with_context(|| format!("Failed to replace '{}'", db_path.display()))?;
+    }
+    let final_tiles_dir = if cfg.output_format == OutputFormat::Dir {
         std::fs::create_dir_all(&cfg.output)?;
-    }
-
-    // 1. Generate MVT tiles first (into a temporary container), so the same MBTiles file can
-    //    then receive the searchable cadastral tables.
-    let mut tiles_error = None;
-    let mut generated: Option<(TileOutput, u64, u64)> = None;
-    if cfg.build_tiles {
-        match generate_mvt_tiles(cfg, &inputs) {
-            Ok(v) => generated = Some(v),
-            Err(e) => {
-                log::warn!("Cadastral MVT generation failed: {e:#}");
-                eprintln!("  WARNING: MVT generation failed: {e:#}");
-                eprintln!("  The searchable cadastral SQLite database will still be built.");
-                tiles_error = Some(format!("{e:#}"));
+        let dir = cfg.output.join("tiles");
+        if cfg.build_tiles {
+            if dir.exists() {
+                std::fs::remove_dir_all(&dir)?;
             }
+            std::fs::create_dir_all(&dir)?;
         }
-    }
+        Some(dir)
+    } else {
+        None
+    };
 
-    // 2. Materialize the final database.
-    match cfg.output_format {
-        OutputFormat::Sqlite => {
-            if db_path.exists() {
-                std::fs::remove_file(&db_path)
-                    .with_context(|| format!("Failed to replace '{}'", db_path.display()))?;
-            }
-            if let Some((ref tile_out, _, _)) = generated {
-                if tile_out.path.exists() {
-                    std::fs::rename(&tile_out.path, &db_path).with_context(|| {
-                        format!(
-                            "Failed to move temporary tiles '{}' to '{}'",
-                            tile_out.path.display(),
-                            db_path.display()
-                        )
-                    })?;
-                }
-            }
-        }
-        OutputFormat::Dir => {
-            if db_path.exists() {
-                std::fs::remove_file(&db_path)?;
-            }
-            if let Some((ref tile_out, _, _)) = generated {
-                let final_tiles = cfg.output.join("tiles");
-                if final_tiles.exists() {
-                    std::fs::remove_dir_all(&final_tiles)?;
-                }
-                std::fs::rename(&tile_out.path, &final_tiles).with_context(|| {
-                    format!(
-                        "Failed to move temporary tiles '{}' to '{}'",
-                        tile_out.path.display(),
-                        final_tiles.display()
-                    )
-                })?;
-            }
-        }
-    }
-
-    // 3. Create the cadastral schema and insert parcels.
     let mut conn = Connection::open(&db_path)
         .with_context(|| format!("Failed to open '{}'", db_path.display()))?;
+    create_cadastre_schema(&conn)?;
+    if cfg.build_tiles && cfg.output_format == OutputFormat::Sqlite {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS tiles (
+                 zoom_level INTEGER,
+                 tile_column INTEGER,
+                 tile_row INTEGER,
+                 tile_data BLOB
+             );
+             CREATE UNIQUE INDEX IF NOT EXISTS tile_index
+                 ON tiles (zoom_level, tile_column, tile_row);",
+        )?;
+    }
+
     let parcel_addresses = match (&cfg.adresses_ban, &cfg.adresse_premium_root) {
         (Some(ban), Some(prem)) => load_parcel_addresses_from_premium(ban, prem)?,
         _ => std::collections::HashMap::new(),
     };
-    create_cadastre_schema(&conn)?;
-    let (total, bounds) = insert_parcelles(&mut conn, &inputs, cfg, &parcel_addresses)?;
+
+    let pool = if cfg.build_tiles {
+        cfg.workers
+            .filter(|&w| w > 0)
+            .map(|w| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(w)
+                    .build()
+                    .context("Failed to build MVT rayon thread pool")
+            })
+            .transpose()?
+    } else {
+        None
+    };
+
+    eprintln!(
+        "  cadastre: single-pass build across {} file(s) (tiles={})...",
+        inputs.len(),
+        if cfg.build_tiles {
+            format!("native MVT z={}..={}", cfg.min_zoom, cfg.max_zoom)
+        } else {
+            "disabled".to_string()
+        }
+    );
+
+    let mut total: u64 = 0;
+    let mut bounds = GeoBounds::new(
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    let mut seen_tiles: HashSet<(u8, u32, u32)> = HashSet::new();
+
+    for (file_idx, input) in inputs.iter().enumerate() {
+        let file_t0 = Instant::now();
+        let parcels = read_dept_parcels(input, cfg, &mut total, &mut bounds)?;
+        if parcels.is_empty() {
+            eprintln!(
+                "  cadastre: [{}/{}] '{}' -> 0 parcelles in bounds",
+                file_idx + 1,
+                inputs.len(),
+                input.path.display()
+            );
+            continue;
+        }
+
+        // Insert department parcels in batched transactions.
+        for chunk in parcels.chunks(100_000) {
+            let tx = conn.unchecked_transaction()?;
+            {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT INTO parcelles
+                     (id, idu, label, numero, section, feuille, code_dep, code_com, nom_com, address,
+                      lon, lat, area_m2, min_lon, max_lon, min_lat, max_lat, wkb)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)",
+                )?;
+                for p in chunk {
+                    let address = parcel_addresses
+                        .get(&p.idu)
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    stmt.execute(params![
+                        p.id as i64,
+                        p.idu,
+                        p.label,
+                        p.attrs[1],
+                        p.attrs[2],
+                        p.attrs[3],
+                        p.attrs[4],
+                        p.attrs[5],
+                        p.attrs[6],
+                        address,
+                        p.lon,
+                        p.lat,
+                        p.area_m2,
+                        p.min_lon,
+                        p.max_lon,
+                        p.min_lat,
+                        p.max_lat,
+                        p.wkb
+                    ])?;
+                }
+            }
+            tx.commit()?;
+        }
+
+        let file_tiles = if cfg.build_tiles {
+            match cfg.output_format {
+                OutputFormat::Sqlite => write_dept_mvt_tiles(
+                    &parcels,
+                    cfg,
+                    pool.as_ref(),
+                    Some(&mut conn),
+                    None,
+                    &mut seen_tiles,
+                )?,
+                OutputFormat::Dir => write_dept_mvt_tiles(
+                    &parcels,
+                    cfg,
+                    pool.as_ref(),
+                    None,
+                    final_tiles_dir.as_deref(),
+                    &mut seen_tiles,
+                )?,
+            }
+        } else {
+            0
+        };
+
+        eprintln!(
+            "  cadastre: [{}/{}] '{}' -> {} parcelles, {} MVT tiles in {:.1} s (total {} parcelles, {} unique tiles, elapsed {:.1} s)",
+            file_idx + 1,
+            inputs.len(),
+            input.path.display(),
+            parcels.len(),
+            file_tiles,
+            file_t0.elapsed().as_secs_f64(),
+            total,
+            seen_tiles.len(),
+            started.elapsed().as_secs_f64()
+        );
+    }
+
+    if total == 0 {
+        bail!("No cadastral polygon found (check inputs / --bbox)");
+    }
+
     create_indexes(&conn)?;
 
-    let tiles_info = match (&generated, cfg.output_format) {
-        (Some((_, count, bytes)), _) => Some((*count, *bytes)),
-        (None, _) => None,
+    let (tiles_written, tile_bytes) = if cfg.build_tiles {
+        match cfg.output_format {
+            OutputFormat::Sqlite => count_tiles(&db_path)?,
+            OutputFormat::Dir => count_tiles(final_tiles_dir.as_deref().unwrap())?,
+        }
+    } else {
+        (0, 0)
     };
+    let tiles_info = if cfg.build_tiles {
+        Some((tiles_written, tile_bytes))
+    } else {
+        None
+    };
+
     write_metadata(&conn, cfg, total, &bounds, tiles_info, &files)?;
     let _ = conn.execute_batch("PRAGMA optimize; PRAGMA journal_mode=DELETE;");
     drop(conn);
 
-    let tiles_path = if generated.is_some() {
+    let tiles_path = if cfg.build_tiles {
         Some(match cfg.output_format {
             OutputFormat::Sqlite => db_path.clone(),
-            OutputFormat::Dir => cfg.output.join("tiles"),
+            OutputFormat::Dir => final_tiles_dir.unwrap(),
         })
     } else {
         None
     };
-    let (tiles_written, tile_bytes) = generated
-        .as_ref()
-        .map(|(_, c, b)| (*c, *b))
-        .unwrap_or((0, 0));
 
     let elapsed_secs = started.elapsed().as_secs_f64();
     eprintln!(
@@ -1791,7 +1652,7 @@ pub fn build_cadastre(cfg: &CadastreConfig) -> Result<CadastreStats> {
         bounds,
         database_path: db_path,
         tiles_path,
-        tiles_error,
+        tiles_error: None,
         elapsed_secs,
     })
 }

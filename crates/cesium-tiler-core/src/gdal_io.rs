@@ -794,26 +794,35 @@ impl ThreadDemReader {
         }
 
         // Projected CRS path:
-        // For small high-zoom super-tiles (<= 0.25 deg, e.g. z_st >= 10), project only a coarse
-        // 64-pixel control grid (~18x18 = 324 PROJ calls instead of 1,058,841; < 0.3 mm horizontal
-        // error) and interpolate (col, row) bilinearly inside each cell with zero 42 MiB allocations!
+        // For all super-tiles (side_samples > HALO_GRID_SIZE), project only a control grid
+        // with adaptive cell size (<= ~0.02 deg, < 0.5 mm horizontal error) and interpolate
+        // (col, row, geoid) bilinearly inside each cell, avoiding 1M+ PROJ/geoid calls!
         let ct = self.to_src_transform.as_ref().unwrap();
-        if side_samples > HALO_GRID_SIZE
-            && (lon_max - lon_min) <= 0.25
-            && (lat_max - lat_min) <= 0.25
-        {
-            const COARSE_STEP: usize = 64;
-            let mut g_idx: Vec<usize> = Vec::with_capacity(side_samples / COARSE_STEP + 2);
+        if side_samples > HALO_GRID_SIZE {
+            let span_deg = (lon_max - lon_min).max(lat_max - lat_min);
+            let coarse_step: usize = if span_deg <= 0.25 {
+                64
+            } else if span_deg <= 1.0 {
+                16
+            } else {
+                8
+            };
+            let mut g_idx: Vec<usize> = Vec::with_capacity(side_samples / coarse_step + 2);
             let mut pos = 0usize;
             while pos < side_samples - 1 {
                 g_idx.push(pos);
-                pos += COARSE_STEP;
+                pos += coarse_step;
             }
             g_idx.push(side_samples - 1);
             let cg_n = g_idx.len();
 
             let mut cxs = Vec::with_capacity(cg_n * cg_n);
             let mut cys = Vec::with_capacity(cg_n * cg_n);
+            let mut cg_geoid: Vec<f32> = if self.geoid.is_some() && !use_bilinear_geoid {
+                Vec::with_capacity(cg_n * cg_n)
+            } else {
+                Vec::new()
+            };
             for &hy in &g_idx {
                 let gy = hy as isize - TILE_HALO as isize;
                 let lat = (south + gy as f64 * step_lat).clamp(-90.0, 90.0);
@@ -822,6 +831,11 @@ impl ThreadDemReader {
                     let lon = (west + gx as f64 * step_lon).clamp(-180.0, 180.0);
                     cxs.push(lon);
                     cys.push(lat);
+                    if !use_bilinear_geoid {
+                        if let Some(ref g) = self.geoid {
+                            cg_geoid.push(g.undulation_m(lon, lat) as f32);
+                        }
+                    }
                 }
             }
             let mut czs = vec![0.0_f64; cg_n * cg_n];
@@ -884,8 +898,6 @@ impl ThreadDemReader {
                 let ty = hy as f32 * inv_span;
                 let n_west = geoid_corners[0] + (geoid_corners[2] - geoid_corners[0]) * ty;
                 let n_east = geoid_corners[1] + (geoid_corners[3] - geoid_corners[1]) * ty;
-                let gy = hy as isize - TILE_HALO as isize;
-                let lat = (south + gy as f64 * step_lat).clamp(-90.0, 90.0);
 
                 let row_a = cy * cg_n;
                 let row_b = (cy + 1) * cg_n;
@@ -948,10 +960,10 @@ impl ThreadDemReader {
                     let n_undul = if use_bilinear_geoid {
                         let tx = hx as f32 * inv_span;
                         n_west + (n_east - n_west) * tx
-                    } else if let Some(ref g) = self.geoid {
-                        let gx = hx as isize - TILE_HALO as isize;
-                        let lon = (west + gx as f64 * step_lon).clamp(-180.0, 180.0);
-                        g.undulation_m(lon, lat) as f32
+                    } else if !cg_geoid.is_empty() {
+                        let g_top = cg_geoid[i00] + (cg_geoid[i10] - cg_geoid[i00]) * fx as f32;
+                        let g_bot = cg_geoid[i01] + (cg_geoid[i11] - cg_geoid[i01]) * fx as f32;
+                        g_top + (g_bot - g_top) * fy as f32
                     } else {
                         0.0
                     };

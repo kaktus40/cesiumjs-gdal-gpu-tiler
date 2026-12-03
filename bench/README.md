@@ -48,6 +48,9 @@ chmod +x bench/benchmark_terrain.sh
 # Faster 5m run so non-streaming tools (ctb-tile, tin-terrain) fit in RAM:
 ./bench/benchmark_terrain.sh --resolution 5m --max-zoom 10
 
+# Representative 10 km x 10 km crops at 1m (z=0..17) where all 3 tools complete:
+./bench/benchmark_terrain.sh --resolution 1m --crop-km 10 --max-zoom 17
+
 # Quick synthetic smoke test (no download / no external build):
 ./bench/benchmark_terrain.sh --synthetic --tools cesium-tiler --max-zoom 12 --skip-setup
 ```
