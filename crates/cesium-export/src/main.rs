@@ -77,8 +77,8 @@ struct Cli {
     #[arg(long, value_name = "FILE.sql")]
     to_postgis_cadastre: Option<PathBuf>,
 
-    /// For a `cesium-geocoder` archive, write a standalone MySQL/MariaDB SQL dump to this file
-    #[arg(long, value_name = "FILE.sql")]
+    /// For a `cesium-geocoder` archive, write a standalone MySQL/MariaDB SQL dump (`.sql` or `.sql.gz`)
+    #[arg(long, value_name = "FILE.sql[.gz]")]
     to_mysql: Option<PathBuf>,
 
     /// For a `cesium-cadastre` archive, write a standalone MySQL/MariaDB SQL dump (`.sql` or `.sql.gz`)

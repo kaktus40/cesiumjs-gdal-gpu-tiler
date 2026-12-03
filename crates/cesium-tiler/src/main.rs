@@ -254,7 +254,7 @@ enum Commands {
         /// Include extra 3D layers (towers/pylons, bridges/dams, sports fields; overrides cesium-tiler.toml)
         #[arg(long, conflicts_with = "buildings_only")]
         include_extra: bool,
-        /// Optional GDAL DEM raster/VRT used to drape 2D layers (e.g. cadastral parcels, 2D forests)
+        /// Optional DEM source used to drape 2D layers (GDAL raster/VRT, or quantized-mesh .sqlite/.mbtiles terrain pyramid)
         #[arg(long)]
         dem: Option<PathBuf>,
         /// Parallel worker threads (default: nb_cores - 2)

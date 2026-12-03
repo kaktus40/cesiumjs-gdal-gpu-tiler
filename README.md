@@ -12,7 +12,7 @@ A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tilin
    - **`build-imagery`**: Converts orthoimagery rasters into **MBTiles 1.3 (`.mbtiles` / `.sqlite`)** or static **TMS directories** (`WebP` / `JPEG` / `PNG`, `EPSG:3857` Web Mercator or `EPSG:4326` Geodetic, direct spatial tile mosaic with per-thread LRU handles — zero VRT proxy-pool contention, premultiplied-alpha 2×2 box downsampling, constant-memory Morton streaming, crash-safe `--resume`).
    - **`build-cadastre`**: Converts 2D parcel polygons (`PARCELLE.SHP`, GeoPackage, FlatGeobuf, GeoJSON...) into a **single cadastral SQLite/MBTiles archive** containing draped vector tiles (MVT boundaries, gzipped by default), an FTS5 full-text search index, and an R*Tree spatial index over WGS84 WKB geometries — or a static tile directory with `--format dir`.
 2. **`cesium-export` — Standalone Zero-Dependency Static Pyramid Exporter** *(worldwide)*:
-   - Unpacks `.sqlite` / `.mbtiles` **terrain**, **3D Tiles 1.1**, **orthoimagery**, **cadastre**, or **offline geocoder** archives into physical `{z}/{x}/{y}.terrain` / `.glb` / `.webp|.jpg|.png` / `.pbf` files + `layer.json` / `tileset.json` / TMS `tilemapresource.xml` / WMTS `WMTSCapabilities.xml` / XYZ `tilejson.json` / `cadastre.json` / `geocoder.json` + ready-to-use Apache (`.htaccess`) and Nginx configs (**~42,000 tiles/s**). Imagery is **never transcoded** (WebP stays WebP). For cadastre/geocoder, the searchable SQLite DB is copied next to the tiles (`--no_db_copy` to skip); geocoders can also be dumped to PostGIS SQL (`--to-postgis`).
+   - Unpacks `.sqlite` / `.mbtiles` **terrain**, **3D Tiles 1.1**, **orthoimagery**, **cadastre**, or **offline geocoder** archives into physical `{z}/{x}/{y}.terrain` / `.glb` / `.webp|.jpg|.png` / `.pbf` files + `layer.json` / `tileset.json` / TMS `tilemapresource.xml` / WMTS `WMTSCapabilities.xml` / XYZ `tilejson.json` / `cadastre.json` / `geocoder.json` + ready-to-use Apache (`.htaccess`) and Nginx configs (**~42,000 tiles/s**). Imagery is **never transcoded** (WebP stays WebP). For cadastre/geocoder, the searchable SQLite DB is copied next to the tiles (`--no-db-copy` to skip); geocoders can also be dumped to PostGIS SQL (`--to-postgis`).
    - **Zero external runtime dependencies** (statically bundles SQLite & pure-Rust gzip — **no GDAL, no system SQLite, no GPU required**; drop the single binary onto any bare production web server).
 3. **`cesium-viewer` — Standalone Test & Visualization HTTP/1.1 Server** *(worldwide)*:
    - Dedicated testing & preview server with an embedded **CesiumJS 3D viewer** (`7,280 req/s`, HTTP/1.1 Keep-Alive + SQLite pool, simultaneous Terrain + repeatable named `--tiles3d NAME=PATH` sources + `--cadastre` MVT overlay + offline `--imagery` + custom `--wms-url` / `--wms-layer`). CesiumJS 1.145+ is embedded for `Cesium.MVTDataProvider`; parcel search, reverse geocoding, and draped highlighting are served from the cadastral SQLite DB.
@@ -274,6 +274,7 @@ Applies to `build`, `build3dtiles` (`workers`), and `export` (`workers`).
 | `tiles3d.vertical_shift` | `--vertical-shift <METERS>` | `0.0` | Constant vertical offset added to all 3D objects. |
 | `tiles3d.gzip` | `--no-gzip` / `--gzip` | `true` | Gzip-compresses `.glb` tiles and external `sub/*.json` tilesets (~3× smaller archives). |
 | `tiles3d.buildings_only` | `--buildings-only` / `--include-extra` | `false` | When `true`, only extrudes buildings and tanks (skips 3D lattice towers/pylons, bridges/dams, and sports fields for smaller/faster builds). |
+| *(CLI only)* | `--dem <PATH>` | none | Optional DEM source used to drape 2D layers without Z coordinates (e.g. `zone_de_vegetation`, sports fields, cadastre): accepts any GDAL raster/VRT **or** a `quantized-mesh` `.sqlite` / `.mbtiles` terrain pyramid built by `cesium-tiler build`. |
 
 ---
 
@@ -367,13 +368,13 @@ The browser reads `/viewer-config.json` (`terrain`, `tilesets3d`, `cadastre`, im
 | `--web-config` | `false` | Writes ready-to-use Apache (`.htaccess`) and Nginx (`nginx_terrain.conf` / `nginx_3dtiles.conf` / `nginx_imagery.conf` / `nginx_cadastre.conf` / `nginx_geocoder.conf`) configs in the output directory. |
 | `--workers <N>` | `cores - 2` | Parallel filesystem writer threads (~40,000 tiles/s on NVMe). |
 | `--resume` | `false` | Skips tiles that already exist on disk (safe resume after `Ctrl-C`). |
-| `--no_db_copy` | `false` | For cadastre/geocoder: skip copying the searchable SQLite DB (`cadastre.sqlite` / `addresses.sqlite`, FTS5/R*Tree) next to the exported tiles. |
+| `--no-db-copy` | `false` | For cadastre/geocoder: skip copying the searchable SQLite DB (`cadastre.sqlite` / `addresses.sqlite`, FTS5/R*Tree) next to the exported tiles. |
 
 Imagery is **never transcoded**: the MIME type and file extension always come from `metadata.format`, so a WebP pyramid stays WebP in `tilemapresource.xml`, `WMTSCapabilities.xml`, and `tilejson.json`. To obtain JPEG, build the pyramid with `build-imagery --tile-format jpeg`.
 
 For cadastral archives the exporter converts the source **TMS** rows to Cesium's **XYZ** scheme (`{z}/{x}/{y}.pbf`), writes a `cadastre.json` manifest (`featureId: idu`, bounds, zoom range, tile schemes), and copies the search DB so the export is self-contained. Serve `.pbf` as `application/vnd.mapbox-vector-tile`; the generated configs already do this.
 
-For geocoder archives the exporter writes `geocoder.json` (count, bounds, source metadata), copies `addresses.sqlite` unless `--no_db_copy`, and can emit a PostGIS SQL dump with `--to-postgis`. The PostGIS table uses WGS84 points (`SRID=4326`), a GiST spatial index and a French `tsvector` GIN index equivalent to the SQLite FTS5 index.
+For geocoder archives the exporter writes `geocoder.json` (count, bounds, source metadata), copies `addresses.sqlite` unless `--no-db-copy`, and can emit a PostGIS SQL dump with `--to-postgis` or MySQL/MariaDB SQL with `--to-mysql`. The PostGIS table uses WGS84 points (`SRID=4326`), a GiST spatial index and a French `tsvector` GIN index equivalent to the SQLite FTS5 index.
 
 ---
 
@@ -382,7 +383,7 @@ For geocoder archives the exporter writes `geocoder.json` (count, bounds, source
 | Subcommand | Key Flags | Purpose |
 |---|---|---|
 | **`cesium-tiler init`** | `-o <PATH>`, `--profile <workstation\|balanced\|dedicated>`, `-y/--non-interactive` | Inspects host hardware (CPU, RAM, GPUs, disk, geoids) and interactively generates a didactic `cesium-tiler.toml`. |
-| **`cesium-tiler build-cadastre`** | `-i <SHP\|GPKG\|FGB...>`, `-o <SQLITE>`, `--bbox`, `--min-zoom/--max-zoom`, `--simplification`, `--no-tiles`, `--format`, `--gzip/--no-gzip` | Builds the draped cadastral MVT pyramid + FTS5/R*Tree search DB (see dedicated section above). |
+| **`cesium-tiler build-cadastre`** | `-i <SHP\|GPKG\|FGB...>`, `-o <SQLITE>`, `--bbox`, `--min-zoom/--max-zoom`, `--simplification`, `--no-tiles`, `--adresses-ban`, `--adresse-premium-root`, `--format`, `--gzip/--no-gzip` | Builds the draped cadastral MVT pyramid + FTS5/R*Tree search DB (see dedicated section above). |
 | **`cesium-tiler inspect`** | `<FILE \| SQLITE>`, `--tile z/x/y` | Decodes a `.terrain` file (or SQLite entry) and prints ECEF header, height range, Horizon Occlusion Point, vertex/triangle counts, normals, watermask, and Extension 4 metadata. |
 | **`cesium-tiler repair-roots`** | `<SQLITE>` | Repairs low-zoom (`z <= 5`) root tiles in-place (< 1 s) for legacy archives so CesiumJS 3D mode renders the globe immediately. |
 | **`cesium-tiler generate-test-dem`** | `-o <TIF>`, `--west/--south/--east/--north`, `--width/--height` | Generates a synthetic alpine GeoTIFF DEM for zero-download testing and benchmarking. |
