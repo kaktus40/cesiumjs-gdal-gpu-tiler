@@ -20,4 +20,4 @@ ctrlc.workspace = true
 env_logger.workspace = true
 libc.workspace = true
 log.workspace = true
-cesium-tiler-core = { version = "0.1.2", path = "../cesium-tiler-core", default-features = false }
+cesium-tiler-core = { version = "0.1.3", path = "../cesium-tiler-core", default-features = false }
