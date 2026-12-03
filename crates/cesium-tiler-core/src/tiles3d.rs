@@ -2558,16 +2558,26 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                 .and_then(|e| e.to_str())
                 .map(|e| e.to_ascii_lowercase());
             match ext.as_deref() {
-                Some("parquet") => {
-                    if let Some(p) = crate::tiles3d_fast_io::NativeParquetSource::open(path)? {
-                        return Ok(Some(Self::Parquet(p)));
+                Some("parquet") => match crate::tiles3d_fast_io::NativeParquetSource::open(path) {
+                    Ok(Some(p)) => return Ok(Some(Self::Parquet(p))),
+                    Ok(None) => {}
+                    Err(e) => {
+                        log::warn!(
+                            "Native GeoParquet reader failed on '{}': {e:#}; falling back to OGR",
+                            path.display()
+                        );
                     }
-                }
-                Some("fgb") => {
-                    if let Some(f) = crate::tiles3d_fast_io::NativeFgbSource::open(path)? {
-                        return Ok(Some(Self::FlatGeobuf(f)));
+                },
+                Some("fgb") => match crate::tiles3d_fast_io::NativeFgbSource::open(path) {
+                    Ok(Some(f)) => return Ok(Some(Self::FlatGeobuf(f))),
+                    Ok(None) => {}
+                    Err(e) => {
+                        log::warn!(
+                            "Native FlatGeobuf reader failed on '{}': {e:#}; falling back to OGR",
+                            path.display()
+                        );
                     }
-                }
+                },
                 _ => {}
             }
             Ok(OpenedBatiFile::open(path)?.map(Self::Ogr))

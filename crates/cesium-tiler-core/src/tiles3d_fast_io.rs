@@ -898,7 +898,14 @@ impl NativeParquetSource {
             .and_then(|c| c.get("bbox"))
             .and_then(|b| b.as_array())
             .and_then(|a| {
-                if a.len() >= 4 {
+                if a.len() >= 6 {
+                    Some(GeoBounds::new(
+                        a[0].as_f64()?,
+                        a[1].as_f64()?,
+                        a[3].as_f64()?,
+                        a[4].as_f64()?,
+                    ))
+                } else if a.len() >= 4 {
                     Some(GeoBounds::new(
                         a[0].as_f64()?,
                         a[1].as_f64()?,
