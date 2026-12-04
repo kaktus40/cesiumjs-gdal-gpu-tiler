@@ -5,7 +5,7 @@
 //!   in parallel via Rayon.
 //! - Applies [`OsmTagFilter`] directly on `StringTable` slices **before** allocating attribute
 //!   strings, keeping only the requested tags.
-//! - Uses a 2-pass sparse [`PagedBitset`] + compact `(i64, i32, i32)` (`1e-7` deg) coordinate
+//! - Uses a 2-pass sparse `PagedBitset` + compact `(i64, i32, i32)` (`1e-7` deg) coordinate
 //!   table for `Way` geometry resolution instead of storing all planet nodes in a `HashMap`.
 
 use anyhow::{bail, Context, Result};
@@ -1261,7 +1261,7 @@ fn resolve_relation_batch(
 ///
 /// Uses a single shared file handle (`read_exact_at` on Unix), per-thread decompression
 /// scratch buffers (`libdeflate` when enabled, reusable `flate2::Decompress` otherwise),
-/// lazy `StringTable` decoding, an `O(1)` [`PagedCoords`] lookup table, and `Relation`
+/// lazy `StringTable` decoding, an `O(1)` `PagedCoords` lookup table, and `Relation`
 /// multipolygon stitching.
 pub fn read_osm_pbf_batched<F>(
     path: &Path,
