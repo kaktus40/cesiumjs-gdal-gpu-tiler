@@ -1,0 +1,286 @@
+{
+  "version": 8,
+  "name": "France Administrative Boundaries & Cadastre",
+  "sources": {
+    "admin_express": {
+      "type": "vector",
+      "tiles": ["./input/admin_express"],
+      "minzoom": 0,
+      "maxzoom": 13,
+      "attribution": "IGN ADMIN-EXPRESS"
+    },
+    "parcellaire_express": {
+      "type": "vector",
+      "tiles": ["./input/parcellaire_express"],
+      "minzoom": 12,
+      "maxzoom": 18,
+      "attribution": "IGN PARCELLAIRE-EXPRESS"
+    }
+  },
+  "layers": [
+    {
+      "id": "regions-fill",
+      "type": "fill",
+      "source": "admin_express",
+      "source-layer": "region",
+      "minzoom": 0,
+      "maxzoom": 6,
+      "paint": {
+        "fill-color": "#fef08a",
+        "fill-opacity": 0.16,
+        "fill-outline-color": "#a16207"
+      }
+    },
+    {
+      "id": "regions-outline",
+      "type": "line",
+      "source": "admin_express",
+      "source-layer": "region",
+      "minzoom": 0,
+      "maxzoom": 6,
+      "paint": {
+        "line-color": "#a16207",
+        "line-width": 3.5,
+        "line-opacity": 0.95
+      }
+    },
+    {
+      "id": "regions-label",
+      "type": "symbol",
+      "source": "admin_express",
+      "source-layer": "region",
+      "minzoom": 0,
+      "maxzoom": 6,
+      "layout": {
+        "symbol-placement": "point",
+        "text-field": ["get", "nom_officiel"],
+        "text-size": 14
+      },
+      "paint": {
+        "text-color": "#713f12",
+        "text-halo-color": "#fef9c3",
+        "text-halo-width": 2.0
+      }
+    },
+    {
+      "id": "departements-fill",
+      "type": "fill",
+      "source": "admin_express",
+      "source-layer": "departement",
+      "minzoom": 5,
+      "maxzoom": 9,
+      "paint": {
+        "fill-color": "#fef08a",
+        "fill-opacity": 0.18,
+        "fill-outline-color": "#b45309"
+      }
+    },
+    {
+      "id": "departements-outline",
+      "type": "line",
+      "source": "admin_express",
+      "source-layer": "departement",
+      "minzoom": 5,
+      "maxzoom": 9,
+      "paint": {
+        "line-color": "#b45309",
+        "line-width": 3.0,
+        "line-opacity": 0.95
+      }
+    },
+    {
+      "id": "departements-label",
+      "type": "symbol",
+      "source": "admin_express",
+      "source-layer": "departement",
+      "minzoom": 5,
+      "maxzoom": 9,
+      "layout": {
+        "symbol-placement": "point",
+        "text-field": ["get", "nom_officiel"],
+        "text-size": 13
+      },
+      "paint": {
+        "text-color": "#713f12",
+        "text-halo-color": "#fef9c3",
+        "text-halo-width": 2.0
+      }
+    },
+    {
+      "id": "epci-fill",
+      "type": "fill",
+      "source": "admin_express",
+      "source-layer": "epci",
+      "minzoom": 8,
+      "maxzoom": 11,
+      "paint": {
+        "fill-color": "#fde047",
+        "fill-opacity": 0.18,
+        "fill-outline-color": "#ca8a04"
+      }
+    },
+    {
+      "id": "epci-outline",
+      "type": "line",
+      "source": "admin_express",
+      "source-layer": "epci",
+      "minzoom": 8,
+      "maxzoom": 11,
+      "paint": {
+        "line-color": "#ca8a04",
+        "line-width": 2.8,
+        "line-opacity": 0.92
+      }
+    },
+    {
+      "id": "epci-label",
+      "type": "symbol",
+      "source": "admin_express",
+      "source-layer": "epci",
+      "minzoom": 8,
+      "maxzoom": 11,
+      "layout": {
+        "symbol-placement": "point",
+        "text-field": ["get", "nom_officiel"],
+        "text-size": 12
+      },
+      "paint": {
+        "text-color": "#713f12",
+        "text-halo-color": "#fef9c3",
+        "text-halo-width": 1.8
+      }
+    },
+    {
+      "id": "communes-fill",
+      "type": "fill",
+      "source": "admin_express",
+      "source-layer": "commune",
+      "minzoom": 10,
+      "maxzoom": 13,
+      "paint": {
+        "fill-color": "#fde047",
+        "fill-opacity": 0.20,
+        "fill-outline-color": "#ca8a04"
+      }
+    },
+    {
+      "id": "communes-outline",
+      "type": "line",
+      "source": "admin_express",
+      "source-layer": "commune",
+      "minzoom": 10,
+      "maxzoom": 13,
+      "paint": {
+        "line-color": "#ca8a04",
+        "line-width": 2.6,
+        "line-opacity": 0.95
+      }
+    },
+    {
+      "id": "communes-label",
+      "type": "symbol",
+      "source": "admin_express",
+      "source-layer": "commune",
+      "minzoom": 10,
+      "maxzoom": 13,
+      "layout": {
+        "symbol-placement": "point",
+        "text-field": ["get", "nom_officiel"],
+        "text-size": 12
+      },
+      "paint": {
+        "text-color": "#713f12",
+        "text-halo-color": "#fef9c3",
+        "text-halo-width": 1.6
+      }
+    },
+    {
+      "id": "sections-fill",
+      "type": "fill",
+      "source": "parcellaire_express",
+      "source-layer": "FEUILLE",
+      "minzoom": 12,
+      "maxzoom": 14,
+      "paint": {
+        "fill-color": "#fde047",
+        "fill-opacity": 0.22,
+        "fill-outline-color": "#b45309"
+      }
+    },
+    {
+      "id": "sections-outline",
+      "type": "line",
+      "source": "parcellaire_express",
+      "source-layer": "FEUILLE",
+      "minzoom": 12,
+      "maxzoom": 14,
+      "paint": {
+        "line-color": "#b45309",
+        "line-width": 2.5,
+        "line-opacity": 0.95
+      }
+    },
+    {
+      "id": "sections-label",
+      "type": "symbol",
+      "source": "parcellaire_express",
+      "source-layer": "FEUILLE",
+      "minzoom": 12,
+      "maxzoom": 14,
+      "layout": {
+        "symbol-placement": "point",
+        "text-field": ["get", "SECTION"],
+        "text-size": 12
+      },
+      "paint": {
+        "text-color": "#713f12",
+        "text-halo-color": "#fef9c3",
+        "text-halo-width": 1.6
+      }
+    },
+    {
+      "id": "parcelles-fill",
+      "type": "fill",
+      "source": "parcellaire_express",
+      "source-layer": "PARCELLE",
+      "minzoom": 14,
+      "maxzoom": 18,
+      "paint": {
+        "fill-color": "#fef08a",
+        "fill-opacity": 0.24,
+        "fill-outline-color": "#a16207"
+      }
+    },
+    {
+      "id": "parcelles-outline",
+      "type": "line",
+      "source": "parcellaire_express",
+      "source-layer": "PARCELLE",
+      "minzoom": 14,
+      "maxzoom": 18,
+      "paint": {
+        "line-color": "#a16207",
+        "line-width": 2.4,
+        "line-opacity": 0.95
+      }
+    },
+    {
+      "id": "parcelles-label",
+      "type": "symbol",
+      "source": "parcellaire_express",
+      "source-layer": "PARCELLE",
+      "minzoom": 14,
+      "maxzoom": 18,
+      "layout": {
+        "symbol-placement": "point",
+        "text-field": ["get", "NUMERO"],
+        "text-size": 11
+      },
+      "paint": {
+        "text-color": "#713f12",
+        "text-halo-color": "#fef9c3",
+        "text-halo-width": 1.5
+      }
+    }
+  ]
+}

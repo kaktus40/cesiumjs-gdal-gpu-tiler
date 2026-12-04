@@ -302,6 +302,90 @@ impl<'a> MvtLayerEncoder<'a> {
         idx
     }
 
+    /// Add one `MultiPoint` feature with key-value string attributes.
+    pub fn add_multipoint(&mut self, id: u64, pts: &[(i32, i32)], attrs: &[(&'a str, &str)]) {
+        if pts.is_empty() {
+            return;
+        }
+        self.cmd_scratch.clear();
+        let count = pts.len() as u32;
+        self.cmd_scratch.push((count << 3) | 1); // MoveTo(count)
+        let mut cur_x = 0i32;
+        let mut cur_y = 0i32;
+        for &(x, y) in pts {
+            self.cmd_scratch.push(zigzag(x - cur_x));
+            self.cmd_scratch.push(zigzag(y - cur_y));
+            cur_x = x;
+            cur_y = y;
+        }
+        self.push_feature(id, 1, attrs);
+    }
+
+    /// Add one `MultiPolygon` feature (each polygon is a slice of rings: outer first, then holes).
+    pub fn add_multipolygon(
+        &mut self,
+        id: u64,
+        polygons: &[Vec<Vec<(i32, i32)>>],
+        attrs: &[(&'a str, &str)],
+    ) {
+        self.cmd_scratch.clear();
+        let mut cur_x = 0i32;
+        let mut cur_y = 0i32;
+        for poly in polygons {
+            for (r_idx, ring) in poly.iter().enumerate() {
+                if ring.len() < 3 {
+                    continue;
+                }
+                let want_cw = r_idx == 0;
+                let signed_area2: i64 = ring
+                    .windows(2)
+                    .map(|w| (w[0].0 as i64 * w[1].1 as i64) - (w[1].0 as i64 * w[0].1 as i64))
+                    .sum::<i64>()
+                    + (ring[ring.len() - 1].0 as i64 * ring[0].1 as i64)
+                    - (ring[0].0 as i64 * ring[ring.len() - 1].1 as i64);
+                if signed_area2 == 0 {
+                    continue;
+                }
+                let is_cw = signed_area2 > 0; // Y-down MVT screen coordinates
+                let ordered: Vec<(i32, i32)> = if is_cw == want_cw {
+                    ring.clone()
+                } else {
+                    ring.iter().copied().rev().collect()
+                };
+                // Strip closing duplicate if present
+                let end = if ordered.len() > 3 && ordered.first() == ordered.last() {
+                    ordered.len() - 1
+                } else {
+                    ordered.len()
+                };
+                if end < 3 {
+                    continue;
+                }
+                // MoveTo(1)
+                self.cmd_scratch.push((1 << 3) | 1);
+                self.cmd_scratch.push(zigzag(ordered[0].0 - cur_x));
+                self.cmd_scratch.push(zigzag(ordered[0].1 - cur_y));
+                cur_x = ordered[0].0;
+                cur_y = ordered[0].1;
+                // LineTo(end - 1)
+                let count = (end - 1) as u32;
+                self.cmd_scratch.push((count << 3) | 2);
+                for &(x, y) in &ordered[1..end] {
+                    self.cmd_scratch.push(zigzag(x - cur_x));
+                    self.cmd_scratch.push(zigzag(y - cur_y));
+                    cur_x = x;
+                    cur_y = y;
+                }
+                // ClosePath(1)
+                self.cmd_scratch.push((1 << 3) | 7);
+            }
+        }
+        if self.cmd_scratch.is_empty() {
+            return;
+        }
+        self.push_feature(id, 3, attrs);
+    }
+
     /// Add one `MultiLineString` feature with key-value string attributes.
     pub fn add_multilinestring(
         &mut self,
@@ -313,7 +397,10 @@ impl<'a> MvtLayerEncoder<'a> {
         if self.cmd_scratch.is_empty() {
             return;
         }
+        self.push_feature(id, 2, attrs);
+    }
 
+    fn push_feature(&mut self, id: u64, geom_type: u64, attrs: &[(&'a str, &str)]) {
         self.tag_scratch.clear();
         for &(k, v) in attrs {
             if v.is_empty() {
@@ -331,9 +418,9 @@ impl<'a> MvtLayerEncoder<'a> {
         write_varint(&mut feat_buf, id);
         // repeated uint32 tags = 2 [packed = true]
         write_packed_u32_field(&mut feat_buf, 2, &self.tag_scratch);
-        // optional GeomType type = 3 (LINESTRING = 2)
+        // optional GeomType type = 3 (POINT=1, LINESTRING=2, POLYGON=3)
         write_tag(&mut feat_buf, 3, 0);
-        write_varint(&mut feat_buf, 2);
+        write_varint(&mut feat_buf, geom_type);
         // repeated uint32 geometry = 4 [packed = true]
         write_packed_u32_field(&mut feat_buf, 4, &self.cmd_scratch);
 

@@ -44,6 +44,10 @@ const ALIASES: &[(&str, &[&str])] = &[
             "display_name",
             "adresse",
             "address",
+            "idu",
+            "graphie",
+            "nom_toponyme",
+            "toponyme",
         ],
     ),
     (
@@ -80,6 +84,8 @@ const ALIASES: &[(&str, &[&str])] = &[
             "thoroughfare",
             "toponyme",
             "nom_toponyme",
+            "graphie",
+            "section",
             "name",
             "nom",
             "nature_detaillee",
@@ -88,7 +94,14 @@ const ALIASES: &[(&str, &[&str])] = &[
     ),
     (
         "locality",
-        &["lieu_dit", "nom_ld", "addr:place", "place", "hamlet"],
+        &[
+            "lieu_dit",
+            "nom_ld",
+            "addr:place",
+            "place",
+            "hamlet",
+            "feuille",
+        ],
     ),
     (
         "postcode",
@@ -100,12 +113,15 @@ const ALIASES: &[(&str, &[&str])] = &[
             "zip",
             "zipcode",
             "cp",
+            "code_com",
+            "insee_com",
         ],
     ),
     (
         "city",
         &[
             "nom_commune",
+            "nom_com",
             "city",
             "addr:city",
             "commune",
@@ -157,6 +173,17 @@ struct Args {
     /// Do not lower CPU priority
     #[arg(long)]
     no_nice: bool,
+    /// Optional BAN-PLUS files or directories (Lien_Adresse-Parcelle*.shp / .dbf / .parquet / .csv)
+    /// to attach cadastral parcel polygons (`wkb`) to matching postal addresses (`id_adr` <-> `idu`).
+    #[arg(long = "ban-plus", num_args = 1..)]
+    ban_plus: Vec<PathBuf>,
+}
+
+fn find_col(names: &[String], cands: &[&str]) -> Option<String> {
+    let lower: HashMap<String, &String> = names.iter().map(|n| (n.to_lowercase(), n)).collect();
+    cands
+        .iter()
+        .find_map(|c| lower.get(*c).map(|s| (*s).clone()))
 }
 
 fn log(msg: &str) {
@@ -334,6 +361,9 @@ struct Batch {
     lon: Vec<f64>,
     lat: Vec<f64>,
     cols: Vec<Option<Vec<Option<String>>>>,
+    wkb: Option<Vec<Option<Vec<u8>>>>,
+    id_adr: Option<Vec<Option<String>>>,
+    idu: Option<Vec<Option<String>>>,
 }
 
 impl Batch {
@@ -397,6 +427,20 @@ fn geoparquet_geom_column(path: &Path) -> Result<Option<String>> {
 
 /// Decode a 2D/Z/M/ZM WKB geometry (Point, LineString, Polygon, Multi*, Collection)
 /// and return its `(lon, lat)` (or vertex-average centroid for non-point geometries).
+fn wkb_is_polygon(b: &[u8]) -> bool {
+    if b.len() < 5 {
+        return false;
+    }
+    let le = b[0] == 1;
+    let raw_type = if le {
+        u32::from_le_bytes([b[1], b[2], b[3], b[4]])
+    } else {
+        u32::from_be_bytes([b[1], b[2], b[3], b[4]])
+    };
+    let base = (raw_type & 0xFFFF) % 1000;
+    base == 3 || base == 6
+}
+
 fn wkb_point(b: &[u8]) -> (f64, f64) {
     fn parse_geom(b: &[u8], pos: &mut usize, sx: &mut f64, sy: &mut f64, cnt: &mut usize) -> bool {
         if *pos + 5 > b.len() {
@@ -543,6 +587,8 @@ fn read_geoparquet(
         .map(|f| f.name().clone())
         .collect();
     let fields = resolve_fields(&names, overrides)?;
+    let id_adr_col = find_col(&names, &["id_adr", "cle_interop", "id"]);
+    let idu_col = find_col(&names, &["idu", "id_parc"]);
     log(&format!(
         "  GeoParquet fast path ({} rows) | mapping: {}",
         b.metadata().file_metadata().num_rows(),
@@ -550,6 +596,12 @@ fn read_geoparquet(
     ));
     let mut wanted: HashSet<&str> = fields.values().flatten().map(|s| s.as_str()).collect();
     wanted.insert(geom_col);
+    if let Some(c) = id_adr_col.as_deref() {
+        wanted.insert(c);
+    }
+    if let Some(c) = idu_col.as_deref() {
+        wanted.insert(c);
+    }
     let sd = b.parquet_schema();
     let roots: Vec<usize> = (0..sd.root_schema().get_fields().len())
         .filter(|&i| wanted.contains(sd.root_schema().get_fields()[i].name()))
@@ -565,42 +617,48 @@ fn read_geoparquet(
         let g = rb
             .column_by_name(geom_col)
             .ok_or_else(|| anyhow!("geometry column missing"))?;
-        let (lon, lat): (Vec<f64>, Vec<f64>) =
+        type GeomPointPoly = ((f64, f64), Option<Vec<u8>>);
+        type GeomExtract = ((Vec<f64>, Vec<f64>), Vec<Option<Vec<u8>>>);
+        let extract_wkb = |v: &[u8]| (wkb_point(v), wkb_is_polygon(v).then(|| v.to_vec()));
+        let ((lon, lat), wkb): GeomExtract =
             if let Some(a) = g.as_any().downcast_ref::<BinaryArray>() {
-                (0..a.len())
+                let pairs: Vec<GeomPointPoly> = (0..a.len())
                     .into_par_iter()
                     .map(|i| {
                         if a.is_null(i) {
-                            (f64::NAN, f64::NAN)
+                            ((f64::NAN, f64::NAN), None)
                         } else {
-                            wkb_point(a.value(i))
+                            extract_wkb(a.value(i))
                         }
                     })
-                    .unzip()
+                    .collect();
+                pairs.into_iter().unzip()
             } else if let Some(a) = g.as_any().downcast_ref::<LargeBinaryArray>() {
-                (0..a.len())
+                let pairs: Vec<GeomPointPoly> = (0..a.len())
                     .into_par_iter()
                     .map(|i| {
                         if a.is_null(i) {
-                            (f64::NAN, f64::NAN)
+                            ((f64::NAN, f64::NAN), None)
                         } else {
-                            wkb_point(a.value(i))
+                            extract_wkb(a.value(i))
                         }
                     })
-                    .unzip()
+                    .collect();
+                pairs.into_iter().unzip()
             } else {
                 let c = arrow::compute::cast(g, &DataType::Binary)?;
                 let a = c.as_any().downcast_ref::<BinaryArray>().unwrap();
-                (0..a.len())
+                let pairs: Vec<GeomPointPoly> = (0..a.len())
                     .into_par_iter()
                     .map(|i| {
                         if a.is_null(i) {
-                            (f64::NAN, f64::NAN)
+                            ((f64::NAN, f64::NAN), None)
                         } else {
-                            wkb_point(a.value(i))
+                            extract_wkb(a.value(i))
                         }
                     })
-                    .unzip()
+                    .collect();
+                pairs.into_iter().unzip()
             };
         debug_assert_eq!(lon.len(), n);
         let mut cols = Vec::with_capacity(KEYS.len());
@@ -610,7 +668,22 @@ fn read_geoparquet(
                 None => None,
             });
         }
-        sink(Batch { lon, lat, cols })?;
+        let id_adr = match &id_adr_col {
+            Some(c) => Some(to_strings(rb.column_by_name(c).unwrap())?),
+            None => None,
+        };
+        let idu = match &idu_col {
+            Some(c) => Some(to_strings(rb.column_by_name(c).unwrap())?),
+            None => None,
+        };
+        sink(Batch {
+            lon,
+            lat,
+            cols,
+            wkb: Some(wkb),
+            id_adr,
+            idu,
+        })?;
     }
     Ok(())
 }
@@ -628,11 +701,13 @@ fn read_csv(
     batch_rows: usize,
     sink: &mut dyn FnMut(Batch) -> Result<()>,
 ) -> Result<()> {
-    // Sniff delimiter on the header line.
-    let head = std::fs::read(path)?
-        .into_iter()
-        .take_while(|&c| c != b'\n')
-        .collect::<Vec<u8>>();
+    // Sniff delimiter on the header line only (avoid loading multi-GB CSVs into RAM).
+    let mut head_str = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(File::open(path)?),
+        &mut head_str,
+    )?;
+    let head = head_str.as_bytes();
     let delim = b",;\t|"
         .iter()
         .copied()
@@ -662,10 +737,17 @@ fn read_csv(
         );
     }
     let kidx: Vec<Option<usize>> = KEYS.iter().map(|k| idx(k)).collect();
+    let i_id_adr = find_col(&names, &["id_adr", "cle_interop", "id"])
+        .and_then(|c| names.iter().position(|n| n == &c));
+    let i_idu =
+        find_col(&names, &["idu", "id_parc"]).and_then(|c| names.iter().position(|n| n == &c));
     let new_batch = || Batch {
         lon: Vec::new(),
         lat: Vec::new(),
         cols: kidx.iter().map(|i| i.map(|_| Vec::new())).collect(),
+        wkb: None,
+        id_adr: i_id_adr.map(|_| Vec::new()),
+        idu: i_idu.map(|_| Vec::new()),
     };
     let mut b = new_batch();
     for rec in rdr.records() {
@@ -676,6 +758,12 @@ fn read_csv(
             if let (Some(c), Some(i)) = (c, i) {
                 c.push(rec.get(*i).filter(|s| !s.is_empty()).map(|s| s.to_string()));
             }
+        }
+        if let (Some(v), Some(i)) = (&mut b.id_adr, i_id_adr) {
+            v.push(rec.get(i).filter(|s| !s.is_empty()).map(|s| s.to_string()));
+        }
+        if let (Some(v), Some(i)) = (&mut b.idu, i_idu) {
+            v.push(rec.get(i).filter(|s| !s.is_empty()).map(|s| s.to_string()));
         }
         if b.len() >= batch_rows {
             sink(std::mem::replace(&mut b, new_batch()))?;
@@ -744,6 +832,9 @@ fn read_geojson(
         let mut b = Batch {
             lon: Vec::new(),
             lat: Vec::new(),
+            wkb: None,
+            id_adr: None,
+            idu: None,
             cols: KEYS
                 .iter()
                 .map(|k| fields[k].as_ref().map(|_| Vec::new()))
@@ -846,9 +937,29 @@ fn main() -> Result<()> {
              postcode TEXT NOT NULL DEFAULT '',
              city TEXT NOT NULL DEFAULT '',
              lon REAL NOT NULL,
-             lat REAL NOT NULL
+             lat REAL NOT NULL,
+             wkb BLOB
          );",
     )?;
+
+    let has_ban_plus = !args.ban_plus.is_empty();
+    let join_tmp = PathBuf::from(format!("{}.join_tmp", out.display()));
+    if join_tmp.exists() {
+        let _ = std::fs::remove_file(&join_tmp);
+    }
+    if has_ban_plus {
+        con.execute(
+            "ATTACH DATABASE ?1 AS join_db",
+            params![join_tmp.to_string_lossy().as_ref()],
+        )?;
+        con.execute_batch(
+            "PRAGMA join_db.journal_mode = OFF;
+             PRAGMA join_db.synchronous = OFF;
+             CREATE TABLE join_db.tmp_adr_key (id INTEGER PRIMARY KEY, id_adr TEXT NOT NULL);
+             CREATE TABLE join_db.tmp_parcel_wkb (idu TEXT PRIMARY KEY, wkb BLOB NOT NULL);
+             CREATE TABLE join_db.tmp_adr_parcel (id_adr TEXT NOT NULL, idu TEXT NOT NULL);",
+        )?;
+    }
 
     let (mut total, mut scanned) = (0i64, 0usize);
     let (mut w, mut s, mut e, mut n) = (
@@ -857,61 +968,149 @@ fn main() -> Result<()> {
         f64::NEG_INFINITY,
         f64::NEG_INFINITY,
     );
-    for f in &files {
-        log(&format!("Reading '{}'", f.display()));
-        let mut sink = |b: Batch| -> Result<()> {
-            scanned += b.len();
-            let tx = con.transaction()?;
-            {
-                let mut st = tx.prepare_cached("INSERT INTO addresses VALUES (?,?,?,?,?,?,?,?)")?;
-                for i in 0..b.len() {
-                    let (x, y) = (b.lon[i], b.lat[i]);
-                    let mut ok =
-                        x.is_finite() && y.is_finite() && x.abs() <= 180.0 && y.abs() <= 90.0;
-                    if let Some(bb) = &bbox {
-                        ok &= x >= bb[0] && x <= bb[2] && y >= bb[1] && y <= bb[3];
+    let ogr_chunk_size = rayon::current_num_threads().clamp(4, 16);
+    for chunk in files.chunks(ogr_chunk_size) {
+        // Pre-convert non-GeoParquet OGR files (.fgb, .shp, .gpkg) in parallel within the chunk.
+        let prepared: Vec<Result<(PathBuf, Option<PathBuf>)>> = chunk
+            .par_iter()
+            .enumerate()
+            .map(|(idx, f)| {
+                if geoparquet_geom_column(f)?.is_some()
+                    || matches!(ext_of(f).as_str(), "csv" | "geojson" | "json")
+                {
+                    return Ok((f.clone(), None));
+                }
+                match ext_of(f).as_str() {
+                    "fgb" | "shp" | "gpkg" => {
+                        let tmp_pq = std::env::temp_dir().join(format!(
+                            "build_geocoder_in_{}_{idx}.parquet",
+                            std::process::id()
+                        ));
+                        let status = std::process::Command::new("ogr2ogr")
+                            .args(["-t_srs", "EPSG:4326", "-f", "Parquet"])
+                            .arg(&tmp_pq)
+                            .arg(f)
+                            .status()
+                            .with_context(|| {
+                                format!(
+                                    "Failed to invoke `ogr2ogr` to reproject '{}' to EPSG:4326 GeoParquet",
+                                    f.display()
+                                )
+                            })?;
+                        if !status.success() {
+                            let _ = std::fs::remove_file(&tmp_pq);
+                            bail!("ogr2ogr failed on '{}'", f.display());
+                        }
+                        Ok((f.clone(), Some(tmp_pq)))
                     }
-                    if !ok {
-                        continue;
-                    }
-                    (w, e, s, n) = (w.min(x), e.max(x), s.min(y), n.max(y));
-                    let rec: [Option<&str>; 7] = std::array::from_fn(|k| b.get(k, i));
-                    let Some(r) = make_row(&rec, &ignore) else {
-                        continue;
+                    other => bail!(
+                        "'{}': unsupported format '{other}' (only EPSG:4326 GeoParquet, CSV and GeoJSON are read \
+                         natively; convert with e.g. `ogr2ogr -t_srs EPSG:4326 -f Parquet out.parquet {}`)",
+                        f.display(),
+                        f.display()
+                    ),
+                }
+            })
+            .collect();
+
+        for item in prepared {
+            let (f, tmp_pq_opt) = item?;
+            log(&format!("Reading '{}'", f.display()));
+            let mut sink = |b: Batch| -> Result<()> {
+                scanned += b.len();
+                let tx = con.transaction()?;
+                {
+                    let mut st =
+                        tx.prepare_cached("INSERT INTO addresses VALUES (?,?,?,?,?,?,?,?,?)")?;
+                    let mut st_adr_key = if has_ban_plus {
+                        Some(tx.prepare_cached(
+                            "INSERT OR IGNORE INTO join_db.tmp_adr_key VALUES (?,?)",
+                        )?)
+                    } else {
+                        None
                     };
-                    total += 1;
-                    st.execute(params![total, r.0, r.1, r.2, r.3, r.4, x, y])?;
+                    let mut st_parcel_wkb = if has_ban_plus {
+                        Some(tx.prepare_cached(
+                            "INSERT OR IGNORE INTO join_db.tmp_parcel_wkb VALUES (?,?)",
+                        )?)
+                    } else {
+                        None
+                    };
+                    for i in 0..b.len() {
+                        let (x, y) = (b.lon[i], b.lat[i]);
+                        let mut ok =
+                            x.is_finite() && y.is_finite() && x.abs() <= 180.0 && y.abs() <= 90.0;
+                        if let Some(bb) = &bbox {
+                            ok &= x >= bb[0] && x <= bb[2] && y >= bb[1] && y <= bb[3];
+                        }
+                        if !ok {
+                            continue;
+                        }
+                        (w, e, s, n) = (w.min(x), e.max(x), s.min(y), n.max(y));
+                        let rec: [Option<&str>; 7] = std::array::from_fn(|k| b.get(k, i));
+                        let Some(r) = make_row(&rec, &ignore) else {
+                            continue;
+                        };
+                        total += 1;
+                        let wkb_blob = b.wkb.as_ref().and_then(|v| v[i].as_deref());
+                        st.execute(params![total, r.0, r.1, r.2, r.3, r.4, x, y, wkb_blob])?;
+                        if has_ban_plus {
+                            if let (Some(blob), Some(idu)) =
+                                (wkb_blob, b.idu.as_ref().and_then(|v| v[i].as_deref()))
+                            {
+                                if let Some(st_p) = &mut st_parcel_wkb {
+                                    st_p.execute(params![idu, blob])?;
+                                }
+                            } else if let Some(id_adr) =
+                                b.id_adr.as_ref().and_then(|v| v[i].as_deref())
+                            {
+                                if let Some(st_a) = &mut st_adr_key {
+                                    st_a.execute(params![total, id_adr])?;
+                                }
+                            }
+                        }
+                    }
+                }
+                tx.commit()?;
+                let dt = t0.elapsed().as_secs_f64().max(1e-6);
+                print!(
+                    "\r  {scanned} scanned -> {total} addresses ({:.0}/s)",
+                    total as f64 / dt
+                );
+                std::io::stdout().flush().ok();
+                Ok(())
+            };
+            if let Some(tmp_pq) = tmp_pq_opt {
+                let gc = geoparquet_geom_column(&tmp_pq)?.ok_or_else(|| {
+                    anyhow!(
+                        "ogr2ogr output '{}' has no GeoParquet geometry",
+                        tmp_pq.display()
+                    )
+                })?;
+                let res = read_geoparquet(&tmp_pq, &gc, &overrides, args.batch_rows, &mut sink);
+                let _ = std::fs::remove_file(&tmp_pq);
+                res?;
+            } else if let Some(gc) = geoparquet_geom_column(&f)? {
+                read_geoparquet(&f, &gc, &overrides, args.batch_rows, &mut sink)?;
+            } else {
+                match ext_of(&f).as_str() {
+                    "csv" => read_csv(&f, &overrides, args.batch_rows, &mut sink)?,
+                    "geojson" | "json" => read_geojson(&f, &overrides, args.batch_rows, &mut sink)?,
+                    _ => unreachable!(),
                 }
             }
-            tx.commit()?;
-            let dt = t0.elapsed().as_secs_f64().max(1e-6);
-            print!(
-                "\r  {scanned} scanned -> {total} addresses ({:.0}/s)",
-                total as f64 / dt
-            );
-            std::io::stdout().flush().ok();
-            Ok(())
-        };
-        if let Some(gc) = geoparquet_geom_column(f)? {
-            read_geoparquet(f, &gc, &overrides, args.batch_rows, &mut sink)?;
-        } else {
-            match ext_of(f).as_str() {
-                "csv" => read_csv(f, &overrides, args.batch_rows, &mut sink)?,
-                "geojson" | "json" => read_geojson(f, &overrides, args.batch_rows, &mut sink)?,
-                other => bail!(
-                    "'{}': unsupported format '{other}' (only EPSG:4326 GeoParquet, CSV and GeoJSON are read \
-                     natively; convert with e.g. `ogr2ogr -t_srs EPSG:4326 -f Parquet out.parquet {}`)",
-                    f.display(),
-                    f.display()
-                ),
-            }
+            println!();
         }
-        println!();
     }
     if total == 0 {
         drop(con);
-        std::fs::remove_file(&tmp)?;
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&join_tmp);
         bail!("No valid addresses found (check inputs / --bbox / --field)");
+    }
+
+    if has_ban_plus {
+        apply_ban_plus(&mut con, &args.ban_plus, &join_tmp, args.batch_rows)?;
     }
 
     log("Building FTS5 full-text index (accent-insensitive)…");
@@ -980,5 +1179,182 @@ fn main() -> Result<()> {
         "Use it with: cesium-viewer <terrain> --geocoder {}",
         out.display()
     ));
+    Ok(())
+}
+
+fn discover_ban_plus_links(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for p in inputs {
+        if !p.exists() {
+            bail!("--ban-plus '{}' does not exist", p.display());
+        }
+        if p.is_dir() {
+            let mut all = Vec::new();
+            rglob(p, &mut all)?;
+            let mut sel: Vec<_> = all
+                .into_iter()
+                .filter(|f| {
+                    let name = f
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_lowercase();
+                    name.starts_with("lien_adresse-parcelle")
+                        && matches!(
+                            ext_of(f).as_str(),
+                            "shp" | "parquet" | "csv" | "fgb" | "gpkg"
+                        )
+                })
+                .collect();
+            sel.sort();
+            files.extend(sel);
+        } else {
+            files.push(p.clone());
+        }
+    }
+    Ok(files)
+}
+
+fn apply_ban_plus(
+    con: &mut Connection,
+    inputs: &[PathBuf],
+    join_tmp: &Path,
+    batch_rows: usize,
+) -> Result<()> {
+    let link_files = discover_ban_plus_links(inputs)?;
+    if link_files.is_empty() {
+        log("Warning: --ban-plus found no Lien_Adresse-Parcelle files; skipping parcel join.");
+        con.execute_batch("DETACH DATABASE join_db;")?;
+        let _ = std::fs::remove_file(join_tmp);
+        return Ok(());
+    }
+    log(&format!(
+        "Joining BAN-PLUS Adresse<->Parcelle links ({} files)…",
+        link_files.len()
+    ));
+    // Pre-convert non-parquet/non-csv link files in parallel with ogr2ogr.
+    let prepared: Vec<Result<(PathBuf, PathBuf, bool)>> = link_files
+        .par_iter()
+        .enumerate()
+        .map(|(idx, f)| {
+            let ext = ext_of(f);
+            if ext == "csv" || ext == "parquet" {
+                Ok((f.clone(), f.clone(), false))
+            } else {
+                let tmp_pq = std::env::temp_dir().join(format!(
+                    "ban_plus_link_{}_{idx}.parquet",
+                    std::process::id()
+                ));
+                let status = std::process::Command::new("ogr2ogr")
+                    .args(["-f", "Parquet", "-select", "ID_ADR,IDU"])
+                    .arg(&tmp_pq)
+                    .arg(f)
+                    .status()
+                    .with_context(|| format!("Failed to invoke ogr2ogr on '{}'", f.display()))?;
+                if !status.success() {
+                    let _ = std::fs::remove_file(&tmp_pq);
+                    bail!("ogr2ogr failed on '{}'", f.display());
+                }
+                Ok((f.clone(), tmp_pq, true))
+            }
+        })
+        .collect();
+    let mut link_count = 0usize;
+    for item in prepared {
+        let (orig, pq_path, cleanup) = item?;
+        let ext = ext_of(&orig);
+        let mut insert_pair = |pairs: &[(String, String)]| -> Result<()> {
+            let tx = con.transaction()?;
+            {
+                let mut st =
+                    tx.prepare_cached("INSERT INTO join_db.tmp_adr_parcel VALUES (?,?)")?;
+                for (id_adr, idu) in pairs {
+                    st.execute(params![id_adr, idu])?;
+                }
+            }
+            tx.commit()?;
+            link_count += pairs.len();
+            Ok(())
+        };
+        if ext == "csv" {
+            let mut rdr = csv::ReaderBuilder::new().flexible(true).from_path(&orig)?;
+            let names: Vec<String> = rdr.headers()?.iter().map(|s| s.to_string()).collect();
+            let i_adr = find_col(&names, &["id_adr", "cle_interop"])
+                .and_then(|c| names.iter().position(|n| n == &c))
+                .ok_or_else(|| anyhow!("Missing ID_ADR column in '{}'", orig.display()))?;
+            let i_idu = find_col(&names, &["idu", "id_parc"])
+                .and_then(|c| names.iter().position(|n| n == &c))
+                .ok_or_else(|| anyhow!("Missing IDU column in '{}'", orig.display()))?;
+            let mut buf = Vec::with_capacity(batch_rows.min(50_000));
+            for rec in rdr.records() {
+                let rec = rec?;
+                if let (Some(a), Some(u)) = (
+                    rec.get(i_adr).filter(|s| !s.is_empty()),
+                    rec.get(i_idu).filter(|s| !s.is_empty()),
+                ) {
+                    buf.push((a.to_string(), u.to_string()));
+                    if buf.len() >= 50_000 {
+                        insert_pair(&buf)?;
+                        buf.clear();
+                    }
+                }
+            }
+            if !buf.is_empty() {
+                insert_pair(&buf)?;
+            }
+        } else {
+            let b = ParquetRecordBatchReaderBuilder::try_new(File::open(&pq_path)?)?;
+            let names: Vec<String> = b
+                .schema()
+                .fields()
+                .iter()
+                .map(|fld| fld.name().clone())
+                .collect();
+            let c_adr = find_col(&names, &["id_adr", "cle_interop"])
+                .ok_or_else(|| anyhow!("Missing ID_ADR column in '{}'", orig.display()))?;
+            let c_idu = find_col(&names, &["idu", "id_parc"])
+                .ok_or_else(|| anyhow!("Missing IDU column in '{}'", orig.display()))?;
+            let reader = b.with_batch_size(batch_rows).build()?;
+            for rb in reader {
+                let rb = rb?;
+                let adrs = to_strings(rb.column_by_name(&c_adr).unwrap())?;
+                let idus = to_strings(rb.column_by_name(&c_idu).unwrap())?;
+                let pairs: Vec<(String, String)> = adrs
+                    .into_iter()
+                    .zip(idus)
+                    .filter_map(|(a, u)| match (a, u) {
+                        (Some(a), Some(u)) if !a.is_empty() && !u.is_empty() => Some((a, u)),
+                        _ => None,
+                    })
+                    .collect();
+                if !pairs.is_empty() {
+                    insert_pair(&pairs)?;
+                }
+            }
+            if cleanup {
+                let _ = std::fs::remove_file(&pq_path);
+            }
+        }
+    }
+    log(&format!(
+        "Loaded {link_count} Adresse<->Parcelle links; attaching polygons…"
+    ));
+    con.execute_batch(
+        "CREATE INDEX join_db.idx_tmp_adr_parcel ON tmp_adr_parcel(id_adr);
+         UPDATE main.addresses
+         SET wkb = (
+             SELECT p.wkb
+             FROM join_db.tmp_adr_parcel l
+             JOIN join_db.tmp_parcel_wkb p ON p.idu = l.idu
+             WHERE l.id_adr = (SELECT k.id_adr FROM join_db.tmp_adr_key k WHERE k.id = addresses.id)
+             LIMIT 1
+         )
+         WHERE wkb IS NULL
+           AND EXISTS (SELECT 1 FROM join_db.tmp_adr_key k WHERE k.id = addresses.id);",
+    )?;
+    let updated = con.changes();
+    con.execute_batch("DETACH DATABASE join_db;")?;
+    let _ = std::fs::remove_file(join_tmp);
+    log(&format!("Attached parcel polygons to {updated} addresses."));
     Ok(())
 }

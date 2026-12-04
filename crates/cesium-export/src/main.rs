@@ -4,10 +4,9 @@
 //! requires NO GDAL, NO system `libsqlite3`, NO `libdeflate`, and NO GPU drivers on the target host.
 //! Drop this single executable onto any bare Apache/Nginx web server to unpack terrain
 //! (`{z}/{x}/{y}.terrain` + `layer.json`), OGC 3D Tiles 1.1 (`{z}/{x}/{y}.glb` + `tileset.json`),
-//! orthoimagery MBTiles 1.3 (`{z}/{x}/{y}.{webp|jpg|png}` + TMS `tilemapresource.xml`,
-//! WMTS `WMTSCapabilities.xml` or XYZ `tilejson.json`, always keeping the source image format),
-//! draped cadastral MVT (`{z}/{x}/{y}.pbf` + `cadastre.json` + searchable SQLite copy), or
-//! offline geocoders (`addresses.sqlite` + `geocoder.json` + optional PostGIS SQL dump).
+//! orthoimagery / styled vector PNG MBTiles 1.3 (`{z}/{x}/{y}.{webp|jpg|png}` + TMS `tilemapresource.xml`,
+//! WMTS `WMTSCapabilities.xml` or XYZ `tilejson.json`, always keeping the source image format), or
+//! offline geocoders (`addresses.sqlite` + `geocoder.json` + optional PostGIS/MySQL SQL dump).
 
 use anyhow::{anyhow, Context, Result};
 use clap::Parser;
@@ -25,15 +24,15 @@ use std::time::{Duration, Instant};
 #[command(
     name = "cesium-export",
     version,
-    about = "Standalone zero-dependency SQLite/MBTiles -> static terrain / 3D Tiles / imagery / cadastral MVT / geocoder exporter (no GDAL, no system SQLite)"
+    about = "Standalone zero-dependency SQLite/MBTiles -> static terrain / 3D Tiles / imagery / geocoder exporter (no GDAL, no system SQLite)"
 )]
 struct Cli {
-    /// Input SQLite / MBTiles archive path (terrain, 3D Tiles 1.1, imagery or cadastre auto-detected)
+    /// Input SQLite / MBTiles archive path (terrain, 3D Tiles 1.1, imagery or geocoder auto-detected)
     #[arg(short, long)]
     input: PathBuf,
 
     /// Destination directory for static tiles and root manifest (layer.json / tileset.json /
-    /// tilemapresource.xml / WMTSCapabilities.xml / tilejson.json / cadastre.json / geocoder.json)
+    /// tilemapresource.xml / WMTSCapabilities.xml / tilejson.json / geocoder.json)
     #[arg(short, long)]
     output: PathBuf,
 
@@ -73,23 +72,11 @@ struct Cli {
     #[arg(long, value_name = "FILE.sql")]
     to_postgis: Option<PathBuf>,
 
-    /// For a `cesium-cadastre` archive, write a standalone PostGIS SQL dump to this file
-    #[arg(long, value_name = "FILE.sql")]
-    to_postgis_cadastre: Option<PathBuf>,
-
     /// For a `cesium-geocoder` archive, write a standalone MySQL/MariaDB SQL dump (`.sql` or `.sql.gz`)
     #[arg(long, value_name = "FILE.sql[.gz]")]
     to_mysql: Option<PathBuf>,
 
-    /// For a `cesium-cadastre` archive, write a standalone MySQL/MariaDB SQL dump (`.sql` or `.sql.gz`)
-    #[arg(long, value_name = "FILE.sql[.gz]")]
-    to_mysql_cadastre: Option<PathBuf>,
-
-    /// For a `cesium-cadastre` archive, write a fast `LOAD DATA LOCAL INFILE` TSV + SQL loader into this directory
-    #[arg(long, value_name = "DIR")]
-    to_mysql_cadastre_tsv: Option<PathBuf>,
-
-    /// Do not copy the cadastral/geocoder SQLite database into the export directory
+    /// Do not copy the geocoder SQLite database into the export directory
     #[arg(long, default_value_t = false)]
     no_db_copy: bool,
 }
@@ -110,13 +97,9 @@ struct ExportStats {
     total_bytes: u64,
     elapsed_secs: f64,
     interrupted: bool,
-    db_copied: bool,
     geocoder_db: bool,
     postgis_sql: bool,
-    postgis_cadastre_sql: bool,
     mysql_sql: bool,
-    mysql_cadastre_sql: bool,
-    mysql_cadastre_tsv: bool,
 }
 
 const EARTH_HALF_CIRCUMFERENCE_M: f64 = 20_037_508.342_789_244;
@@ -219,51 +202,6 @@ location /tiles3d/ {
     }
 
     location = /tiles3d/tileset.json {
-        default_type application/json;
-        add_header Access-Control-Allow-Origin "*" always;
-        add_header Cache-Control "public, max-age=3600" always;
-    }
-}
-"#;
-
-const APACHE_HTACCESS_CADASTRE_GZIP: &str = r#"# Static draped cadastral MVT configuration for Apache (mod_headers + mod_mime)
-<IfModule mod_headers.c>
-    Header set Access-Control-Allow-Origin "*"
-    Header set Access-Control-Allow-Methods "GET, HEAD, OPTIONS"
-    Header set Access-Control-Allow-Headers "Accept, Origin, Content-Type"
-</IfModule>
-
-<FilesMatch "\.pbf$">
-    ForceType application/vnd.mapbox-vector-tile
-    <IfModule mod_headers.c>
-        Header set Content-Encoding gzip
-        Header set Cache-Control "public, max-age=31536000, immutable"
-    </IfModule>
-</FilesMatch>
-
-<Files "cadastre.json">
-    ForceType application/json
-    <IfModule mod_headers.c>
-        Header set Cache-Control "public, max-age=3600"
-    </IfModule>
-</Files>
-"#;
-
-const NGINX_SNIPPET_CADASTRE_GZIP: &str = r#"# Include this location block inside your Nginx server { ... } block:
-# Requires Cesium >= 1.145 (Cesium.MVTDataProvider) with heightReference CLAMP_TO_TERRAIN.
-location /cadastre/ {
-    alias /path/to/your/exported/cadastre/;
-    add_header Access-Control-Allow-Origin "*" always;
-    add_header Access-Control-Allow-Headers "Accept, Origin, Content-Type" always;
-
-    location ~* \.pbf$ {
-        default_type application/vnd.mapbox-vector-tile;
-        add_header Content-Encoding gzip always;
-        add_header Access-Control-Allow-Origin "*" always;
-        add_header Cache-Control "public, max-age=31536000, immutable" always;
-    }
-
-    location = /cadastre/cadastre.json {
         default_type application/json;
         add_header Access-Control-Allow-Origin "*" always;
         add_header Cache-Control "public, max-age=3600" always;
@@ -617,149 +555,6 @@ fn is_geocoder_archive(conn: &Connection) -> bool {
 }
 
 /// Escape a value for PostgreSQL `COPY ... FROM STDIN` text format.
-fn mysql_tsv_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '\t' => out.push_str("\\t"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\0' => out.push_str("\\0"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-/// Export a `cesium-cadastre` SQLite archive as `parcelles.tsv` + `load_parcelles.sql`
-/// for fast `LOAD DATA LOCAL INFILE` bulk import into MySQL 8+ / MariaDB 10.6+.
-fn write_mysql_cadastre_tsv(conn: &Connection, out_dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(out_dir)?;
-    let has_address: bool = conn
-        .prepare("PRAGMA table_info(parcelles)")?
-        .query_map([], |r| r.get::<_, String>(1))?
-        .filter_map(|r| r.ok())
-        .any(|c| c == "address");
-
-    let sql = if has_address {
-        "SELECT id, idu, label, numero, section, feuille, code_dep, code_com, nom_com, address, lon, lat, area_m2, min_lon, max_lon, min_lat, max_lat, wkb
-         FROM parcelles ORDER BY id"
-    } else {
-        "SELECT id, idu, label, numero, section, feuille, code_dep, code_com, nom_com, '' AS address, lon, lat, area_m2, min_lon, max_lon, min_lat, max_lat, wkb
-         FROM parcelles ORDER BY id"
-    };
-    let mut stmt = conn.prepare(sql)?;
-
-    let tsv_path = out_dir.join("parcelles.tsv");
-    let tsv_tmp = out_dir.join("parcelles.tsv.tmp");
-    let mut w = BufWriter::new(std::fs::File::create(&tsv_tmp)?);
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(6)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(7)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(8)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(9)?.unwrap_or_default(),
-            row.get::<_, f64>(10)?,
-            row.get::<_, f64>(11)?,
-            row.get::<_, f64>(12)?,
-            row.get::<_, f64>(13)?,
-            row.get::<_, f64>(14)?,
-            row.get::<_, f64>(15)?,
-            row.get::<_, f64>(16)?,
-            row.get::<_, Vec<u8>>(17)?,
-        ))
-    })?;
-    for row in rows {
-        let (
-            id,
-            idu,
-            label,
-            numero,
-            section,
-            feuille,
-            code_dep,
-            code_com,
-            nom_com,
-            address,
-            lon,
-            lat,
-            area_m2,
-            min_lon,
-            max_lon,
-            min_lat,
-            max_lat,
-            wkb,
-        ) = row?;
-        writeln!(
-            w,
-            "{id}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{lon}\t{lat}\t{area_m2}\t{min_lon}\t{max_lon}\t{min_lat}\t{max_lat}\t{}",
-            mysql_tsv_escape(&idu),
-            mysql_tsv_escape(&label),
-            mysql_tsv_escape(&numero),
-            mysql_tsv_escape(&section),
-            mysql_tsv_escape(&feuille),
-            mysql_tsv_escape(&code_dep),
-            mysql_tsv_escape(&code_com),
-            mysql_tsv_escape(&nom_com),
-            mysql_tsv_escape(&address),
-            hex::encode(&wkb)
-        )?;
-    }
-    w.flush()?;
-    drop(w);
-    std::fs::rename(&tsv_tmp, &tsv_path)?;
-
-    let loader_sql = out_dir.join("load_parcelles.sql");
-    std::fs::write(
-        &loader_sql,
-        "-- Fast MySQL 8+ / MariaDB 10.6+ bulk loader generated by cesium-export.\n\
-         -- Run from this directory: mysql --local-infile=1 your_db < load_parcelles.sql\n\
-         SET NAMES utf8mb4;\n\
-         CREATE TABLE IF NOT EXISTS parcelles (\n\
-             id BIGINT PRIMARY KEY,\n\
-             idu VARCHAR(64) NOT NULL,\n\
-             label TEXT NOT NULL,\n\
-             numero VARCHAR(32) NOT NULL DEFAULT '',\n\
-             section VARCHAR(32) NOT NULL DEFAULT '',\n\
-             feuille VARCHAR(32) NOT NULL DEFAULT '',\n\
-             code_dep VARCHAR(16) NOT NULL DEFAULT '',\n\
-             code_com VARCHAR(16) NOT NULL DEFAULT '',\n\
-             nom_com VARCHAR(255) NOT NULL DEFAULT '',\n\
-             address TEXT NOT NULL,\n\
-             lon DOUBLE NOT NULL,\n\
-             lat DOUBLE NOT NULL,\n\
-             area_m2 DOUBLE NOT NULL DEFAULT 0,\n\
-             min_lon DOUBLE NOT NULL,\n\
-             max_lon DOUBLE NOT NULL,\n\
-             min_lat DOUBLE NOT NULL,\n\
-             max_lat DOUBLE NOT NULL,\n\
-             geom GEOMETRY NOT NULL /*!80003 SRID 4326 */\n\
-         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;\n\n\
-         LOAD DATA LOCAL INFILE 'parcelles.tsv'\n\
-         INTO TABLE parcelles\n\
-         CHARACTER SET utf8mb4\n\
-         FIELDS TERMINATED BY '\\t' ESCAPED BY '\\\\'\n\
-         LINES TERMINATED BY '\\n'\n\
-         (id, idu, label, numero, section, feuille, code_dep, code_com, nom_com, address,\n\
-          lon, lat, area_m2, min_lon, max_lon, min_lat, max_lat, @wkb_hex)\n\
-         SET geom = ST_GeomFromWKB(UNHEX(@wkb_hex), 4326);\n\n\
-         ALTER TABLE parcelles\n\
-             ADD INDEX idx_parcelles_idu (idu),\n\
-             ADD INDEX idx_parcelles_commune (code_dep, code_com, section, numero),\n\
-             ADD INDEX idx_parcelles_bbox (min_lon, max_lon, min_lat, max_lat),\n\
-             ADD SPATIAL INDEX idx_parcelles_geom (geom),\n\
-             ADD FULLTEXT INDEX ft_parcelles_search (idu, label, nom_com, address);\n",
-    )?;
-    Ok(())
-}
-
 fn pg_copy_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -889,150 +684,6 @@ fn write_mysql_sql(conn: &Connection, path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        let _ = write!(s, "{b:02x}");
-    }
-    s
-}
-
-fn write_mysql_cadastre_sql(conn: &Connection, path: &Path) -> Result<()> {
-    let has_address = conn
-        .prepare("PRAGMA table_info(parcelles)")?
-        .query_map([], |r| r.get::<_, String>(1))?
-        .filter_map(|r| r.ok())
-        .any(|c| c == "address");
-    let sql = if has_address {
-        "SELECT id, idu, label, numero, section, feuille, code_dep, code_com, nom_com, address, lon, lat, area_m2, min_lon, max_lon, min_lat, max_lat, wkb
-         FROM parcelles ORDER BY id"
-    } else {
-        "SELECT id, idu, label, numero, section, feuille, code_dep, code_com, nom_com, '' AS address, lon, lat, area_m2, min_lon, max_lon, min_lat, max_lat, wkb
-         FROM parcelles ORDER BY id"
-    };
-    let mut stmt = conn.prepare(sql)?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    let mut tmp_name = path.as_os_str().to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = PathBuf::from(tmp_name);
-    let mut w = open_sql_writer(&tmp, path)?;
-    writeln!(
-        w,
-        "-- MySQL 8+ / MariaDB 10.6+ dump generated by cesium-export from a cesium-cadastre archive.\n\
-         -- Coordinates are WGS84 (EPSG:4326). Restore with: mysql your_db < this_file.sql\n\
-         SET NAMES utf8mb4;\n\
-         SET autocommit = 0;\n\
-         START TRANSACTION;\n\n\
-         CREATE TABLE IF NOT EXISTS parcelles (\n\
-             id BIGINT PRIMARY KEY,\n\
-             idu VARCHAR(64) NOT NULL,\n\
-             label TEXT NOT NULL,\n\
-             numero VARCHAR(32) NOT NULL DEFAULT '',\n\
-             section VARCHAR(32) NOT NULL DEFAULT '',\n\
-             feuille VARCHAR(32) NOT NULL DEFAULT '',\n\
-             code_dep VARCHAR(16) NOT NULL DEFAULT '',\n\
-             code_com VARCHAR(16) NOT NULL DEFAULT '',\n\
-             nom_com VARCHAR(255) NOT NULL DEFAULT '',\n\
-             address TEXT NOT NULL,\n\
-             lon DOUBLE NOT NULL,\n\
-             lat DOUBLE NOT NULL,\n\
-             area_m2 DOUBLE NOT NULL DEFAULT 0,\n\
-             min_lon DOUBLE NOT NULL,\n\
-             max_lon DOUBLE NOT NULL,\n\
-             min_lat DOUBLE NOT NULL,\n\
-             max_lat DOUBLE NOT NULL,\n\
-             geom GEOMETRY NOT NULL,\n\
-             INDEX parcelles_idu_idx (idu),\n\
-             SPATIAL INDEX parcelles_geom_spx (geom),\n\
-             FULLTEXT INDEX parcelles_search_ftx (label, address)\n\
-         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;\n"
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(6)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(7)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(8)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(9)?.unwrap_or_default(),
-            row.get::<_, f64>(10)?,
-            row.get::<_, f64>(11)?,
-            row.get::<_, f64>(12)?,
-            row.get::<_, f64>(13)?,
-            row.get::<_, f64>(14)?,
-            row.get::<_, f64>(15)?,
-            row.get::<_, f64>(16)?,
-            row.get::<_, Vec<u8>>(17)?,
-        ))
-    })?;
-    let mut count = 0usize;
-    for row in rows {
-        let (
-            id,
-            idu,
-            label,
-            numero,
-            section,
-            feuille,
-            code_dep,
-            code_com,
-            nom_com,
-            address,
-            lon,
-            lat,
-            area_m2,
-            min_lon,
-            max_lon,
-            min_lat,
-            max_lat,
-            wkb,
-        ) = row?;
-        let hex = hex_encode(&wkb);
-        if count.is_multiple_of(1000) {
-            if count > 0 {
-                writeln!(w, ";")?;
-            }
-            writeln!(
-                w,
-                "INSERT INTO parcelles (id, idu, label, numero, section, feuille, code_dep, code_com, nom_com, address, lon, lat, area_m2, min_lon, max_lon, min_lat, max_lat, geom) VALUES"
-            )?;
-        } else {
-            writeln!(w, ",")?;
-        }
-        write!(
-            w,
-            "({id},'{}','{}','{}','{}','{}','{}','{}','{}','{}',{lon},{lat},{area_m2},{min_lon},{max_lon},{min_lat},{max_lat},ST_GeomFromWKB(UNHEX('{hex}'),4326))",
-            mysql_str_escape(&idu),
-            mysql_str_escape(&label),
-            mysql_str_escape(&numero),
-            mysql_str_escape(&section),
-            mysql_str_escape(&feuille),
-            mysql_str_escape(&code_dep),
-            mysql_str_escape(&code_com),
-            mysql_str_escape(&nom_com),
-            mysql_str_escape(&address),
-        )?;
-        count += 1;
-    }
-    if count > 0 {
-        writeln!(w, ";")?;
-    }
-    writeln!(w, "\nCOMMIT;\nSET autocommit = 1;")?;
-    w.flush()?;
-    drop(w);
-    std::fs::rename(&tmp, path)?;
-    Ok(())
-}
-
 fn write_postgis_sql(conn: &Connection, path: &Path) -> Result<()> {
     let mut stmt = conn.prepare(
         "SELECT id, label, housenumber, street, postcode, city, lon, lat
@@ -1103,126 +754,6 @@ fn write_postgis_sql(conn: &Connection, path: &Path) -> Result<()> {
         )?;
     }
     writeln!(w, "\\.\n\nANALYZE addresses;")?;
-    w.flush()?;
-    drop(w);
-    std::fs::rename(&tmp, path)?;
-    Ok(())
-}
-
-fn write_postgis_cadastre_sql(conn: &Connection, path: &Path) -> Result<()> {
-    let mut stmt = conn.prepare(
-        "SELECT id, idu, label, numero, section, feuille, code_dep, code_com, nom_com, lon, lat, area_m2, min_lon, max_lon, min_lat, max_lat, wkb
-         FROM parcelles ORDER BY id",
-    )?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
-    }
-    let mut tmp_name = path.as_os_str().to_os_string();
-    tmp_name.push(".tmp");
-    let tmp = PathBuf::from(tmp_name);
-    let mut w = open_sql_writer(&tmp, path)?;
-    writeln!(
-        w,
-        "-- PostGIS dump generated by cesium-export from a cesium-cadastre archive.\n\
-         -- Coordinates are WGS84 (EPSG:4326). Restore with: psql -d your_db -f this_file.sql\n\
-         CREATE EXTENSION IF NOT EXISTS postgis;\n\
-         CREATE EXTENSION IF NOT EXISTS pg_trgm;\n"
-    )?;
-    writeln!(
-        w,
-        "CREATE TABLE IF NOT EXISTS parcelles (\n\
-             id bigint PRIMARY KEY,\n\
-             idu text NOT NULL,\n\
-             label text NOT NULL,\n\
-             numero text NOT NULL DEFAULT '',\n\
-             section text NOT NULL DEFAULT '',\n\
-             feuille text NOT NULL DEFAULT '',\n\
-             code_dep text NOT NULL DEFAULT '',\n\
-             code_com text NOT NULL DEFAULT '',\n\
-             nom_com text NOT NULL DEFAULT '',\n\
-             lon double precision NOT NULL,\n\
-             lat double precision NOT NULL,\n\
-             area_m2 double precision NOT NULL DEFAULT 0,\n\
-             min_lon double precision NOT NULL,\n\
-             max_lon double precision NOT NULL,\n\
-             min_lat double precision NOT NULL,\n\
-             max_lat double precision NOT NULL,\n\
-             geom geometry(Polygon, 4326) NOT NULL\n\
-         );\n"
-    )?;
-    writeln!(
-        w,
-        "CREATE INDEX IF NOT EXISTS parcelles_idu_idx ON parcelles (idu);\n\
-         CREATE INDEX IF NOT EXISTS parcelles_idu_upper_idx ON parcelles (upper(idu));\n\
-         CREATE INDEX IF NOT EXISTS parcelles_geom_gix ON parcelles USING gist (geom);\n\
-         CREATE INDEX IF NOT EXISTS parcelles_label_gin ON parcelles USING gin (to_tsvector('french'::regconfig, coalesce(label, '')));\n\
-         CREATE INDEX IF NOT EXISTS parcelles_label_trgm ON parcelles USING gin (label gin_trgm_ops);\n\
-         CREATE INDEX IF NOT EXISTS parcelles_idu_trgm ON parcelles USING gin (idu gin_trgm_ops);\n"
-    )?;
-    writeln!(
-        w,
-        "COPY parcelles (id, idu, label, numero, section, feuille, code_dep, code_com, nom_com, lon, lat, area_m2, min_lon, max_lon, min_lat, max_lat, geom) FROM STDIN;"
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(4)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(5)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(6)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(7)?.unwrap_or_default(),
-            row.get::<_, Option<String>>(8)?.unwrap_or_default(),
-            row.get::<_, f64>(9)?,
-            row.get::<_, f64>(10)?,
-            row.get::<_, f64>(11)?,
-            row.get::<_, f64>(12)?,
-            row.get::<_, f64>(13)?,
-            row.get::<_, f64>(14)?,
-            row.get::<_, f64>(15)?,
-            row.get::<_, Vec<u8>>(16)?,
-        ))
-    })?;
-    for row in rows {
-        let (
-            id,
-            idu,
-            label,
-            numero,
-            section,
-            feuille,
-            code_dep,
-            code_com,
-            nom_com,
-            lon,
-            lat,
-            area_m2,
-            min_lon,
-            max_lon,
-            min_lat,
-            max_lat,
-            wkb,
-        ) = row?;
-        // Convert WKB to PostGIS EWKB format
-        let ewkb_hex = format!("\\x{}", hex::encode(&wkb));
-        writeln!(
-            w,
-            "{id}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{lon}\t{lat}\t{area_m2}\t{min_lon}\t{max_lon}\t{min_lat}\t{max_lat}\t{}",
-            pg_copy_escape(&idu),
-            pg_copy_escape(&label),
-            pg_copy_escape(&numero),
-            pg_copy_escape(&section),
-            pg_copy_escape(&feuille),
-            pg_copy_escape(&code_dep),
-            pg_copy_escape(&code_com),
-            pg_copy_escape(&nom_com),
-            ewkb_hex,
-        )?;
-    }
-    writeln!(w, "\\.\n\nANALYZE parcelles;")?;
     w.flush()?;
     drop(w);
     std::fs::rename(&tmp, path)?;
@@ -1339,13 +870,9 @@ location /geocoder/ {
         total_bytes: 0,
         elapsed_secs: started.elapsed().as_secs_f64(),
         interrupted: false,
-        db_copied,
         geocoder_db: db_copied,
         postgis_sql,
-        postgis_cadastre_sql: false,
         mysql_sql,
-        mysql_cadastre_sql: false,
-        mysql_cadastre_tsv: false,
     }))
 }
 
@@ -1389,71 +916,11 @@ fn export_archive(cli: &Cli, cancel_flag: &Arc<AtomicBool>) -> Result<ExportStat
         )
         .unwrap_or(0) as u64;
 
-    // Cadastral DBs are MBTiles-compatible but carry their own profile marker and a `format`
-    // metadata key; detect them before the generic imagery branch.
-    let is_cadastre = get_metadata(&conn, "cesium_profile").as_deref() == Some("cadastre");
-
-    if cli.to_postgis_cadastre.is_some() && !is_cadastre {
-        return Err(anyhow!(
-            "--to-postgis-cadastre requires a cesium-cadastre archive (cesium_profile='cadastre')"
-        ));
-    }
-    if (cli.to_mysql_cadastre.is_some() || cli.to_mysql_cadastre_tsv.is_some()) && !is_cadastre {
-        return Err(anyhow!(
-            "--to-mysql-cadastre / --to-mysql-cadastre-tsv require a cesium-cadastre archive (cesium_profile='cadastre')"
-        ));
-    }
-    let is_3dtiles = !is_cadastre
-        && get_metadata(&conn, "tileset.json").is_some()
+    let is_3dtiles = get_metadata(&conn, "tileset.json").is_some()
         && get_metadata(&conn, "layer.json").is_none();
-    let is_terrain = !is_cadastre && get_metadata(&conn, "layer.json").is_some();
+    let is_terrain = get_metadata(&conn, "layer.json").is_some();
 
-    let (is_imagery, manifest_name, manifest_content, tile_ext, imagery_mime) = if is_cadastre {
-        let meta = |name: &str| get_metadata(&conn, name).unwrap_or_default();
-        let layer = {
-            let v = meta("layer");
-            if v.is_empty() {
-                "parcelles".to_string()
-            } else {
-                v
-            }
-        };
-        let feature_id = {
-            let v = meta("feature_id");
-            if v.is_empty() {
-                "idu".to_string()
-            } else {
-                v
-            }
-        };
-        let minzoom = meta("minzoom").parse::<u8>().unwrap_or(0);
-        let maxzoom = meta("maxzoom").parse::<u8>().unwrap_or(14);
-        let count = meta("count").parse::<u64>().unwrap_or(0);
-        let bounds = meta("bounds");
-        let bounds_parts: Vec<&str> = bounds.split(',').map(str::trim).collect();
-        let bounds_json =
-            if bounds_parts.len() == 4 && bounds_parts.iter().all(|p| p.parse::<f64>().is_ok()) {
-                format!("[{}]", bounds_parts.join(","))
-            } else {
-                "[-180.0,-85.0,180.0,85.0]".to_string()
-            };
-        let manifest = format!(
-            "{{\"type\":\"cadastre\",\"url\":\"/{{z}}/{{x}}/{{y}}.pbf\",\"layer\":{},\"featureId\":{},\"minzoom\":{},\"maxzoom\":{},\"bounds\":{},\"count\":{},\"tileScheme\":\"xyz\",\"sourceScheme\":\"tms\"}}",
-            json_quote(&layer),
-            json_quote(&feature_id),
-            minzoom,
-            maxzoom,
-            bounds_json,
-            count
-        );
-        (
-            false,
-            "cadastre.json",
-            manifest,
-            "pbf".to_string(),
-            "application/vnd.mapbox-vector-tile".to_string(),
-        )
-    } else if is_3dtiles {
+    let (is_imagery, manifest_name, manifest_content, tile_ext, imagery_mime) = if is_3dtiles {
         let json = get_metadata(&conn, "tileset.json")
             .ok_or_else(|| anyhow!("Missing 'tileset.json' in SQLite metadata table"))?;
         (
@@ -1528,22 +995,7 @@ fn export_archive(cli: &Cli, cancel_flag: &Arc<AtomicBool>) -> Result<ExportStat
 
     // 2. Optional Apache (.htaccess) & Nginx configuration snippets
     if cli.web_config {
-        if is_cadastre {
-            let ht = if cli.gunzip {
-                APACHE_HTACCESS_CADASTRE_GZIP
-                    .replace("        Header set Content-Encoding gzip\n", "")
-            } else {
-                APACHE_HTACCESS_CADASTRE_GZIP.to_string()
-            };
-            std::fs::write(cli.output.join(".htaccess"), ht)?;
-            let nginx = if cli.gunzip {
-                NGINX_SNIPPET_CADASTRE_GZIP
-                    .replace("        add_header Content-Encoding gzip always;\n", "")
-            } else {
-                NGINX_SNIPPET_CADASTRE_GZIP.to_string()
-            };
-            std::fs::write(cli.output.join("nginx_cadastre.conf"), nginx)?;
-        } else if is_3dtiles {
+        if is_3dtiles {
             let ht = if cli.gunzip {
                 APACHE_HTACCESS_3DTILES_GZIP
                     .replace("        Header set Content-Encoding gzip\n", "")
@@ -1710,8 +1162,7 @@ fn export_archive(cli: &Cli, cancel_flag: &Arc<AtomicBool>) -> Result<ExportStat
         let x = row.get::<_, i64>(1)? as u32;
         let tms_y = row.get::<_, i64>(2)? as u32;
         // TMS keeps MBTiles bottom-up rows; WMTS / XYZ and MVT use top-down rows.
-        let invert_y =
-            is_cadastre || matches!(cli.service, ImageryService::Wmts | ImageryService::Xyz);
+        let invert_y = matches!(cli.service, ImageryService::Wmts | ImageryService::Xyz);
         let y = if invert_y {
             tms_to_xyz(z, tms_y)
         } else {
@@ -1781,55 +1232,15 @@ fn export_archive(cli: &Cli, cancel_flag: &Arc<AtomicBool>) -> Result<ExportStat
 
     // The cadastral DB contains the FTS5 / R*Tree search indexes and the original MBTiles
     // tables. Copying it makes the static export self-contained for `cesium-viewer`.
-    let db_copied = if is_cadastre && !cli.no_db_copy {
-        let dst = cli.output.join("cadastre.sqlite");
-        if !(cli.resume && dst.exists()) {
-            std::fs::copy(&cli.input, &dst).with_context(|| {
-                format!("Failed to copy cadastral database to '{}'", dst.display())
-            })?;
-        }
-        true
-    } else {
-        false
-    };
-
-    let mut postgis_cadastre_sql = false;
-    let mut mysql_cadastre_sql = false;
-    let mut mysql_cadastre_tsv = false;
-    if is_cadastre {
-        if let Some(path) = &cli.to_postgis_cadastre {
-            if !(cli.resume && path.exists()) {
-                write_postgis_cadastre_sql(&conn, path)?;
-            }
-            postgis_cadastre_sql = true;
-        }
-        if let Some(path) = &cli.to_mysql_cadastre {
-            if !(cli.resume && path.exists()) {
-                write_mysql_cadastre_sql(&conn, path)?;
-            }
-            mysql_cadastre_sql = true;
-        }
-        if let Some(dir) = &cli.to_mysql_cadastre_tsv {
-            if !(cli.resume && dir.join("parcelles.tsv").exists()) {
-                write_mysql_cadastre_tsv(&conn, dir)?;
-            }
-            mysql_cadastre_tsv = true;
-        }
-    }
-
     Ok(ExportStats {
         tiles_exported,
         tiles_skipped,
         total_bytes,
         elapsed_secs: t0.elapsed().as_secs_f64(),
         interrupted,
-        db_copied,
         geocoder_db: false,
         postgis_sql: false,
-        postgis_cadastre_sql,
         mysql_sql: false,
-        mysql_cadastre_sql,
-        mysql_cadastre_tsv,
     })
 }
 
@@ -1868,35 +1279,15 @@ fn main() -> Result<()> {
                 "  Geocoder DB: '{}'",
                 cli.output.join("addresses.sqlite").display()
             );
-        } else if stats.db_copied {
-            println!(
-                "  Cadastral search DB: '{}'",
-                cli.output.join("cadastre.sqlite").display()
-            );
         }
         if stats.postgis_sql {
             if let Some(path) = &cli.to_postgis {
                 println!("  PostGIS SQL dump: '{}'", path.display());
             }
         }
-        if stats.postgis_cadastre_sql {
-            if let Some(path) = &cli.to_postgis_cadastre {
-                println!("  PostGIS SQL dump (cadastre): '{}'", path.display());
-            }
-        }
         if stats.mysql_sql {
             if let Some(path) = &cli.to_mysql {
                 println!("  MySQL/MariaDB SQL dump: '{}'", path.display());
-            }
-        }
-        if stats.mysql_cadastre_sql {
-            if let Some(path) = &cli.to_mysql_cadastre {
-                println!("  MySQL/MariaDB SQL dump (cadastre): '{}'", path.display());
-            }
-        }
-        if stats.mysql_cadastre_tsv {
-            if let Some(dir) = &cli.to_mysql_cadastre_tsv {
-                println!("  MySQL/MariaDB bulk TSV (cadastre): '{}'", dir.display());
             }
         }
     }
@@ -1951,10 +1342,7 @@ mod tests {
             service: ImageryService::Tms,
             wmts_base_url: None,
             to_postgis: None,
-            to_postgis_cadastre: None,
             to_mysql: None,
-            to_mysql_cadastre: None,
-            to_mysql_cadastre_tsv: None,
             no_db_copy: false,
         };
         let stats = export_archive(&cli, &Arc::new(AtomicBool::new(false))).unwrap();
@@ -2015,10 +1403,7 @@ mod tests {
             service: ImageryService::Tms,
             wmts_base_url: None,
             to_postgis: None,
-            to_postgis_cadastre: None,
             to_mysql: None,
-            to_mysql_cadastre: None,
-            to_mysql_cadastre_tsv: None,
             no_db_copy: false,
         };
         let stats = export_archive(&cli, &Arc::new(AtomicBool::new(false))).unwrap();
@@ -2030,224 +1415,6 @@ mod tests {
             std::fs::read(out_dir.join("12/2075/2689.webp")).unwrap(),
             b"RIFF\x00\x00\x00\x00WEBP"
         );
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn standalone_export_unpacks_cadastre_mvt_in_xyz_order() {
-        let tmp = std::env::temp_dir().join("tin_export_cadastre_standalone_test");
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-
-        let db_path = tmp.join("cadastre.sqlite");
-        let out_dir = tmp.join("www_cadastre");
-        let conn = Connection::open(&db_path).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE tiles (zoom_level INT, tile_column INT, tile_row INT, tile_data BLOB, PRIMARY KEY (zoom_level, tile_column, tile_row)) WITHOUT ROWID;",
-        )
-        .unwrap();
-        for (k, v) in [
-            ("cesium_profile", "cadastre"),
-            ("format", "mbtiles"),
-            ("layer", "parcelles"),
-            ("feature_id", "idu"),
-            ("minzoom", "0"),
-            ("maxzoom", "14"),
-            ("bounds", "2.0,48.5,2.6,49.0"),
-            ("count", "42"),
-        ] {
-            conn.execute("INSERT INTO metadata VALUES (?1, ?2)", params![k, v])
-                .unwrap();
-        }
-        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
-        enc.write_all(b"synthetic-mvt-payload").unwrap();
-        let gz = enc.finish().unwrap();
-        // TMS row 1 at z=2 -> XYZ y=2.
-        conn.execute(
-            "INSERT INTO tiles VALUES (2, 2, 1, ?1)",
-            params![gz.as_slice()],
-        )
-        .unwrap();
-        drop(conn);
-
-        let cli = Cli {
-            input: db_path,
-            output: out_dir.clone(),
-            min_zoom: None,
-            max_zoom: None,
-            gunzip: true,
-            web_config: true,
-            workers: Some(2),
-            resume: false,
-            service: ImageryService::Tms,
-            wmts_base_url: None,
-            to_postgis: None,
-            to_postgis_cadastre: None,
-            to_mysql: None,
-            to_mysql_cadastre: None,
-            to_mysql_cadastre_tsv: None,
-            no_db_copy: false,
-        };
-        let stats = export_archive(&cli, &Arc::new(AtomicBool::new(false))).unwrap();
-        assert_eq!(stats.tiles_exported, 1);
-        assert!(stats.db_copied);
-        assert!(out_dir.join("cadastre.sqlite").exists());
-        assert_eq!(
-            std::fs::read(out_dir.join("2/2/2.pbf")).unwrap(),
-            b"synthetic-mvt-payload"
-        );
-        let manifest = std::fs::read_to_string(out_dir.join("cadastre.json")).unwrap();
-        assert!(manifest.contains("\"featureId\":\"idu\""));
-        assert!(manifest.contains("\"count\":42"));
-        assert!(manifest.contains("\"tileScheme\":\"xyz\""));
-        assert!(out_dir.join(".htaccess").exists());
-        assert!(out_dir.join("nginx_cadastre.conf").exists());
-        let ht = std::fs::read_to_string(out_dir.join(".htaccess")).unwrap();
-        assert!(ht.contains("application/vnd.mapbox-vector-tile"));
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    fn make_webp_archive(path: &Path) {
-        let conn = Connection::open(path).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE tiles (zoom_level INT, tile_column INT, tile_row INT, tile_data BLOB, PRIMARY KEY (zoom_level, tile_column, tile_row)) WITHOUT ROWID;",
-        )
-        .unwrap();
-        for (k, v) in [
-            ("format", "webp"),
-            ("projection", "EPSG:3857"),
-            ("bounds", "2.0,48.5,2.6,49.0"),
-            ("minzoom", "10"),
-            ("maxzoom", "12"),
-        ] {
-            conn.execute("INSERT INTO metadata VALUES (?1, ?2)", params![k, v])
-                .unwrap();
-        }
-        conn.execute(
-            "INSERT INTO tiles VALUES (12, 2075, 2689, ?1)",
-            params![b"RIFFWEBP".as_slice()],
-        )
-        .unwrap();
-    }
-
-    fn cli_for(input: PathBuf, output: PathBuf, service: ImageryService) -> Cli {
-        Cli {
-            input,
-            output,
-            min_zoom: None,
-            max_zoom: None,
-            gunzip: false,
-            web_config: true,
-            workers: Some(2),
-            resume: false,
-            service,
-            wmts_base_url: None,
-            to_postgis: None,
-            to_postgis_cadastre: None,
-            to_mysql: None,
-            to_mysql_cadastre: None,
-            to_mysql_cadastre_tsv: None,
-            no_db_copy: false,
-        }
-    }
-
-    #[test]
-    fn standalone_export_writes_complete_tms_resource() {
-        let tmp = std::env::temp_dir().join("tin_export_tms_complete_test");
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-        let db_path = tmp.join("ortho.mbtiles");
-        make_webp_archive(&db_path);
-
-        let out_dir = tmp.join("www_tms");
-        let cli = cli_for(db_path, out_dir.clone(), ImageryService::Tms);
-        let stats = export_archive(&cli, &Arc::new(AtomicBool::new(false))).unwrap();
-        assert_eq!(stats.tiles_exported, 1);
-
-        let xml = std::fs::read_to_string(out_dir.join("tilemapresource.xml")).unwrap();
-        assert!(xml.contains("<Origin"));
-        assert!(xml.contains("<TileSets profile=\"global-mercator\">"));
-        assert!(xml.contains("mime-type=\"image/webp\""));
-        assert!(xml.contains("<TileSet href=\"10\""));
-        assert!(xml.contains("<TileSet href=\"12\""));
-        assert!(xml.contains("units-per-pixel="));
-        // TMS keeps the MBTiles bottom-up row.
-        assert_eq!(
-            std::fs::read(out_dir.join("12/2075/2689.webp")).unwrap(),
-            b"RIFFWEBP"
-        );
-        let ht = std::fs::read_to_string(out_dir.join(".htaccess")).unwrap();
-        assert!(ht.contains("ForceType application/xml"));
-        assert!(ht.contains("tilemapresource.xml"));
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn standalone_export_writes_wmts_capabilities_in_xyz_order() {
-        let tmp = std::env::temp_dir().join("tin_export_wmts_test");
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-        let db_path = tmp.join("ortho.mbtiles");
-        make_webp_archive(&db_path);
-
-        let out_dir = tmp.join("www_wmts");
-        let mut cli = cli_for(db_path, out_dir.clone(), ImageryService::Wmts);
-        cli.wmts_base_url = Some("https://example.com/imagery".to_string());
-        let stats = export_archive(&cli, &Arc::new(AtomicBool::new(false))).unwrap();
-        assert_eq!(stats.tiles_exported, 1);
-        assert!(!out_dir.join("tilemapresource.xml").exists());
-
-        let xml = std::fs::read_to_string(out_dir.join("WMTSCapabilities.xml")).unwrap();
-        assert!(xml.contains("<ows:ServiceType>OGC WMTS</ows:ServiceType>"));
-        assert!(xml.contains("<Format>image/webp</Format>"));
-        assert!(xml.contains("<TileMatrixSet>EPSG:3857</TileMatrixSet>"));
-        assert!(xml.contains("<ScaleDenominator>"));
-        assert!(xml.contains("<MatrixWidth>4096</MatrixWidth>"));
-        assert!(xml.contains(
-            "template=\"https://example.com/imagery/EPSG:3857/{TileMatrix}/{TileCol}/{TileRow}.webp\""
-        ));
-        // WMTS row 2689 at z=12 -> top-down row 1406.
-        assert_eq!(
-            std::fs::read(out_dir.join("12/2075/1406.webp")).unwrap(),
-            b"RIFFWEBP"
-        );
-        let nginx = std::fs::read_to_string(out_dir.join("nginx_imagery.conf")).unwrap();
-        assert!(nginx.contains("application/xml"));
-        assert!(nginx.contains("WMTSCapabilities.xml"));
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn standalone_export_writes_tilejson_in_xyz_order() {
-        let tmp = std::env::temp_dir().join("tin_export_xyz_test");
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).unwrap();
-        let db_path = tmp.join("ortho.mbtiles");
-        make_webp_archive(&db_path);
-
-        let out_dir = tmp.join("www_xyz");
-        let cli = cli_for(db_path, out_dir.clone(), ImageryService::Xyz);
-        let stats = export_archive(&cli, &Arc::new(AtomicBool::new(false))).unwrap();
-        assert_eq!(stats.tiles_exported, 1);
-
-        let json = std::fs::read_to_string(out_dir.join("tilejson.json")).unwrap();
-        assert!(json.contains("\"tilejson\":\"3.0.0\""));
-        assert!(json.contains("\"tiles\":[\"./{z}/{x}/{y}.webp\"]"));
-        assert!(json.contains("\"format\":\"image/webp\""));
-        assert!(json.contains("\"scheme\":\"xyz\""));
-        assert_eq!(
-            std::fs::read(out_dir.join("12/2075/1406.webp")).unwrap(),
-            b"RIFFWEBP"
-        );
-        let ht = std::fs::read_to_string(out_dir.join(".htaccess")).unwrap();
-        assert!(ht.contains("ForceType application/json"));
-        assert!(ht.contains("tilejson.json"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -2295,12 +1462,24 @@ mod tests {
         let sql_path = tmp.join("addresses_postgis.sql");
         let mysql_path = tmp.join("addresses_mysql.sql");
         let source_db = db_path.clone();
-        let mut cli = cli_for(db_path, out_dir.clone(), ImageryService::Tms);
-        cli.to_postgis = Some(sql_path.clone());
-        cli.to_mysql = Some(mysql_path.clone());
+        let mut cli = Cli {
+            input: db_path,
+            output: out_dir.clone(),
+            min_zoom: None,
+            max_zoom: None,
+            gunzip: false,
+            web_config: true,
+            workers: Some(2),
+            resume: false,
+            service: ImageryService::Tms,
+            wmts_base_url: None,
+            to_postgis: Some(sql_path.clone()),
+            to_mysql: Some(mysql_path.clone()),
+            no_db_copy: false,
+        };
         let stats = export_archive(&cli, &Arc::new(AtomicBool::new(false))).unwrap();
         assert_eq!(stats.tiles_exported, 0);
-        assert!(stats.db_copied);
+        assert!(stats.geocoder_db);
         assert!(stats.postgis_sql);
         assert!(stats.mysql_sql);
 

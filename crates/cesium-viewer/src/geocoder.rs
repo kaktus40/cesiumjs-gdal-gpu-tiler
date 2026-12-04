@@ -19,6 +19,7 @@ const EARTH_MEAN_RADIUS_M: f64 = 6_371_008.8;
 /// One geocoding / reverse-geocoding result.
 #[derive(Debug, Clone)]
 pub struct Hit {
+    pub id: i64,
     pub label: String,
     pub housenumber: String,
     pub street: String,
@@ -27,6 +28,8 @@ pub struct Hit {
     pub lon: f64,
     pub lat: f64,
     pub distance_m: Option<f64>,
+    /// Pre-serialized GeoJSON geometry (for polygon features such as cadastral parcels).
+    pub geometry_json: Option<String>,
 }
 
 /// Pool of read-only connections to an `addresses.sqlite` geocoder database.
@@ -35,6 +38,7 @@ pub struct GeocoderPool {
     idle: Mutex<Vec<Connection>>,
     pub count: u64,
     has_trigram: bool,
+    has_wkb: bool,
 }
 
 fn open_conn(path: &Path) -> Result<Connection> {
@@ -82,11 +86,17 @@ impl GeocoderPool {
                 |_| Ok(()),
             )
             .is_ok();
+        let has_wkb = conn
+            .prepare("PRAGMA table_info(addresses)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .any(|name| name == "wkb");
         Ok(Self {
             path: path.to_path_buf(),
             idle: Mutex::new(vec![conn]),
             count,
             has_trigram,
+            has_wkb,
         })
     }
 
@@ -131,9 +141,10 @@ impl GeocoderPool {
         let rad = radius_m.clamp(5.0, 5_000.0);
         let dlat = rad / 111_320.0;
         let dlon = rad / (111_320.0 * lat.to_radians().cos().abs().max(0.05));
+        let has_wkb = self.has_wkb;
         self.with_conn(|conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT a.label, a.housenumber, a.street, a.postcode, a.city, a.lon, a.lat
+                "SELECT a.id, a.label, a.housenumber, a.street, a.postcode, a.city, a.lon, a.lat
                  FROM addresses_rtree r JOIN addresses a ON a.id = r.id
                  WHERE r.max_lon >= ?1 AND r.min_lon <= ?2 AND r.max_lat >= ?3 AND r.min_lat <= ?4
                  LIMIT 2000",
@@ -153,21 +164,46 @@ impl GeocoderPool {
                     best = Some(h);
                 }
             }
+            if let (Some(h), true) = (&mut best, has_wkb) {
+                if let Some(wkb) = fetch_wkb(conn, h.id)? {
+                    h.geometry_json = wkb_to_geojson(&wkb);
+                }
+            }
             Ok(best)
         })
+    }
+
+    /// Fetch the GeoJSON polygon geometry for a given `addresses.id`, if present.
+    pub fn detail_geojson(&self, id: i64) -> Result<Option<String>> {
+        if !self.has_wkb {
+            return Ok(None);
+        }
+        self.with_conn(|conn| Ok(fetch_wkb(conn, id)?.and_then(|b| wkb_to_geojson(&b))))
+    }
+}
+
+fn fetch_wkb(conn: &Connection, id: i64) -> Result<Option<Vec<u8>>> {
+    let mut stmt = conn.prepare_cached("SELECT wkb FROM addresses WHERE id = ?1")?;
+    let mut rows = stmt.query(params![id])?;
+    if let Some(row) = rows.next()? {
+        Ok(row.get(0)?)
+    } else {
+        Ok(None)
     }
 }
 
 fn row_to_hit(r: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
     Ok(Hit {
-        label: r.get(0)?,
-        housenumber: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-        street: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
-        postcode: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
-        city: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
-        lon: r.get(5)?,
-        lat: r.get(6)?,
+        id: r.get(0)?,
+        label: r.get(1)?,
+        housenumber: r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+        street: r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+        postcode: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+        city: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+        lon: r.get(6)?,
+        lat: r.get(7)?,
         distance_m: None,
+        geometry_json: None,
     })
 }
 
@@ -175,7 +211,7 @@ fn run_fts(conn: &Connection, match_expr: &str, limit: usize) -> Result<Vec<Hit>
     // Bounded candidate set (no global ORDER BY rank on 27M rows) re-ranked by label length.
     let candidates = (limit * 10).clamp(40, 200) as i64;
     let mut stmt = conn.prepare_cached(
-        "SELECT a.label, a.housenumber, a.street, a.postcode, a.city, a.lon, a.lat
+        "SELECT a.id, a.label, a.housenumber, a.street, a.postcode, a.city, a.lon, a.lat
          FROM (SELECT rowid FROM addresses_fts WHERE addresses_fts MATCH ?1 LIMIT ?2) f
          JOIN addresses a ON a.id = f.rowid",
     )?;
@@ -244,7 +280,7 @@ fn run_trigram(conn: &Connection, raw: &str, limit: usize) -> Result<Vec<Hit>> {
     };
     let candidates = (limit * 10).clamp(40, 400) as i64;
     let mut stmt = conn.prepare_cached(
-        "SELECT a.label, a.housenumber, a.street, a.postcode, a.city, a.lon, a.lat
+        "SELECT a.id, a.label, a.housenumber, a.street, a.postcode, a.city, a.lon, a.lat
          FROM (SELECT rowid FROM addresses_trgm WHERE addresses_trgm MATCH ?1 LIMIT ?2) f
          JOIN addresses a ON a.id = f.rowid",
     )?;
@@ -326,8 +362,14 @@ pub fn hit_json(h: &Hit) -> String {
         .distance_m
         .map(|d| format!(",\"distance_m\":{d:.1}"))
         .unwrap_or_default();
+    let geom = h
+        .geometry_json
+        .as_deref()
+        .map(|g| format!(",\"geometry\":{g}"))
+        .unwrap_or_default();
     format!(
-        "{{\"label\":{},\"housenumber\":{},\"street\":{},\"postcode\":{},\"city\":{},\"lon\":{:.7},\"lat\":{:.7}{dist}}}",
+        "{{\"id\":{},\"label\":{},\"housenumber\":{},\"street\":{},\"postcode\":{},\"city\":{},\"lon\":{:.7},\"lat\":{:.7}{dist}{geom}}}",
+        h.id,
         json_str(&h.label),
         json_str(&h.housenumber),
         json_str(&h.street),
@@ -336,6 +378,138 @@ pub fn hit_json(h: &Hit) -> String {
         h.lon,
         h.lat
     )
+}
+
+struct WkbReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> WkbReader<'a> {
+    fn read_u8(&mut self) -> Option<u8> {
+        let b = *self.data.get(self.pos)?;
+        self.pos += 1;
+        Some(b)
+    }
+
+    fn read_u32(&mut self, le: bool) -> Option<u32> {
+        let bytes: [u8; 4] = self.data.get(self.pos..self.pos + 4)?.try_into().ok()?;
+        self.pos += 4;
+        Some(if le {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        })
+    }
+
+    fn read_f64(&mut self, le: bool) -> Option<f64> {
+        let bytes: [u8; 8] = self.data.get(self.pos..self.pos + 8)?.try_into().ok()?;
+        self.pos += 8;
+        Some(if le {
+            f64::from_le_bytes(bytes)
+        } else {
+            f64::from_be_bytes(bytes)
+        })
+    }
+
+    fn read_header(&mut self) -> Option<(bool, u32, usize)> {
+        let le = match self.read_u8()? {
+            1 => true,
+            0 => false,
+            _ => return None,
+        };
+        let raw_type = self.read_u32(le)?;
+        let has_srid = (raw_type & 0x2000_0000) != 0;
+        let has_ewkb_z = (raw_type & 0x8000_0000) != 0;
+        let has_ewkb_m = (raw_type & 0x4000_0000) != 0;
+        if has_srid {
+            self.read_u32(le)?;
+        }
+        let iso = raw_type & 0x0FFF_FFFF;
+        let base_type = iso % 1000;
+        let iso_dim = iso / 1000; // 0=XY, 1=Z, 2=M, 3=ZM
+        let extra_dims = if has_ewkb_z || has_ewkb_m {
+            usize::from(has_ewkb_z) + usize::from(has_ewkb_m)
+        } else {
+            match iso_dim {
+                1 | 2 => 1,
+                3 => 2,
+                _ => 0,
+            }
+        };
+        Some((le, base_type, 2 + extra_dims))
+    }
+
+    fn read_polygon_rings(&mut self, le: bool, dims: usize) -> Option<String> {
+        let num_rings = self.read_u32(le)? as usize;
+        if num_rings == 0 || num_rings > 100_000 {
+            return None;
+        }
+        let mut out = String::from("[");
+        for r_idx in 0..num_rings {
+            if r_idx > 0 {
+                out.push(',');
+            }
+            let num_pts = self.read_u32(le)? as usize;
+            if num_pts == 0 || num_pts > 1_000_000 {
+                return None;
+            }
+            out.push('[');
+            for p_idx in 0..num_pts {
+                if p_idx > 0 {
+                    out.push(',');
+                }
+                let x = self.read_f64(le)?;
+                let y = self.read_f64(le)?;
+                for _ in 2..dims {
+                    self.read_f64(le)?;
+                }
+                if !x.is_finite() || !y.is_finite() {
+                    return None;
+                }
+                use std::fmt::Write;
+                let _ = write!(out, "[{x:.7},{y:.7}]");
+            }
+            out.push(']');
+        }
+        out.push(']');
+        Some(out)
+    }
+}
+
+/// Convert a WKB/EWKB `Polygon` or `MultiPolygon` into a GeoJSON geometry string.
+pub fn wkb_to_geojson(bytes: &[u8]) -> Option<String> {
+    let mut r = WkbReader {
+        data: bytes,
+        pos: 0,
+    };
+    let (le, base_type, dims) = r.read_header()?;
+    match base_type {
+        3 => {
+            let rings = r.read_polygon_rings(le, dims)?;
+            Some(format!("{{\"type\":\"Polygon\",\"coordinates\":{rings}}}"))
+        }
+        6 => {
+            let num_polys = r.read_u32(le)? as usize;
+            if num_polys == 0 || num_polys > 100_000 {
+                return None;
+            }
+            let mut out = String::from("{\"type\":\"MultiPolygon\",\"coordinates\":[");
+            for i in 0..num_polys {
+                if i > 0 {
+                    out.push(',');
+                }
+                let (p_le, p_type, p_dims) = r.read_header()?;
+                if p_type != 3 {
+                    return None;
+                }
+                out.push_str(&r.read_polygon_rings(p_le, p_dims)?);
+            }
+            out.push_str("]}");
+            Some(out)
+        }
+        _ => None,
+    }
 }
 
 /// Decode an `application/x-www-form-urlencoded` component (`+` -> space, `%XX`).
@@ -452,6 +626,36 @@ mod tests {
         assert!(r.distance_m.unwrap() < 5.0);
         assert!(g.reverse(6.2, 44.6, 100.0).unwrap().is_none());
         assert!(hit_json(&r).contains("\"distance_m\""));
+        assert!(g.detail_geojson(1).unwrap().is_none());
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn wkb_polygon_to_geojson_roundtrip() {
+        let mut wkb = Vec::new();
+        wkb.push(1u8); // little-endian
+        wkb.extend_from_slice(&3u32.to_le_bytes()); // Polygon
+        wkb.extend_from_slice(&1u32.to_le_bytes()); // 1 ring
+        let ring = [
+            (2.0f64, 48.0f64),
+            (2.001, 48.0),
+            (2.001, 48.001),
+            (2.0, 48.0),
+        ];
+        wkb.extend_from_slice(&(ring.len() as u32).to_le_bytes());
+        for (x, y) in ring {
+            wkb.extend_from_slice(&x.to_le_bytes());
+            wkb.extend_from_slice(&y.to_le_bytes());
+        }
+        let gj = wkb_to_geojson(&wkb).expect("valid polygon WKB");
+        assert!(gj.starts_with("{\"type\":\"Polygon\",\"coordinates\":[[[2.0000000,48.0000000],"));
+        assert!(gj.ends_with("[2.0000000,48.0000000]]]}"));
+
+        // Point WKB (type 1) returns None
+        let mut pt = vec![1u8];
+        pt.extend_from_slice(&1u32.to_le_bytes());
+        pt.extend_from_slice(&2.0f64.to_le_bytes());
+        pt.extend_from_slice(&48.0f64.to_le_bytes());
+        assert!(wkb_to_geojson(&pt).is_none());
     }
 }

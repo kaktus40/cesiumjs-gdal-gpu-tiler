@@ -7,7 +7,6 @@
 //! Automatically sends CORS headers, `Content-Type: application/vnd.quantized-mesh`,
 //! and `Content-Encoding: gzip` when tiles are gzipped, plus an embedded CesiumJS 3D viewer at `/`.
 
-use crate::cadastre::{hit_json as parcel_hit_json, CadastrePool};
 use crate::geocoder::{hit_json, query_param, GeocoderPool};
 use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, Connection, OpenFlags};
@@ -174,6 +173,12 @@ struct Tileset3dSource {
     source: ServeSource,
 }
 
+/// One named offline imagery source, served under `/imagery/{name}/...`.
+struct NamedImagerySource {
+    name: String,
+    imagery: ImageryServeSource,
+}
+
 const KEEP_ALIVE_TIMEOUT_SECS: u64 = 30;
 const KEEP_ALIVE_MAX_REQS: usize = 1000;
 
@@ -252,9 +257,8 @@ fn handle_client(
     stream: TcpStream,
     source: &ServeSource,
     tiles3d: &[Tileset3dSource],
-    imagery: Option<&ImageryServeSource>,
+    imageries: &[NamedImagerySource],
     geocoder: Option<&GeocoderPool>,
-    cadastre: Option<&CadastrePool>,
     viewer_cfg_json: &str,
 ) {
     let _ = stream.set_nodelay(true);
@@ -322,9 +326,8 @@ fn handle_client(
             &query,
             source,
             tiles3d,
-            imagery,
+            imageries,
             geocoder,
-            cadastre,
             viewer_cfg_json,
             keep_alive,
         );
@@ -342,9 +345,8 @@ fn dispatch_request(
     query: &str,
     source: &ServeSource,
     tiles3d: &[Tileset3dSource],
-    imagery: Option<&ImageryServeSource>,
+    imageries: &[NamedImagerySource],
     geocoder: Option<&GeocoderPool>,
-    cadastre: Option<&CadastrePool>,
     viewer_cfg_json: &str,
     keep_alive: bool,
 ) -> bool {
@@ -387,8 +389,8 @@ fn dispatch_request(
         return send_response(stream, "200 OK", "application/json", "", body, keep_alive);
     }
 
-    // Optional offline geocoding endpoints (/api/geocode?q=..&limit=8, /api/reverse?lon=..&lat=..&radius=..)
-    if path == "/api/geocode" || path == "/api/reverse" {
+    // Optional offline geocoding endpoints (/api/geocode?q=..&limit=8, /api/geocode/detail?id=.., /api/reverse?lon=..&lat=..&radius=..)
+    if path == "/api/geocode" || path == "/api/geocode/detail" || path == "/api/reverse" {
         let Some(geo) = geocoder else {
             return send_response(
                 stream,
@@ -410,6 +412,14 @@ fn dispatch_request(
                     hits.iter().map(hit_json).collect::<Vec<_>>().join(",")
                 )
             })
+        } else if path == "/api/geocode/detail" {
+            match query_param(query, "id").and_then(|v| v.parse::<i64>().ok()) {
+                Some(id) => geo.detail_geojson(id).map(|g| match g {
+                    Some(gj) => format!("{{\"geometry\":{gj}}}"),
+                    None => "{\"geometry\":null}".to_string(),
+                }),
+                None => Err(anyhow!("Expected numeric id query parameter")),
+            }
         } else {
             let num = |k: &str| query_param(query, k).and_then(|v| v.parse::<f64>().ok());
             match (num("lon"), num("lat")) {
@@ -452,9 +462,49 @@ fn dispatch_request(
         };
     }
 
-    // Optional local offline imagery endpoints (/imagery/tilemapresource.xml, /imagery/{z}/{x}/{y}.{ext})
-    if let Some(img) = imagery {
-        if path == "/imagery/tilemapresource.xml" {
+    // Optional local offline imagery endpoints:
+    // /imagery/{name}/tilemapresource.xml, /imagery/{name}/{z}/{x}/{y}.{ext}
+    // (plus /imagery/{z}/{x}/{y}.{ext} aliasing imageries[0] when a single source is loaded)
+    if let Some(rest) = path.strip_prefix("/imagery/") {
+        if imageries.is_empty() {
+            return send_response(
+                stream,
+                "404 Not Found",
+                "text/plain",
+                "",
+                b"No offline imagery loaded",
+                keep_alive,
+            );
+        }
+        let (named, rel) = match rest.split_once('/') {
+            Some((name, tail)) => match imageries.iter().find(|i| i.name == name) {
+                Some(n) => (n, tail),
+                None if imageries.len() == 1 => (&imageries[0], rest),
+                None => {
+                    return send_response(
+                        stream,
+                        "404 Not Found",
+                        "text/plain",
+                        "",
+                        b"Unknown imagery source",
+                        keep_alive,
+                    )
+                }
+            },
+            None if imageries.len() == 1 => (&imageries[0], rest),
+            None => {
+                return send_response(
+                    stream,
+                    "404 Not Found",
+                    "text/plain",
+                    "",
+                    b"Unknown imagery source",
+                    keep_alive,
+                )
+            }
+        };
+        let img = &named.imagery;
+        if rel == "tilemapresource.xml" {
             return if let Some(ref xml) = img.meta.tilemapresource_xml {
                 let body = if method == "HEAD" {
                     &[][..]
@@ -473,12 +523,13 @@ fn dispatch_request(
                 )
             };
         }
+        let sub_path = format!("/{rel}");
         let dot_ext = format!(".{}", img.meta.ext);
-        let parsed_img = parse_tile_path_with_ext(path, "/imagery/", &dot_ext)
-            .or_else(|| parse_tile_path_with_ext(path, "/imagery/", ".webp"))
-            .or_else(|| parse_tile_path_with_ext(path, "/imagery/", ".jpg"))
-            .or_else(|| parse_tile_path_with_ext(path, "/imagery/", ".jpeg"))
-            .or_else(|| parse_tile_path_with_ext(path, "/imagery/", ".png"));
+        let parsed_img = parse_tile_path_with_ext(&sub_path, "/", &dot_ext)
+            .or_else(|| parse_tile_path_with_ext(&sub_path, "/", ".webp"))
+            .or_else(|| parse_tile_path_with_ext(&sub_path, "/", ".jpg"))
+            .or_else(|| parse_tile_path_with_ext(&sub_path, "/", ".jpeg"))
+            .or_else(|| parse_tile_path_with_ext(&sub_path, "/", ".png"));
         if let Some((z, x, y)) = parsed_img {
             let tile_opt = match &img.source {
                 ServeSource::Dir(dir) => {
@@ -515,123 +566,6 @@ fn dispatch_request(
         }
     }
 
-    // Optional cadastral parcel API + draped Mapbox Vector Tiles
-    if let Some(cad) = cadastre {
-        if let Some(rel) = path.strip_prefix("/cadastre/tiles/") {
-            if let Some((z, x, y)) = parse_tile_rel(rel, ".pbf") {
-                return match cad.tile(z, x, y) {
-                    Ok(Some(bytes)) => {
-                        let is_gzip = bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;
-                        let extra = if is_gzip {
-                            "Content-Encoding: gzip\r\nCache-Control: public, max-age=3600\r\n"
-                        } else {
-                            "Cache-Control: public, max-age=3600\r\n"
-                        };
-                        let body = if method == "HEAD" {
-                            &[][..]
-                        } else {
-                            &bytes[..]
-                        };
-                        send_response(
-                            stream,
-                            "200 OK",
-                            "application/vnd.mapbox-vector-tile",
-                            extra,
-                            body,
-                            keep_alive,
-                        )
-                    }
-                    _ => send_response(
-                        stream,
-                        "404 Not Found",
-                        "text/plain",
-                        "",
-                        b"Cadastral tile not found",
-                        keep_alive,
-                    ),
-                };
-            }
-        }
-
-        if path == "/api/parcelle/search"
-            || path == "/api/parcelle/reverse"
-            || path == "/api/parcelle/detail"
-        {
-            let result: Result<String> = if path == "/api/parcelle/search" {
-                let q = query_param(query, "q").unwrap_or_default();
-                let limit = query_param(query, "limit")
-                    .and_then(|v| v.parse::<usize>().ok())
-                    .unwrap_or(8);
-                cad.search(&q, limit).map(|hits| {
-                    format!(
-                        "{{\"results\":[{}]}}",
-                        hits.iter()
-                            .map(parcel_hit_json)
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    )
-                })
-            } else if path == "/api/parcelle/reverse" {
-                let num = |k: &str| query_param(query, k).and_then(|v| v.parse::<f64>().ok());
-                match (num("lon"), num("lat")) {
-                    (Some(lon), Some(lat)) if lon.is_finite() && lat.is_finite() => {
-                        cad.reverse(lon, lat).map(|p| {
-                            format!(
-                                "{{\"parcel\":{}}}",
-                                p.map(|p| parcel_hit_json(&p))
-                                    .unwrap_or_else(|| "null".to_string())
-                            )
-                        })
-                    }
-                    _ => Err(anyhow!("Expected numeric lon & lat query parameters")),
-                }
-            } else {
-                let id = query_param(query, "id").and_then(|v| v.parse::<i64>().ok());
-                let idu = query_param(query, "idu");
-                match (id, idu.as_deref()) {
-                    (None, None) => Err(anyhow!("Expected an 'id' or 'idu' query parameter")),
-                    _ => cad.detail(id, idu.as_deref()).map(|found| match found {
-                        Some((hit, geometry)) => format!(
-                            "{{\"parcel\":{},\"geometry\":{}}}",
-                            parcel_hit_json(&hit),
-                            geometry
-                        ),
-                        None => "{\"parcel\":null}".to_string(),
-                    }),
-                }
-            };
-            return match result {
-                Ok(json) => {
-                    let body = if method == "HEAD" {
-                        &[][..]
-                    } else {
-                        json.as_bytes()
-                    };
-                    send_response(
-                        stream,
-                        "200 OK",
-                        "application/json; charset=utf-8",
-                        "",
-                        body,
-                        keep_alive,
-                    )
-                }
-                Err(e) => {
-                    let msg = format!("Bad request: {e}");
-                    send_response(
-                        stream,
-                        "400 Bad Request",
-                        "text/plain",
-                        "",
-                        msg.as_bytes(),
-                        keep_alive,
-                    )
-                }
-            };
-        }
-    }
-
-    // Optional OGC 3D Tiles 1.1 endpoints, one mount point per named source:
     // /tiles3d/{name}/tileset.json, /tiles3d/{name}/sub/*.json, /tiles3d/{name}/{z}/{x}/{y}.glb
     let tiles3d_alias = path == "/tileset.json" && tiles3d.len() == 1;
     if let Some(rest) = path
@@ -1094,9 +1028,8 @@ fn open_imagery_source(path: &Path) -> Result<ImageryServeSource> {
 pub fn run_server(
     path: &Path,
     tiles3d_paths: &[(String, PathBuf)],
-    imagery_path: Option<&Path>,
+    imagery_paths: &[(String, PathBuf)],
     geocoder_path: Option<&Path>,
-    cadastre_path: Option<&Path>,
     wms_url: Option<&str>,
     wms_layer: Option<&str>,
     host: &str,
@@ -1111,10 +1044,14 @@ pub fn run_server(
             source: src,
         });
     }
-    let imagery = match imagery_path {
-        Some(p) => Some(open_imagery_source(p)?),
-        None => None,
-    };
+    let mut imageries: Vec<NamedImagerySource> = Vec::with_capacity(imagery_paths.len());
+    for (name, p) in imagery_paths {
+        let imagery = open_imagery_source(p)?;
+        imageries.push(NamedImagerySource {
+            name: name.clone(),
+            imagery,
+        });
+    }
 
     let geocoder = match geocoder_path {
         Some(p) => {
@@ -1129,21 +1066,6 @@ pub fn run_server(
         None => None,
     };
 
-    let cadastre = match cadastre_path {
-        Some(p) => {
-            let c = CadastrePool::open(p)?;
-            println!(
-                "Cadastre SQLite '{}' ({} parcelles, FTS5 + R*Tree + MVT z={}..={})",
-                p.display(),
-                c.count,
-                c.minzoom,
-                c.maxzoom
-            );
-            Some(c)
-        }
-        None => None,
-    };
-
     let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let mut cfg_parts: Vec<String> = Vec::new();
     if let (Some(u), Some(l)) = (wms_url, wms_layer) {
@@ -1153,20 +1075,28 @@ pub fn run_server(
             esc(l)
         ));
     }
-    if let Some(ref img) = imagery {
-        let b = img.meta.bounds;
-        cfg_parts.push(format!(
-            "\"localImagery\":{{\"url\":\"/imagery/{{z}}/{{x}}/{{reverseY}}.{}\",\"projection\":\"{}\",\"minzoom\":{},\"maxzoom\":{},\"tileSize\":{},\"bounds\":[{:.8},{:.8},{:.8},{:.8}]}}",
-            esc(&img.meta.ext),
-            esc(&img.meta.projection),
-            img.meta.minzoom,
-            img.meta.maxzoom,
-            img.meta.tile_size,
-            b[0],
-            b[1],
-            b[2],
-            b[3]
-        ));
+    if !imageries.is_empty() {
+        let fmt_img = |n: &NamedImagerySource| {
+            let img = &n.imagery;
+            let b = img.meta.bounds;
+            format!(
+                "{{\"name\":\"{}\",\"url\":\"/imagery/{}/{{z}}/{{x}}/{{reverseY}}.{}\",\"projection\":\"{}\",\"minzoom\":{},\"maxzoom\":{},\"tileSize\":{},\"bounds\":[{:.8},{:.8},{:.8},{:.8}]}}",
+                esc(&n.name),
+                esc(&n.name),
+                esc(&img.meta.ext),
+                esc(&img.meta.projection),
+                img.meta.minzoom,
+                img.meta.maxzoom,
+                img.meta.tile_size,
+                b[0],
+                b[1],
+                b[2],
+                b[3]
+            )
+        };
+        let items: Vec<String> = imageries.iter().map(fmt_img).collect();
+        cfg_parts.push(format!("\"localImageries\":[{}]", items.join(",")));
+        cfg_parts.push(format!("\"localImagery\":{}", fmt_img(&imageries[0])));
     }
     if geocoder.is_some() {
         cfg_parts.push("\"hasGeocoder\":true".to_string());
@@ -1184,21 +1114,6 @@ pub fn run_server(
             .collect();
         cfg_parts.push(format!("\"tilesets3d\":[{}]", items.join(",")));
     }
-    if let Some(ref cad) = cadastre {
-        let b = cad.bounds;
-        cfg_parts.push(format!(
-            "\"cadastre\":{{\"url\":\"/cadastre/tiles/{{z}}/{{x}}/{{y}}.pbf\",\"layer\":\"{}\",\"featureId\":\"{}\",\"minzoom\":{},\"maxzoom\":{},\"bounds\":[{:.8},{:.8},{:.8},{:.8}],\"count\":{}}}",
-            esc(&cad.layer),
-            esc(&cad.feature_id),
-            cad.minzoom,
-            cad.maxzoom,
-            b[0],
-            b[1],
-            b[2],
-            b[3],
-            cad.count
-        ));
-    }
     let viewer_cfg = format!("{{{}}}", cfg_parts.join(","));
 
     let addr = format!("{host}:{port}");
@@ -1215,23 +1130,21 @@ pub fn run_server(
             name = t.name
         );
     }
-    if let Some(ref img) = imagery {
+    for n in &imageries {
+        let img = &n.imagery;
         println!(
-            "  Offline imagery    : http://{addr}/imagery/{{z}}/{{x}}/{{y}}.{} ({}, z={}..={})",
-            img.meta.ext, img.meta.projection, img.meta.minzoom, img.meta.maxzoom
+            "  Imagery [{name}]     : http://{addr}/imagery/{name}/{{z}}/{{x}}/{{y}}.{} ({}, z={}..={})",
+            img.meta.ext,
+            img.meta.projection,
+            img.meta.minzoom,
+            img.meta.maxzoom,
+            name = n.name
         );
     }
     if geocoder.is_some() {
         println!(
             "  Geocoder API       : http://{addr}/api/geocode?q=... | /api/reverse?lon=..&lat=.."
         );
-    }
-    if let Some(ref cad) = cadastre {
-        println!(
-            "  Cadastre MVT       : http://{addr}/cadastre/tiles/{{z}}/{{x}}/{{y}}.pbf (z={}..={}, {} parcelles)",
-            cad.minzoom, cad.maxzoom, cad.count
-        );
-        println!("  Parcel API         : http://{addr}/api/parcelle/search|reverse|detail");
     }
     if let (Some(u), Some(l)) = (wms_url, wms_layer) {
         println!("  Custom WMS layer   : {l} ({u})");
@@ -1240,30 +1153,18 @@ pub fn run_server(
 
     let src = Arc::new(source);
     let src3d = Arc::new(tiles3d);
-    let src_img = imagery.map(Arc::new);
+    let src_img = Arc::new(imageries);
     let src_geo = geocoder.map(Arc::new);
-    let src_cad = cadastre.map(Arc::new);
     let vcfg = Arc::new(viewer_cfg);
     for incoming in listener.incoming() {
         match incoming {
             Ok(stream) => {
                 let s = Arc::clone(&src);
                 let s3 = Arc::clone(&src3d);
-                let si = src_img.as_ref().map(Arc::clone);
+                let si = Arc::clone(&src_img);
                 let sg = src_geo.as_ref().map(Arc::clone);
-                let sc = src_cad.as_ref().map(Arc::clone);
                 let vc = Arc::clone(&vcfg);
-                std::thread::spawn(move || {
-                    handle_client(
-                        stream,
-                        &s,
-                        &s3,
-                        si.as_deref(),
-                        sg.as_deref(),
-                        sc.as_deref(),
-                        &vc,
-                    )
-                });
+                std::thread::spawn(move || handle_client(stream, &s, &s3, &si, sg.as_deref(), &vc));
             }
             Err(e) => {
                 log::warn!("HTTP accept error: {e}");

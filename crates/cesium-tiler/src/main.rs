@@ -1,7 +1,6 @@
 mod config;
 
 use anyhow::{anyhow, Result};
-use cesium_tiler_core::cadastre::{build_cadastre, CadastreConfig};
 use cesium_tiler_core::gdal_io::{create_synthetic_dem_geotiff, VerticalDatumMode};
 use cesium_tiler_core::imagery::{
     build_imagery_pyramid, ImageryConfig, ImageryScheme, ImageryTileFormat,
@@ -12,6 +11,9 @@ use cesium_tiler_core::rtin_cpu::ErrorMode;
 use cesium_tiler_core::storage::{repair_low_zoom_sqlite, OutputFormat, SqliteTileReader};
 use cesium_tiler_core::tiles3d::{build_3dtiles_pyramid, Tiles3dConfig};
 use cesium_tiler_core::tiling::GeoBounds;
+use cesium_tiler_core::vector_pyramid::{
+    build_vector_pyramid, VectorPyramidConfig, VectorTileFormat,
+};
 use clap::{Parser, Subcommand, ValueEnum};
 use config::{resolve_output_path, run_init_wizard, HardwareProfile, ResourceProfile, TinConfig};
 use std::path::{Path, PathBuf};
@@ -75,6 +77,16 @@ enum CliImageryFormat {
     Jpeg,
     /// PNG (lossless RGBA)
     Png,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliVectorTileFormat {
+    /// Styled transparent 256x256 RGBA WebP tiles rendered from Mapbox style rules (smallest disk footprint)
+    Webp,
+    /// Styled transparent 256x256 RGBA PNG tiles rendered from Mapbox style rules
+    Png,
+    /// Mapbox Vector Tiles v2.1 (.pbf)
+    Mvt,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -261,49 +273,51 @@ enum Commands {
         #[arg(long)]
         workers: Option<usize>,
     },
-    /// Build a draped cadastral parcel vector-tile (MVT) tileset + searchable SQLite database from
-    /// PARCELLAIRE-EXPRESS / PCI `PARCELLE.SHP` (or any polygon parcel layer).
-    BuildCadastre {
-        /// One or more parcel vector files or directories (`PARCELLE.SHP`, `.gpkg`, `.fgb`, ...)
-        #[arg(short, long, required = true, num_args = 1..)]
+    /// Build a Mapbox-style vector tile pyramid (MVT .pbf or styled RGBA .png) from vector datasets or a Mapbox GL style JSON.
+    BuildVector {
+        /// Optional input vector files or directories (.shp, .gpkg, .fgb, .geojson, .parquet)
+        #[arg(short, long, num_args = 0..)]
         input: Vec<PathBuf>,
-        /// Output .sqlite/.mbtiles path (for --format sqlite) or directory (for --format dir)
+        /// Optional Mapbox/MapLibre GL Style v8 JSON file (sources, layers, minzoom/maxzoom, filter, paint)
+        #[arg(long, value_name = "STYLE.json")]
+        style: Option<PathBuf>,
+        /// Output .mbtiles/.sqlite archive (for --format sqlite) or directory (for --format dir)
         #[arg(short, long)]
         output: Option<PathBuf>,
-        /// Output storage format: sqlite (single MBTiles-compatible container) or dir (DB + static tiles)
+        /// Output storage format: sqlite (MBTiles container) or dir (static {z}/{x}/{y}.{ext})
         #[arg(long, value_enum)]
         format: Option<CliOutputFormat>,
+        /// Encoded tile format: webp (256x256 transparent RGBA raster pyramid, default), png, or mvt (.pbf)
+        #[arg(long, value_enum, default_value = "webp")]
+        tile_format: CliVectorTileFormat,
+        /// Default source-layer name when --style is not used (default: features)
+        #[arg(long, default_value = "features")]
+        layer: String,
         /// Optional geographic clip bbox in EPSG:4326 degrees: "west,south,east,north"
         #[arg(long)]
         bbox: Option<String>,
-        /// Minimum vector-tile zoom level (default: 12)
+        /// Minimum zoom level (default: 8)
         #[arg(long)]
         min_zoom: Option<u8>,
-        /// Maximum vector-tile zoom level (default: 14)
+        /// Maximum zoom level (default: 14)
         #[arg(long)]
         max_zoom: Option<u8>,
-        /// MVT simplification factor in tile units (default: 1.0)
+        /// MVT tile-space simplification threshold in 0..=4096 units (default: 1.0)
         #[arg(long)]
         simplification: Option<f64>,
         /// Maximum encoded MVT tile size in bytes (default: 2_000_000)
         #[arg(long)]
         max_tile_size: Option<u32>,
-        /// Disable gzip compression on MVT tiles (serve uncompressed)
+        /// Disable gzip compression on MVT .pbf tiles
         #[arg(long, conflicts_with = "gzip")]
         no_gzip: bool,
-        /// Force-enable gzip compression on MVT tiles (served with Content-Encoding: gzip)
+        /// Force-enable gzip compression on MVT .pbf tiles
         #[arg(long, conflicts_with = "no_gzip")]
         gzip: bool,
-        /// Build only the searchable SQLite database, skip MVT tile generation
-        #[arg(long)]
-        no_tiles: bool,
-        /// Optional BDTOPO `adresse_ban.parquet` for ADRESSE-PREMIUM parcel address enrichment
-        #[arg(long)]
-        adresses_ban: Option<PathBuf>,
-        /// Optional ADRESSE-PREMIUM extract root directory (reads `A_ADR-PARC` tables)
-        #[arg(long)]
-        adresse_premium_root: Option<PathBuf>,
-        /// Parallel worker threads (reserved: GDAL handles its own internal threading)
+        /// Optional comma-separated list of attribute names to keep in MVT tiles
+        #[arg(long, value_delimiter = ',')]
+        attributes: Vec<String>,
+        /// Parallel Rayon worker threads (default: nb_cores - 2)
         #[arg(long)]
         workers: Option<usize>,
     },
@@ -610,10 +624,13 @@ fn main() -> Result<()> {
                 stats.bounds.west, stats.bounds.south, stats.bounds.east, stats.bounds.north
             );
         }
-        Commands::BuildCadastre {
+        Commands::BuildVector {
             input,
+            style,
             output,
             format,
+            tile_format,
+            layer,
             bbox,
             min_zoom,
             max_zoom,
@@ -621,9 +638,7 @@ fn main() -> Result<()> {
             max_tile_size,
             no_gzip,
             gzip,
-            no_tiles,
-            adresses_ban,
-            adresse_premium_root,
+            attributes,
             workers,
         } => {
             let file_cfg = load_effective_config(cli.config.as_deref(), cli.no_config)?;
@@ -641,43 +656,42 @@ fn main() -> Result<()> {
             } else {
                 None
             };
-            let resolved_output = resolve_output_path(output, &file_cfg, "cadastre");
+            let resolved_output = resolve_output_path(output, &file_cfg, "vector");
             let output_format = resolve_output_format(format, &file_cfg, &resolved_output);
             let eff_gzip = resolve_bool_override(gzip, no_gzip, true);
-
-            let cfg = CadastreConfig {
+            let eff_tile_format = match tile_format {
+                CliVectorTileFormat::Webp => VectorTileFormat::Webp,
+                CliVectorTileFormat::Png => VectorTileFormat::Png,
+                CliVectorTileFormat::Mvt => VectorTileFormat::Mvt,
+            };
+            let cfg = VectorPyramidConfig {
                 inputs: input,
+                style_path: style,
                 output: resolved_output,
                 output_format,
-                build_tiles: !no_tiles,
+                tile_format: eff_tile_format,
+                layer_name: layer,
                 bbox: parsed_bbox,
-                min_zoom: min_zoom.unwrap_or(12),
+                min_zoom: min_zoom.unwrap_or(8),
                 max_zoom: max_zoom.unwrap_or(14),
                 simplification: simplification.unwrap_or(1.0),
                 max_tile_size: max_tile_size.unwrap_or(2_000_000),
                 gzip: eff_gzip,
+                attributes,
                 workers: workers.or(file_cfg.workers),
-                adresses_ban,
-                adresse_premium_root,
             };
-            let stats = build_cadastre(&cfg)?;
+            let stats = build_vector_pyramid(&cfg)?;
             println!(
-                "Cadastre complete in {:.3} s: {} parcelles from {} file(s) -> {} MVT tiles ({:.1} MiB)",
+                "Vector pyramid complete in {:.3} s: {} features from {} file(s) -> {} tiles ({:.1} MiB)",
                 stats.elapsed_secs,
-                stats.parcelles,
+                stats.features_processed,
                 stats.files_read,
                 stats.tiles_written,
                 stats.tile_bytes as f64 / (1024.0 * 1024.0)
             );
-            if let Some(ref err) = stats.tiles_error {
-                println!("  WARNING: MVT generation failed: {err}");
-            }
-            println!("  Database: {}", stats.database_path.display());
-            if let Some(ref t) = stats.tiles_path {
-                println!("  Tiles:    {}", t.display());
-            }
+            println!("  Output: {}", stats.output_path.display());
             println!(
-                "  Bounds:   [{:.4}, {:.4}, {:.4}, {:.4}]",
+                "  Bounds: [{:.4}, {:.4}, {:.4}, {:.4}]",
                 stats.bounds.west, stats.bounds.south, stats.bounds.east, stats.bounds.north
             );
         }

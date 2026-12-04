@@ -15,7 +15,6 @@ clap.workspace = true
 ctrlc.workspace = true
 env_logger.workspace = true
 flate2.workspace = true
-hex = "0.4"
 log.workspace = true
 rayon.workspace = true
 rusqlite.workspace = true

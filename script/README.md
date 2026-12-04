@@ -9,7 +9,7 @@ Outils Rust **optionnels** qui complètent les binaires principaux (`script/geoc
 | `enrich-3dtiles-rnb` | [`enrich_3dtiles_rnb/`](enrich_3dtiles_rnb/) | Enrichit les bâtiments 3D Tiles avec BD TOPO 2026 (`rnb_id`, `address`, `usage`, `logements`, `etages`, matériaux) |
 | `enrich-3dtiles-premium` | [`enrich_3dtiles_premium/`](enrich_3dtiles_premium/) | Enrichit les bâtiments 3D Tiles via les liens explicites ADRESSE-PREMIUM (2022) |
 | `audit-archives` | [`audit_archives/`](audit_archives/) | Audite les archives `.sqlite` / `.mbtiles` (profil, pyramide, tuiles vides, couverture propriétés GLB) |
-| `prep-parcellaire` | [`prep_parcellaire/`](prep_parcellaire/) | Consolide/filtre `PARCELLAIRE-EXPRESS` (`PARCELLE.SHP`) par département pour `build-cadastre` |
+| `prep-parcellaire` | [`prep_parcellaire/`](prep_parcellaire/) | Consolide/filtre `PARCELLAIRE-EXPRESS` (`PARCELLE.SHP`) par département pour `build-vector` / `build-geocoder` |
 | `relaunch_imagery.sh` | [`relaunch_imagery.sh`](relaunch_imagery.sh) | Relance automatique résiliente de `cesium-tiler build-imagery` |
 
 ## Compilation
@@ -107,7 +107,7 @@ script/enrich_3dtiles_rnb/target/release/enrich-3dtiles-rnb \
 script/audit_archives/target/release/audit-archives -i output/*.sqlite output/*.mbtiles [--deep] [--sample-glb 500]
 ```
 
-* Détecte automatiquement le profil (`terrain`, `3dtiles`, `imagery`, `cadastre`, `geocoder`), affiche les métadonnées, la pyramide par zoom, les tuiles vides et le taux de présence des propriétés GLB.
+* Détecte automatiquement le profil (`terrain`, `3dtiles`, `imagery`, `geocoder`), affiche les métadonnées, la pyramide par zoom, les tuiles vides et le taux de présence des propriétés GLB.
 
 ## 5. Préparation `PARCELLAIRE-EXPRESS` : `prep-parcellaire`
 
@@ -117,8 +117,8 @@ script/prep_parcellaire/target/release/prep-parcellaire \
   -i chargeurIGN/donnees_PARCELLAIRE-EXPRESS/extrait \
   -o output/parcellaire_d05 --dept 05 --mode symlinks
 
-# Puis :
-./target/release/cesium-tiler build-cadastre -i output/parcellaire_d05 -o output/cadastre_d05.sqlite
+# Puis (pyramide PNG stylée avec build-vector ou indexation dans addresses.sqlite) :
+./target/release/cesium-tiler build-vector -i output/parcellaire_d05 -o output/cadastre_d05.mbtiles --tile-format png
 ```
 
 * Supporte aussi `--mode gpkg` et `--mode parquet` (fusion reprojetée en `EPSG:4326` via `ogr2ogr`).

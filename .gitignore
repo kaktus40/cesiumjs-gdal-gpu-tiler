@@ -19,6 +19,7 @@
 /geoids/
 /documentation/
 /objectifs.txt
+/input/
 *.log
 
 # Binary geospatial & archive files

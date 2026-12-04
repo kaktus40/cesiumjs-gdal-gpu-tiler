@@ -4,18 +4,18 @@
 [![Release](https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/actions/workflows/release.yml/badge.svg)](https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/actions/workflows/release.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](Cargo.toml)
 
-A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tiling suite that converts any GDAL-readable **Digital Elevation Model (DEM)**, any OGR-readable **3D vector dataset**, any GDAL-readable **aerial/satellite orthoimagery** (GeoTIFF, COG, JPEG2000, Sentinel-2, NAIP, national ortho), and any OGR-readable **2D cadastral parcel dataset** into all four core CesiumJS layers:
+A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tiling suite that converts any GDAL-readable **Digital Elevation Model (DEM)**, any OGR-readable **3D vector dataset**, any GDAL-readable **aerial/satellite orthoimagery** (GeoTIFF, COG, JPEG2000, Sentinel-2, NAIP, national ortho), and any OGR-readable **2D/3D vector dataset** into CesiumJS-ready and Mapbox-compatible tile pyramids:
 
 1. **`cesium-tiler` — Core GPGPU Tiling Engine (`quantized-mesh-1.0`, OGC 3D Tiles 1.1 & Orthoimagery)** *(worldwide, provider-agnostic)*:
    - **`build`**: Converts DEMs into **CesiumJS `quantized-mesh-1.0`** terrain pyramids (GPU RTIN/LEB, 1D adaptive borders, oct-encoded normals ext 1, coastal + vector watermask ext 2, subtree availability ext 4, multi-resolution VRT, WGS84 geoid undulation, Morton Z-order streaming, crash-safe `--resume`).
    - **`build3dtiles`**: Converts 3D vector datasets into **OGC 3D Tiles 1.1** pyramids (`.glb` + `tileset.json` + external `z = 10` sub-tilesets, earcut with courtyard holes, hipped/gabled roofs, 3D lattice towers, bridges/dams/sports fields, zero-duplication `refine: "ADD"` multi-LOD, `EXT_mesh_features` + `EXT_structural_metadata`).
    - **`build-imagery`**: Converts orthoimagery rasters into **MBTiles 1.3 (`.mbtiles` / `.sqlite`)** or static **TMS directories** (`WebP` / `JPEG` / `PNG`, `EPSG:3857` Web Mercator or `EPSG:4326` Geodetic, direct spatial tile mosaic with per-thread LRU handles — zero VRT proxy-pool contention, premultiplied-alpha 2×2 box downsampling, constant-memory Morton streaming, crash-safe `--resume`).
-   - **`build-cadastre`**: Converts 2D parcel polygons (`PARCELLE.SHP`, GeoPackage, FlatGeobuf, GeoJSON...) into a **single cadastral SQLite/MBTiles archive** containing draped vector tiles (MVT boundaries, gzipped by default), an FTS5 full-text search index, and an R*Tree spatial index over WGS84 WKB geometries — or a static tile directory with `--format dir`.
+   - **`build-vector`**: Converts any OGR vector datasets (`.shp`, `.gpkg`, `.fgb`, `.geojson`, `.parquet`) into a **Mapbox-style vector tile pyramid** (`--tile-format mvt` `.pbf` MBTiles/dir, or `--tile-format png` styled transparent 256×256 RGBA raster tiles for 60 FPS CesiumJS draping) driven by a Mapbox/MapLibre GL Style v8 JSON (`--style style.json` with `sources`, `layers`, `minzoom`/`maxzoom`, `filter`, `paint`).
 2. **`cesium-export` — Standalone Zero-Dependency Static Pyramid Exporter** *(worldwide)*:
-   - Unpacks `.sqlite` / `.mbtiles` **terrain**, **3D Tiles 1.1**, **orthoimagery**, **cadastre**, or **offline geocoder** archives into physical `{z}/{x}/{y}.terrain` / `.glb` / `.webp|.jpg|.png` / `.pbf` files + `layer.json` / `tileset.json` / TMS `tilemapresource.xml` / WMTS `WMTSCapabilities.xml` / XYZ `tilejson.json` / `cadastre.json` / `geocoder.json` + ready-to-use Apache (`.htaccess`) and Nginx configs (**~42,000 tiles/s**). Imagery is **never transcoded** (WebP stays WebP). For cadastre/geocoder, the searchable SQLite DB is copied next to the tiles (`--no-db-copy` to skip); geocoders can also be dumped to PostGIS SQL (`--to-postgis`).
+   - Unpacks `.sqlite` / `.mbtiles` **terrain**, **3D Tiles 1.1**, **orthoimagery**, or **offline geocoder** archives into physical `{z}/{x}/{y}.terrain` / `.glb` / `.webp|.jpg|.png` files + `layer.json` / `tileset.json` / TMS `tilemapresource.xml` / WMTS `WMTSCapabilities.xml` / XYZ `tilejson.json` / `geocoder.json` + ready-to-use Apache (`.htaccess`) and Nginx configs (**~42,000 tiles/s**). Imagery is **never transcoded** (WebP stays WebP). Geocoders can also be exported to PostGIS SQL (`--to-postgis`) or MySQL/MariaDB SQL (`--to-mysql`).
    - **Zero external runtime dependencies** (statically bundles SQLite & pure-Rust gzip — **no GDAL, no system SQLite, no GPU required**; drop the single binary onto any bare production web server).
 3. **`cesium-viewer` — Standalone Test & Visualization HTTP/1.1 Server** *(worldwide)*:
-   - Dedicated testing & preview server with an embedded **CesiumJS 3D viewer** (`7,280 req/s`, HTTP/1.1 Keep-Alive + SQLite pool, simultaneous Terrain + repeatable named `--tiles3d NAME=PATH` sources + `--cadastre` MVT overlay + offline `--imagery` + custom `--wms-url` / `--wms-layer`). CesiumJS 1.145+ is embedded for `Cesium.MVTDataProvider`; parcel search, reverse geocoding, and draped highlighting are served from the cadastral SQLite DB.
+   - Dedicated testing & preview server with an embedded **CesiumJS 3D viewer** (`7,280 req/s`, HTTP/1.1 Keep-Alive + SQLite pool, simultaneous Terrain + repeatable named `--tiles3d NAME=PATH` sources + offline `--imagery` + `--geocoder` address search + custom `--wms-url` / `--wms-layer`).
    - Completely isolated from `cesium-tiler` with **zero GDAL and zero external SQLite dependencies**.
 4. **`cesium-ign-downloader` — Optional France / IGN Geoplateforme Companion Downloader** *(France-specific)*:
    - Native Rust client for the official French IGN Geoplateforme Atom (`gpf_dl`) API (`https://data.geopf.fr/telechargement/`), supporting BD ORTHO®, RGE ALTI®, BD ALTI®, BD TOPO® (layer-by-layer GeoParquet/FlatGeoBuf with exact sizes), BD PARCELLAIRE® / Parcellaire Express (PCI), LiDAR HD, and PLAN IGN.
@@ -118,7 +118,7 @@ Reproducible native-binary comparison ([`bench/benchmark_terrain.sh`](bench/benc
 ./cesium-export -i demo.sqlite -o ./www_terrain --web-config
 ```
 
-### 3. Production Example (Complete 4-Layer Offline Stack: Terrain + 3D Tiles + Imagery + Cadastre)
+### 3. Production Example (Complete Offline Stack: Terrain + 3D Tiles + Imagery + Styled Vector Overlay)
 ```bash
 # 1. Terrain pyramid (auto-loads ./cesium-tiler.toml; CLI flags override file settings for this run)
 ./cesium-tiler build \
@@ -141,18 +141,20 @@ Reproducible native-binary comparison ([`bench/benchmark_terrain.sh`](bench/benc
   -o ./output/imagery.mbtiles \
   --tile-format webp --quality 82 --max-zoom 18
 
-# 4. Cadastral parcels (2D polygons -> draped MVT + FTS5/R*Tree search DB)
-./cesium-tiler build-cadastre \
-  -i ./data/PARCELLE.SHP \
-  -o ./output/cadastre.sqlite \
-  --max-zoom 14 --gzip
+# 4. Vector pyramid (Mapbox GL Style v8 JSON -> styled RGBA .webp [default], .png, or MVT .pbf)
+./cesium-tiler build-vector \
+  --style ./style.json \
+  -o ./output/vectors.mbtiles \
+  --tile-format webp \
+  --min-zoom 8 --max-zoom 14
 
-# 5. Preview all 4 layers locally (100% offline capable!)
-#    --tiles3d is repeatable and named; --cadastre adds the draped MVT layer + parcel search.
+# 5. Preview locally (100% offline capable!)
+#    --tiles3d and --imagery are repeatable (PATH or NAME=PATH); extra --imagery layers drape on top.
 ./cesium-viewer ./output/terrain.sqlite \
   --tiles3d batiments=./output/buildings_3dtiles.sqlite \
-  --imagery ./output/imagery.mbtiles \
-  --cadastre ./output/cadastre.sqlite
+  --imagery ortho=./output/imagery.mbtiles \
+  --imagery vectors=./output/vectors.mbtiles \
+  --geocoder ./output/addresses.sqlite
 
 # 6. Export any archive to static Apache/Nginx files on any bare web server (no GDAL, no SQLite needed)
 ./cesium-export -i ./output/terrain.sqlite -o /var/www/terrain --web-config --resume
@@ -161,8 +163,6 @@ Reproducible native-binary comparison ([`bench/benchmark_terrain.sh`](bench/benc
 ./cesium-export -i ./output/imagery.mbtiles -o /var/www/imagery_wmts \
   --service wmts --wmts-base-url https://example.com/imagery --web-config
 # -> XYZ tiles + WMTSCapabilities.xml (RESTful ResourceURL)
-./cesium-export -i ./output/cadastre.sqlite -o /var/www/cadastre --web-config --resume
-# -> {z}/{x}/{y}.pbf + cadastre.json + cadastre.sqlite (search DB) + .htaccess / nginx_cadastre.conf
 ./cesium-export -i ./output/addresses.sqlite -o /var/www/geocoder \
   --to-postgis /var/www/geocoder/addresses_postgis.sql --web-config
 # -> geocoder.json + addresses.sqlite (copy) + PostGIS SQL dump
@@ -274,7 +274,7 @@ Applies to `build`, `build3dtiles` (`workers`), and `export` (`workers`).
 | `tiles3d.vertical_shift` | `--vertical-shift <METERS>` | `0.0` | Constant vertical offset added to all 3D objects. |
 | `tiles3d.gzip` | `--no-gzip` / `--gzip` | `true` | Gzip-compresses `.glb` tiles and external `sub/*.json` tilesets (~3× smaller archives). |
 | `tiles3d.buildings_only` | `--buildings-only` / `--include-extra` | `false` | When `true`, only extrudes buildings and tanks (skips 3D lattice towers/pylons, bridges/dams, and sports fields for smaller/faster builds). |
-| *(CLI only)* | `--dem <PATH>` | none | Optional DEM source used to drape 2D layers without Z coordinates (e.g. `zone_de_vegetation`, sports fields, cadastre): accepts any GDAL raster/VRT **or** a `quantized-mesh` `.sqlite` / `.mbtiles` terrain pyramid built by `cesium-tiler build`. |
+| *(CLI only)* | `--dem <PATH>` | none | Optional DEM source used to drape 2D layers without Z coordinates (e.g. `zone_de_vegetation`, sports fields): accepts any GDAL raster/VRT **or** a `quantized-mesh` `.sqlite` / `.mbtiles` terrain pyramid built by `cesium-tiler build`. |
 
 ---
 
@@ -304,26 +304,48 @@ Applies to `build`, `build3dtiles` (`workers`), and `export` (`workers`).
 
 ---
 
-### Cadastral Parcels (`cesium-tiler build-cadastre`)
+### Mapbox-Style Vector Pyramids (`cesium-tiler build-vector`)
 
-Produces a **single self-contained archive** (or a directory with `--format dir`) that serves three purposes at once: draped MVT vector tiles for CesiumJS, a searchable parcel table, and a reverse-geocoding spatial index. The input is a 2D parcel polygon layer (typically **Parcellaire Express / PCI `PARCELLE.SHP`**, but also GeoPackage, FlatGeobuf or GeoJSON). Attributes are auto-mapped from common French schemas (`IDU`, `NUMERO`, `SECTION`, `FEUILLE`, `CODE_DEP`, `CODE_COM`, `NOM_COM`).
+Converts any OGR-readable vector datasets (`.shp`, `.gpkg`, `.fgb`, `.geojson`, `.parquet`) into a **Mapbox-style vector tile pyramid** (`--tile-format mvt` `.pbf` MBTiles/directory) or a **styled transparent 256×256 RGBA PNG pyramid** (`--tile-format png`) ready for `cesium-viewer --imagery` or `cesium-export`.
 
 | CLI Flag | Default | Implications & Tuning Guidance |
 |---|---|---|
-| `-i, --input <PATH>...` | *(required)* | One or more parcel vector files or directories, searched recursively. Input geometries are reprojected to `EPSG:4326` on the fly. |
-| `-o, --output <PATH>` | `[paths].output_dir/cadastre.*` | `.sqlite` / `.mbtiles` for `--format sqlite` (recommended, single file); a directory for `--format dir`. |
-| `--format <sqlite\|dir>` | auto | `sqlite` writes the MBTiles-compatible search DB + embedded MVT tiles; `dir` writes the DB plus static `{z}/{x}/{y}.pbf` files. |
+| `-i, --input <PATH>...` | optional with `--style` | One or more vector files or directories, searched recursively and reprojected to `EPSG:4326` / WebMercator on the fly. |
+| `--style <STYLE.json>` | none | Mapbox/MapLibre GL Style v8 JSON (`version`, `name`, `sources`, `layers` with `type`: `fill`/`line`/`circle`, `source-layer`, `minzoom`/`maxzoom`, `filter`, and `paint`). |
+| `-o, --output <PATH>` | `[paths].output_dir/vector.*` | `.mbtiles`/`.sqlite` for `--format sqlite` (default); a directory for `--format dir`. |
+| `--format <sqlite\|dir>` | auto | `sqlite` writes an MBTiles container (`tiles` + `metadata` including `vector_layers` TileJSON and embedded `style`); `dir` writes `{z}/{x}/{y}.{pbf\|png}`. |
+| `--tile-format <webp\|png\|mvt>` | `webp` | `webp` (smallest footprint) and `png` pre-render transparent 256×256 RGBA tiles from the Mapbox `paint`/`layout` rules; `mvt` encodes Mapbox Vector Tiles v2.1 (points, lines, polygons). |
+| `--layer <NAME>` | `"features"` | Default `source-layer` name when `--style` is not provided. |
 | `--bbox <W,S,E,N>` | full extent | Geographic clip in EPSG:4326 degrees, e.g. `--bbox 2.25,48.80,2.40,48.95`. |
-| `--min-zoom <Z>` / `--max-zoom <Z>` | `12` / `14` | MVT zoom range. Source MBTiles use **TMS** rows; `cesium-viewer` and `cesium-export` flip them to **XYZ** for Cesium. |
-| `--simplification <F>` | `1.0` | Tile-space vertex deduplication/simplification threshold in `0..=4096` MVT units; higher values drop more micro-segments. |
+| `--min-zoom <Z>` / `--max-zoom <Z>` | `8` / `14` | Pyramid zoom range. |
+| `--simplification <F>` | `1.0` | Tile-space vertex deduplication/simplification threshold in `0..=4096` MVT units. |
 | `--max-tile-size <BYTES>` | `2000000` | Encoded MVT tile size cap in bytes. |
-| `--gzip` / `--no-gzip` | `true` | Gzip-compresses each `.pbf` tile via `libdeflate` (`Content-Encoding: gzip`). Keep enabled for production; server and exporter handle both. |
-| `--no-tiles` | `false` | Build only the search DB (FTS5 + R*Tree) without MVT generation — useful for an attribute-only search service. |
-| `--adresses-ban <PARQUET>` | none | Optional BDTOPO `adresse_ban.parquet` (`parcelles_cadastrales` + `adresse_ban`) used to populate parcel `address` values. |
-| `--adresse-premium-root <DIR>` | none | Optional ADRESSE-PREMIUM extract directory (`A_ADR-PARC/Lien_Adresse-Parcelle_*.shp`) paired with `--adresses-ban`. |
-| `--workers <N>` | config `workers` | Rayon worker threads for parallel MVT clipping, Protobuf encoding, and `libdeflate` compression. |
+| `--gzip` / `--no-gzip` | `true` | Gzip-compresses `.pbf` MVT tiles via `libdeflate` (`Content-Encoding: gzip`). |
+| `--attributes <A,B,...>` | all (max 16) | Comma-separated attribute allowlist to include in MVT tiles. |
+| `--workers <N>` | config `workers` | Rayon worker threads for parallel clipping, encoding/rendering, and compression. |
 
-The output DB exposes `parcelles` (WKB `EPSG:4326` geometry + attributes + optional `address` + area), FTS5 (`parcelles_fts`, `parcelles_trgm`) for `IDU`/number/section/commune/address lookups, an R*Tree index for point-in-polygon / bbox reverse lookup, and MBTiles `tiles` / `metadata` tables (`cesium_profile=cadastre`, `feature_id=idu`, `bounds`, `count`). Boundaries are clipped and encoded in a **single pass** per input shapefile using a pure-Rust multi-threaded MVT v2.1 encoder (`rayon` + `libdeflate`, no GDAL MVT driver and no temporary FlatGeobuf/SQLite intermediate) and draped by `cesium-viewer` with `heightReference: CLAMP_TO_TERRAIN`.
+Example `style.json` (Mapbox GL Style v8 subset):
+```json
+{
+  "version": 8,
+  "name": "France Vector Layers",
+  "sources": {
+    "bdtopo": { "type": "vector", "tiles": ["./data/routes.fgb", "./data/hydro.shp"] }
+  },
+  "layers": [
+    {
+      "id": "major-roads",
+      "type": "line",
+      "source": "bdtopo",
+      "source-layer": "routes",
+      "minzoom": 8,
+      "maxzoom": 14,
+      "filter": ["in", "nature", "Autoroute", "Nationale"],
+      "paint": { "line-color": "#f59e0b", "line-width": 2.0, "line-opacity": 0.9 }
+    }
+  ]
+}
+```
 
 ---
 
@@ -335,7 +357,6 @@ The output DB exposes `parcelles` (WKB `EPSG:4326` geometry + attributes + optio
 |---|---|---|---|
 | *(CLI only)* | `<PATH>` | *(required)* | Terrain directory or `.sqlite` / `.mbtiles` archive to serve at `/tiles/`. |
 | `server.tiles3d` (repeatable line) | `--tiles3d NAME=PATH` (repeatable) | none | Optional OGC 3D Tiles 1.1 directory or `.sqlite` archive served simultaneously at `/tiles3d/{name}/tileset.json`. The CLI accepts a plain `PATH` (name = file/directory stem) or an explicit `NAME=PATH`; names must be unique. Multiple sources (e.g. buildings + other 3D Tiles) get independent viewer toggles. |
-| `server.cadastre` | `--cadastre <PATH>` | none | Cadastral SQLite DB from `build-cadastre`. Enables the draped MVT layer served at `/cadastre/tiles/{z}/{x}/{y}.pbf` and the parcel API `/api/parcelle/search`, `/api/parcelle/reverse`, `/api/parcelle/detail`. |
 | `server.imagery` | `--imagery <PATH>` | `""` | Optional local offline orthoimagery MBTiles/SQLite archive or TMS directory served at `/imagery/` and automatically selected as the default CesiumJS basemap. |
 | *(CLI only)* | `--geocoder <PATH>` | none | Optional offline address SQLite DB (`format=cesium-geocoder`, built by [`script/geocoder`](script/README.md)). Enables the viewer search bar (`/api/geocode`) and click-to-address reverse lookup (`/api/reverse`). |
 | *(CLI only)* | `-c, --config <PATH>` / `--no-config` | `./cesium-tiler.toml` (auto) | Load a specific `cesium-tiler.toml` or ignore `./cesium-tiler.toml`. |
@@ -344,35 +365,30 @@ The output DB exposes `parcelles` (WKB `EPSG:4326` geometry + attributes + optio
 | `server.wms_url` | `--wms-url <URL>` | `""` | Custom WMS base imagery endpoint added to the embedded CesiumJS viewer (default viewer provides global EOX Sentinel-2, Esri World Imagery, and OpenStreetMap). |
 | `server.wms_layer` | `--wms-layer <LAYER>` | `""` | WMS layer name paired with `wms_url`. |
 
-The browser reads `/viewer-config.json` (`terrain`, `tilesets3d`, `cadastre`, imagery/WMS settings). The embedded viewer bundles **CesiumJS 1.145+** because `Cesium.MVTDataProvider` is required for vector tiles; parcels are rendered as ground-clamped boundaries (`heightReference: CLAMP_TO_TERRAIN`) and can be searched by IDU/commune or picked by clicking the map. `window.cesiumViewer` is exposed for automation/debugging.
+The browser reads `/viewer-config.json` (`terrain`, `tilesets3d`, imagery/WMS settings, `hasGeocoder`). `window.cesiumViewer` is exposed for automation/debugging.
 
 ---
 
 ### Standalone Exporter (`cesium-export`) — Zero GDAL / Zero System SQLite
 
-`cesium-export` unpacks any terrain (`quantized-mesh-1.0`), OGC 3D Tiles 1.1, orthoimagery MBTiles 1.3, cadastral MBTiles, or offline geocoder `.sqlite`/`.mbtiles` archive into physical static files on any bare machine (no GDAL, no SQLite, no GPU required):
+`cesium-export` unpacks any terrain (`quantized-mesh-1.0`), OGC 3D Tiles 1.1, orthoimagery MBTiles 1.3, or offline geocoder `.sqlite`/`.mbtiles` archive into physical static files on any bare machine (no GDAL, no SQLite, no GPU required):
 
 | CLI Flag | Default | Implications & Tuning Guidance |
 |---|---|---|
-| `-i, --input <SQLITE>` | *(required)* | Input `.sqlite` / `.mbtiles` archive (auto-detects terrain, 3D Tiles 1.1, WebP/JPEG/PNG imagery, `cesium_profile=cadastre`, or `format=cesium-geocoder`). |
-| `-o, --output <DIR>` | *(required)* | Destination folder for `{z}/{x}/{y}.{terrain\|glb\|webp\|jpg\|png\|pbf}` + `layer.json` / `tileset.json` / `tilemapresource.xml` / `WMTSCapabilities.xml` / `tilejson.json` / `cadastre.json` / `geocoder.json`. |
+| `-i, --input <SQLITE>` | *(required)* | Input `.sqlite` / `.mbtiles` archive (auto-detects terrain, 3D Tiles 1.1, WebP/JPEG/PNG imagery, or `format=cesium-geocoder`). |
+| `-o, --output <DIR>` | *(required)* | Destination folder for `{z}/{x}/{y}.{terrain\|glb\|webp\|jpg\|png}` + `layer.json` / `tileset.json` / `tilemapresource.xml` / `WMTSCapabilities.xml` / `tilejson.json` / `geocoder.json`. |
 | `--min-zoom <Z>` / `--max-zoom <Z>` | all | Optional zoom range filter (e.g. export only `z = 0..14` for a preview server). |
-| `--gunzip` | `false` | Decompress gzipped terrain/3D Tiles/MVT during export (ignored for imagery; increases terrain disk usage ~3×). MVT tiles served gzipped keep `Content-Encoding: gzip` in the generated web configs unless this flag is used. |
+| `--gunzip` | `false` | Decompress gzipped terrain/3D Tiles during export (ignored for imagery; increases terrain disk usage ~3×). |
 | `--service tms\|wmts\|xyz` | `tms` | Imagery only. **TMS** keeps the MBTiles bottom-up rows and writes a complete `tilemapresource.xml` (`global-mercator`/`global-geodetic`, `Origin`, `TileSets`) — the Cesium-ready default. **WMTS** flips to top-down rows and writes `WMTSCapabilities.xml` with RESTful `ResourceURL` templates. **XYZ** flips to top-down rows and writes `tilejson.json` for `UrlTemplateImageryProvider`. |
 | `--wmts-base-url <URL>` | `.` | Public base URL written into the WMTS `GetCapabilities` / `ResourceURL` (use the final HTTPS URL behind your reverse proxy). |
 | `--to-postgis <FILE.sql>` | — | For `cesium-geocoder` archives: write a standalone PostGIS dump (`geometry(Point,4326)` + GiST + `tsvector`/GIN + `COPY ... FROM STDIN`). |
-| `--to-postgis-cadastre <FILE.sql>` | — | For `cesium-cadastre` archives: write a standalone PostGIS dump (`parcelles` with `GEOMETRY` SRID 4326 + GiST + GIN). |
 | `--to-mysql <FILE.sql[.gz]>` | — | For `cesium-geocoder` archives: write a MySQL 8+ / MariaDB 10.6+ SQL dump (`POINT` SRID 4326 + `SPATIAL` + `FULLTEXT`), auto-gzipped if ending in `.gz`. |
-| `--to-mysql-cadastre <FILE.sql[.gz]>` | — | For `cesium-cadastre` archives: write a MySQL 8+ / MariaDB 10.6+ SQL dump (`GEOMETRY` SRID 4326 + `SPATIAL` + `FULLTEXT`), auto-gzipped if ending in `.gz`. |
-| `--to-mysql-cadastre-tsv <DIR>` | — | For `cesium-cadastre` archives: write `parcelles.tsv` + `load_parcelles.sql` for fast `LOAD DATA LOCAL INFILE` bulk import into MySQL/MariaDB. |
-| `--web-config` | `false` | Writes ready-to-use Apache (`.htaccess`) and Nginx (`nginx_terrain.conf` / `nginx_3dtiles.conf` / `nginx_imagery.conf` / `nginx_cadastre.conf` / `nginx_geocoder.conf`) configs in the output directory. |
+| `--web-config` | `false` | Writes ready-to-use Apache (`.htaccess`) and Nginx (`nginx_terrain.conf` / `nginx_3dtiles.conf` / `nginx_imagery.conf` / `nginx_geocoder.conf`) configs in the output directory. |
 | `--workers <N>` | `cores - 2` | Parallel filesystem writer threads (~40,000 tiles/s on NVMe). |
 | `--resume` | `false` | Skips tiles that already exist on disk (safe resume after `Ctrl-C`). |
-| `--no-db-copy` | `false` | For cadastre/geocoder: skip copying the searchable SQLite DB (`cadastre.sqlite` / `addresses.sqlite`, FTS5/R*Tree) next to the exported tiles. |
+| `--no-db-copy` | `false` | For geocoder: skip copying `addresses.sqlite` next to `geocoder.json`. |
 
 Imagery is **never transcoded**: the MIME type and file extension always come from `metadata.format`, so a WebP pyramid stays WebP in `tilemapresource.xml`, `WMTSCapabilities.xml`, and `tilejson.json`. To obtain JPEG, build the pyramid with `build-imagery --tile-format jpeg`.
-
-For cadastral archives the exporter converts the source **TMS** rows to Cesium's **XYZ** scheme (`{z}/{x}/{y}.pbf`), writes a `cadastre.json` manifest (`featureId: idu`, bounds, zoom range, tile schemes), and copies the search DB so the export is self-contained. Serve `.pbf` as `application/vnd.mapbox-vector-tile`; the generated configs already do this.
 
 For geocoder archives the exporter writes `geocoder.json` (count, bounds, source metadata), copies `addresses.sqlite` unless `--no-db-copy`, and can emit a PostGIS SQL dump with `--to-postgis` or MySQL/MariaDB SQL with `--to-mysql`. The PostGIS table uses WGS84 points (`SRID=4326`), a GiST spatial index and a French `tsvector` GIN index equivalent to the SQLite FTS5 index.
 
@@ -383,7 +399,7 @@ For geocoder archives the exporter writes `geocoder.json` (count, bounds, source
 | Subcommand | Key Flags | Purpose |
 |---|---|---|
 | **`cesium-tiler init`** | `-o <PATH>`, `--profile <workstation\|balanced\|dedicated>`, `-y/--non-interactive` | Inspects host hardware (CPU, RAM, GPUs, disk, geoids) and interactively generates a didactic `cesium-tiler.toml`. |
-| **`cesium-tiler build-cadastre`** | `-i <SHP\|GPKG\|FGB...>`, `-o <SQLITE>`, `--bbox`, `--min-zoom/--max-zoom`, `--simplification`, `--no-tiles`, `--adresses-ban`, `--adresse-premium-root`, `--format`, `--gzip/--no-gzip` | Builds the draped cadastral MVT pyramid + FTS5/R*Tree search DB (see dedicated section above). |
+| **`cesium-tiler build-vector`** | `-i <SHP\|GPKG\|FGB...>`, `--style <STYLE.json>`, `-o <MBTILES>`, `--tile-format <mvt\|png>`, `--layer`, `--bbox`, `--min-zoom/--max-zoom`, `--simplification`, `--attributes`, `--format`, `--gzip/--no-gzip` | Builds a Mapbox-style MVT or styled PNG vector pyramid (see dedicated section above). |
 | **`cesium-tiler inspect`** | `<FILE \| SQLITE>`, `--tile z/x/y` | Decodes a `.terrain` file (or SQLite entry) and prints ECEF header, height range, Horizon Occlusion Point, vertex/triangle counts, normals, watermask, and Extension 4 metadata. |
 | **`cesium-tiler repair-roots`** | `<SQLITE>` | Repairs low-zoom (`z <= 5`) root tiles in-place (< 1 s) for legacy archives so CesiumJS 3D mode renders the globe immediately. |
 | **`cesium-tiler generate-test-dem`** | `-o <TIF>`, `--west/--south/--east/--north`, `--width/--height` | Generates a synthetic alpine GeoTIFF DEM for zero-download testing and benchmarking. |
@@ -433,7 +449,7 @@ The `script/` folder provides **optional** Rust companion tools that complement 
 | **`enrich-3dtiles-rnb`** | Enriches 3D Tiles buildings using BD TOPO 2026 (`batiment.parquet`, RNB IDs, `lien_adresse_vers_bdtopo.parquet`, plus optional `--geocoder` spatial fallback) in a single pass | `enrich-3dtiles-rnb -i output/buildings.sqlite --batiment batiment.parquet` |
 | **`enrich-3dtiles-premium`** | Enriches 3D Tiles buildings using explicit IGN `ADRESSE-PREMIUM` link tables (`A_ADR-PARC`, `B_ADR-BATI`, `C_BATI-PARC`) | `enrich-3dtiles-premium -i output/buildings.sqlite --adresses-ban ...` |
 | **`audit-archives`** | Inspects `.sqlite` / `.mbtiles` archives (auto-detects profile, zoom pyramid, empty tiles, GLB property coverage, optional `--verify-magic` & `--deep`) | `audit-archives -i output/*.sqlite --verify-magic` |
-| **`prep-parcellaire`** | Consolidates/filters departmental `PARCELLAIRE-EXPRESS` shapefiles (`--mode symlinks`, `gpkg`, or `parquet`) for `cesium-tiler build-cadastre` | `prep-parcellaire -i .../extrait -o output/parc_d05 --dept 05` |
+| **`prep-parcellaire`** | Consolidates/filters departmental `PARCELLAIRE-EXPRESS` shapefiles (`--mode symlinks`, `gpkg`, or `parquet`) for `cesium-tiler build-vector` / `build-geocoder` | `prep-parcellaire -i .../extrait -o output/parc_d05 --dept 05` |
 
 See **[script/README.md](script/README.md)** for compilation instructions, full CLI flags, and end-to-end examples.
 

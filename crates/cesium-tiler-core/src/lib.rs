@@ -22,7 +22,6 @@
 //! - **Geodesy & Tiling**: [`tiling`], [`ellipsoid`], [`geoid`].
 //! - **I/O & Storage**: [`vrt`], [`gdal_io`], [`storage`], [`checkpoint`], [`gzip_fast`], [`progress`].
 
-pub mod cadastre;
 pub mod checkpoint;
 pub mod ellipsoid;
 pub mod gdal_io;
@@ -41,12 +40,12 @@ pub mod storage;
 pub mod tiles3d;
 mod tiles3d_fast_io;
 pub mod tiling;
+pub mod vector_pyramid;
 pub mod vrt;
 pub mod watermask_vec;
 
 /// Curated top-level imports for library users (`use cesium_tiler_core::prelude::*;`).
 pub mod prelude {
-    pub use crate::cadastre::{build_cadastre, CadastreConfig, CadastreStats};
     pub use crate::gdal_io::{
         create_synthetic_dem_geotiff, gdal_version_summary, VerticalDatumMode,
     };
@@ -68,6 +67,9 @@ pub mod prelude {
     };
     pub use crate::tiles3d::{build_3dtiles_pyramid, Tiles3dConfig, Tiles3dStats, VectorFieldMap};
     pub use crate::tiling::{GeoBounds, TileCoord};
+    pub use crate::vector_pyramid::{
+        build_vector_pyramid, VectorPyramidConfig, VectorPyramidStats, VectorTileFormat,
+    };
     pub use crate::vrt::{prepare_systematic_imagery_vrt, prepare_systematic_vrt, PreparedVrt};
     pub use crate::watermask_vec::SpatialWaterIndex;
 }

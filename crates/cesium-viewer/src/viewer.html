@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>TIN Quantized-Mesh, 3D Tiles &amp; Cadastre — CesiumJS Viewer</title>
+  <link rel="icon" href="data:," />
+  <title>TIN Quantized-Mesh &amp; 3D Tiles — CesiumJS Viewer</title>
   <script src="https://cesium.com/downloads/cesiumjs/releases/1.145/Build/Cesium/Cesium.js"></script>
   <link href="https://cesium.com/downloads/cesiumjs/releases/1.145/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
   <style>
@@ -75,10 +76,6 @@
       <div class="section-title">Vector layers</div>
       <div class="row" id="layerButtons"></div>
     </div>
-    <div id="parcelBox" class="searchBox">
-      <input id="parcelInput" type="search" autocomplete="off" placeholder="Search a parcel (IDU, section, number…)" />
-      <div id="parcelList" class="searchList"></div>
-    </div>
     <div id="geoBox" class="searchBox">
       <input id="geoInput" type="search" autocomplete="off" placeholder="Search an address (offline)…" />
       <div id="geoList" class="searchList"></div>
@@ -92,14 +89,12 @@
       const imgSelect = document.getElementById("imagerySelect");
 
       let customWms = null;
-      let localImagery = null;
+      let localImageries = [];
       let hasGeocoder = false;
-      let cadastreCfg = null;
       let tilesets3d = [];
       try {
         const cfg = await (await fetch("/viewer-config.json")).json();
         hasGeocoder = !!(cfg && cfg.hasGeocoder);
-        cadastreCfg = (cfg && cfg.cadastre) ? cfg.cadastre : null;
         tilesets3d = (cfg && Array.isArray(cfg.tilesets3d)) ? cfg.tilesets3d : [];
         if (cfg && cfg.wmsUrl && cfg.wmsLayer) {
           customWms = cfg;
@@ -109,32 +104,39 @@
           imgSelect.insertBefore(opt, imgSelect.firstChild);
           imgSelect.value = "custom_wms";
         }
-        if (cfg && cfg.localImagery) {
-          localImagery = cfg.localImagery;
+        localImageries = (cfg && Array.isArray(cfg.localImageries) && cfg.localImageries.length)
+          ? cfg.localImageries
+          : (cfg && cfg.localImagery ? [{ name: "Local Offline Imagery", ...cfg.localImagery }] : []);
+        if (localImageries.length > 0) {
+          const base = localImageries[0];
           const opt = document.createElement("option");
           opt.value = "local_imagery";
-          opt.textContent = `Local Offline Imagery (${localImagery.projection}, z${localImagery.minzoom}..${localImagery.maxzoom})`;
+          opt.textContent = `${base.name || "Local Offline Imagery"} (${base.projection}, z${base.minzoom}..${base.maxzoom})`;
           imgSelect.insertBefore(opt, imgSelect.firstChild);
           imgSelect.value = "local_imagery";
         }
       } catch (_) {}
 
+      function createLocalImageryProvider(info) {
+        const scheme = info.projection === "EPSG:4326"
+          ? new Cesium.GeographicTilingScheme()
+          : new Cesium.WebMercatorTilingScheme();
+        const b = info.bounds;
+        return new Cesium.UrlTemplateImageryProvider({
+          url: info.url,
+          tilingScheme: scheme,
+          minimumLevel: info.minzoom,
+          maximumLevel: info.maxzoom,
+          tileWidth: info.tileSize || 256,
+          tileHeight: info.tileSize || 256,
+          rectangle: Cesium.Rectangle.fromDegrees(b[0], b[1], b[2], b[3]),
+          credit: info.name || "Local Offline Imagery",
+        });
+      }
+
       function createImageryProvider(key) {
-        if (key === "local_imagery" && localImagery) {
-          const scheme = localImagery.projection === "EPSG:4326"
-            ? new Cesium.GeographicTilingScheme()
-            : new Cesium.WebMercatorTilingScheme();
-          const b = localImagery.bounds;
-          return new Cesium.UrlTemplateImageryProvider({
-            url: localImagery.url,
-            tilingScheme: scheme,
-            minimumLevel: localImagery.minzoom,
-            maximumLevel: localImagery.maxzoom,
-            tileWidth: localImagery.tileSize || 256,
-            tileHeight: localImagery.tileSize || 256,
-            rectangle: Cesium.Rectangle.fromDegrees(b[0], b[1], b[2], b[3]),
-            credit: "Local Offline Imagery",
-          });
+        if (key === "local_imagery" && localImageries.length > 0) {
+          return createLocalImageryProvider(localImageries[0]);
         }
         if (key === "custom_wms" && customWms) {
           return new Cesium.WebMapServiceImageryProvider({
@@ -160,6 +162,11 @@
         return new Cesium.OpenStreetMapImageryProvider({ url: "https://tile.openstreetmap.org/" });
       }
 
+      if (Cesium.RequestScheduler) {
+        Cesium.RequestScheduler.maximumRequests = 12;
+        Cesium.RequestScheduler.maximumRequestsPerServer = 6;
+      }
+
       const viewer = new Cesium.Viewer("cesiumContainer", {
         baseLayer: new Cesium.ImageryLayer(createImageryProvider(imgSelect.value)),
         baseLayerPicker: false, geocoder: false, timeline: false, animation: false,
@@ -169,8 +176,10 @@
       window.cesiumViewer = viewer;
 
       imgSelect.onchange = (ev) => {
-        viewer.imageryLayers.removeAll();
-        viewer.imageryLayers.addImageryProvider(createImageryProvider(ev.target.value));
+        if (viewer.imageryLayers.length > 0) {
+          viewer.imageryLayers.remove(viewer.imageryLayers.get(0), true);
+        }
+        viewer.imageryLayers.add(new Cesium.ImageryLayer(createImageryProvider(ev.target.value)), 0);
       };
 
       document.getElementById("exagSelect").onchange = (ev) => {
@@ -196,8 +205,11 @@
         const mm = String(Math.floor((utcHour % 1) * 60)).padStart(2, "0");
         viewer.clock.currentTime = Cesium.JulianDate.fromIso8601(`2025-07-15T${hh}:${mm}:00Z`);
 
+        const viewRect = (w < -20 && e > 20)
+          ? Cesium.Rectangle.fromDegrees(-5.2, 41.3, 9.6, 51.1)
+          : Cesium.Rectangle.fromDegrees(w, s, e, n);
         rect = Cesium.Rectangle.fromDegrees(w, s, e, n);
-        viewer.camera.flyTo({ destination: rect, duration: 1.5 });
+        viewer.camera.flyTo({ destination: viewRect, duration: 1.5 });
         const metaTxt = layer.metadataAvailability ? ` | ext4=${layer.metadataAvailability}` : "";
         extInfo.push(`Zoom ${layer.minzoom}..${layer.maxzoom} | ${layer.projection} | ext: ${exts.join(", ") || "none"}${metaTxt}`);
         statusEl.textContent = extInfo[0];
@@ -225,6 +237,14 @@
         return btn;
       }
 
+      // Additional --imagery overlays (e.g. transparent cadastre/admin PNG pyramid)
+      for (const info of localImageries.slice(1)) {
+        const layer = viewer.imageryLayers.addImageryProvider(createLocalImageryProvider(info));
+        registerLayerButton(info.name || "Overlay", true, (on) => {
+          layer.show = on;
+        });
+      }
+
       // Optional OGC 3D Tiles 1.1 overlays (buildings, etc.), one per named source.
       if (tilesets3d.length === 0) {
         try {
@@ -232,57 +252,59 @@
           if (probe.ok) tilesets3d = [{ name: "3D Tiles", url: "/tiles3d/tileset.json" }];
         } catch (_) {}
       }
-      for (const src of tilesets3d) {
-        try {
-          const tileset = await Cesium.Cesium3DTileset.fromUrl(src.url, { maximumScreenSpaceError: 16 });
-          viewer.scene.primitives.add(tileset);
-          registerLayerButton(src.name, true, (on) => { tileset.show = on; });
-          extInfo.push(`3D Tiles [${src.name}]`);
-        } catch (err) {
-          console.warn(`3D Tiles [${src.name}] failed`, err);
+      const DETAIL_MIN_ZOOM = 11;
+      const estimateCameraZoom = () => {
+        const carto = viewer.camera.positionCartographic;
+        if (!carto) return 0;
+        const cosLat = Math.max(0.2, Math.cos(carto.latitude));
+        const spanM = Math.max(1.0, carto.height * 1.15);
+        return Math.max(0, Math.floor(Math.log2((40_075_017 * cosLat) / spanM)));
+      };
+      const detailControllers = [];
+      const syncDetailLayers = async () => {
+        const z = estimateCameraZoom();
+        for (const ctrl of detailControllers) {
+          await ctrl.apply(z);
         }
+      };
+      viewer.camera.moveEnd.addEventListener(() => { syncDetailLayers(); });
+
+      const perTilesetCacheBytes = 128 * 1024 * 1024;
+      for (let i = 0; i < tilesets3d.length; i++) {
+        const src = tilesets3d[i];
+        const initialWant = tilesets3d.length <= 2 || i === 0 || src.name.toLowerCase().includes("batiment");
+        let wantShow = initialWant;
+        let loadedTileset = null;
+        let loading = false;
+        const applyState = async (z) => {
+          const effective = wantShow && z >= DETAIL_MIN_ZOOM;
+          if (effective && !loadedTileset && !loading) {
+            loading = true;
+            try {
+              loadedTileset = await Cesium.Cesium3DTileset.fromUrl(src.url, {
+                maximumScreenSpaceError: 16,
+                cacheBytes: perTilesetCacheBytes,
+                maximumCacheOverflowBytes: 32 * 1024 * 1024,
+                preloadWhenHidden: false,
+              });
+              viewer.scene.primitives.add(loadedTileset);
+            } catch (err) {
+              console.warn(`3D Tiles [${src.name}] failed`, err);
+            } finally {
+              loading = false;
+            }
+          }
+          if (loadedTileset) loadedTileset.show = effective;
+        };
+        detailControllers.push({ apply: applyState });
+        registerLayerButton(src.name, initialWant, async (on) => {
+          wantShow = on;
+          await syncDetailLayers();
+        });
+        extInfo.push(`3D Tiles [${src.name}]`);
       }
 
-      // Optional draped cadastral MVT (Mapbox Vector Tiles) provider.
-      let cadastreProvider = null;
-      let cadastreShow = true;
-      if (cadastreCfg && Cesium.MVTDataProvider) {
-        try {
-          const b = cadastreCfg.bounds || [-180, -85, 180, 85];
-          cadastreProvider = await Cesium.MVTDataProvider.fromUrl(cadastreCfg.url, {
-            minZoom: cadastreCfg.minzoom ?? 0,
-            maxZoom: cadastreCfg.maxzoom ?? 14,
-            extent: Cesium.Rectangle.fromDegrees(b[0], b[1], b[2], b[3]),
-            featureIdProperty: cadastreCfg.featureId || "idu",
-            heightReference: Cesium.HeightReference.CLAMP_TO_TERRAIN,
-            scene: viewer.scene,
-          });
-          viewer.scene.primitives.add(cadastreProvider);
-          const applyStyle = () => {
-            const ts = cadastreProvider.tileset;
-            if (!ts) return false;
-            try {
-              ts.style = new Cesium.Cesium3DTileStyle({
-                color: "color('#f59e0b', 0.95)",
-              });
-            } catch (_) {}
-            return true;
-          };
-          if (!applyStyle()) {
-            const off = viewer.scene.postRender.addEventListener(() => {
-              if (applyStyle()) off();
-            });
-          }
-          registerLayerButton(`Cadastre (${cadastreCfg.count ?? "?"} parcels)`, true, (on) => {
-            cadastreShow = on;
-            cadastreProvider.show = on;
-            if (cadastreProvider.tileset) cadastreProvider.tileset.show = on;
-          });
-          extInfo.push(`Cadastre MVT z${cadastreCfg.minzoom}..${cadastreCfg.maxzoom}`);
-        } catch (err) {
-          console.warn("Cadastral MVT provider failed", err);
-        }
-      }
+      syncDetailLayers();
       if (extInfo.length) statusEl.textContent = extInfo.join(" | ");
 
       // Live cursor lon / lat / altitude readout
@@ -311,16 +333,87 @@
         selectedFeature = null;
         selectedOrigColor = null;
         fcEl.style.display = "none";
+        clearHighlight();
       }
       document.getElementById("fcClose").onclick = () => {
         clearSelection();
-        clearHighlight();
       };
 
       const escHtml = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
       const kvRow = (label, v) => `<div class="kv"><span class="k">${escHtml(label)}</span><span class="v">${escHtml(v)}</span></div>`;
       const num = (v, digits = 1) => (v === null || v === undefined || isNaN(Number(v))) ? null : Number(v).toFixed(digits);
       let clickMarker = null;
+      let highlightDs = null;
+      let highlightSeq = 0;
+      function clearHighlight() {
+        highlightSeq++;
+        if (highlightDs) {
+          viewer.dataSources.remove(highlightDs, true);
+          highlightDs = null;
+        }
+      }
+      function collectRings(geometry) {
+        if (!geometry) return [];
+        if (geometry.type === "Polygon") return geometry.coordinates || [];
+        if (geometry.type === "MultiPolygon") return (geometry.coordinates || []).flat();
+        return [];
+      }
+      async function highlightGeometry(geometry) {
+        clearHighlight();
+        if (!geometry) return;
+        const my = highlightSeq;
+        try {
+          const ds = await Cesium.GeoJsonDataSource.load(
+            { type: "Feature", geometry, properties: {} },
+            {
+              clampToGround: true,
+              stroke: Cesium.Color.ORANGE,
+              strokeWidth: 3,
+              fill: Cesium.Color.GOLD.withAlpha(0.28),
+            }
+          );
+          if (my !== highlightSeq) return;
+          for (const ring of collectRings(geometry)) {
+            if (ring.length < 2) continue;
+            ds.entities.add({
+              polyline: {
+                positions: Cesium.Cartesian3.fromDegreesArray(ring.flat()),
+                width: 3,
+                material: Cesium.Color.DARKORANGE,
+                clampToGround: true,
+              },
+            });
+          }
+          highlightDs = ds;
+          await viewer.dataSources.add(ds);
+        } catch (_) {}
+      }
+      function flyToHitOrGeometry(geometry, lon, lat) {
+        const rings = collectRings(geometry);
+        let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
+        for (const ring of rings) {
+          for (const [x, y] of ring) {
+            if (x < minLon) minLon = x;
+            if (x > maxLon) maxLon = x;
+            if (y < minLat) minLat = y;
+            if (y > maxLat) maxLat = y;
+          }
+        }
+        if (isFinite(minLon) && (maxLon - minLon > 1e-5 || maxLat - minLat > 1e-5)) {
+          const padLon = Math.max((maxLon - minLon) * 0.4, 0.0008);
+          const padLat = Math.max((maxLat - minLat) * 0.4, 0.0008);
+          viewer.camera.flyTo({
+            destination: Cesium.Rectangle.fromDegrees(minLon - padLon, minLat - padLat, maxLon + padLon, maxLat + padLat),
+            duration: 1.4,
+          });
+          return;
+        }
+        viewer.camera.flyTo({
+          destination: Cesium.Cartesian3.fromDegrees(lon, lat - 0.0025, 380),
+          orientation: { heading: 0, pitch: Cesium.Math.toRadians(-50), roll: 0 },
+          duration: 1.6,
+        });
+      }
       function setMarker(lon, lat, text, color) {
         if (clickMarker) viewer.entities.remove(clickMarker);
         clickMarker = viewer.entities.add({
@@ -333,131 +426,12 @@
         });
       }
 
-      // Draped parcel highlight (GeoJSON polygon clamped to terrain)
-      let highlightDs = null;
-      function clearHighlight() {
-        if (highlightDs) {
-          viewer.dataSources.remove(highlightDs, true);
-          highlightDs = null;
-        }
-      }
-      function collectLonLat(coords, out) {
-        if (!Array.isArray(coords)) return;
-        if (typeof coords[0] === "number") {
-          out.push(coords[0], coords[1]);
-        } else {
-          for (const c of coords) collectLonLat(c, out);
-        }
-      }
-      async function highlightParcelGeometry(geometry) {
-        clearHighlight();
-        if (!geometry) return;
-        const data = {
-          type: "FeatureCollection",
-          features: [{ type: "Feature", geometry, properties: {} }],
-        };
-        try {
-          highlightDs = await Cesium.GeoJsonDataSource.load(data, {
-            clampToGround: true,
-            fill: Cesium.Color.fromCssColorString("#fbbf24").withAlpha(0.35),
-          });
-          // Crisp draped outline: ground-clamped polygon outlines are unsupported by Cesium,
-          // so draw each ring as its own clamp-to-ground polyline instead.
-          for (const entity of highlightDs.entities.values) {
-            if (entity.polygon) {
-              entity.polygon.material = Cesium.Color.fromCssColorString("#fbbf24").withAlpha(0.35);
-              entity.polygon.outline = false;
-            }
-          }
-          for (const ring of geometryRings(geometry)) {
-            const flat = [];
-            for (const pt of ring) flat.push(pt[0], pt[1]);
-            if (flat.length < 4) continue;
-            highlightDs.entities.add({
-              polyline: {
-                positions: Cesium.Cartesian3.fromDegreesArray(flat),
-                clampToGround: true,
-                width: 3,
-                material: Cesium.Color.fromCssColorString("#f59e0b"),
-              },
-            });
-          }
-          viewer.dataSources.add(highlightDs);
-        } catch (err) {
-          console.warn("Parcel highlight failed", err);
-        }
-      }
-      function geometryRings(geometry) {
-        const rings = [];
-        if (!geometry) return rings;
-        if (geometry.type === "Polygon") {
-          for (const ring of geometry.coordinates) rings.push(ring);
-        } else if (geometry.type === "MultiPolygon") {
-          for (const poly of geometry.coordinates) for (const ring of poly) rings.push(ring);
-        }
-        return rings;
-      }
-      function flyToGeometry(geometry) {
-        if (!geometry) return;
-        const flat = [];
-        collectLonLat(geometry.coordinates, flat);
-        if (flat.length < 4) return;
-        const positions = Cesium.Cartesian3.fromDegreesArray(flat);
-        const sphere = Cesium.BoundingSphere.fromPoints(positions);
-        const range = Math.max(sphere.radius * 6, 220);
-        viewer.camera.flyToBoundingSphere(sphere, {
-          offset: new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-70), range),
-          duration: 1.4,
-        });
-      }
-
       async function reverseGeocode(lon, lat, radius) {
         try {
           const r = await fetch(`/api/reverse?lon=${lon.toFixed(7)}&lat=${lat.toFixed(7)}&radius=${radius}`);
           return r.ok ? await r.json() : null;
         } catch (_) { return null; }
       }
-      async function reverseParcel(lon, lat) {
-        if (!cadastreCfg) return null;
-        try {
-          const r = await fetch(`/api/parcelle/reverse?lon=${lon.toFixed(7)}&lat=${lat.toFixed(7)}`);
-          if (!r.ok) return null;
-          const data = await r.json();
-          return data && data.parcel ? data.parcel : null;
-        } catch (_) { return null; }
-      }
-      async function parcelDetail(hit) {
-        if (!cadastreCfg) return null;
-        const q = hit && hit.idu ? `idu=${encodeURIComponent(hit.idu)}` : `id=${hit.id}`;
-        try {
-          const r = await fetch(`/api/parcelle/detail?${q}`);
-          if (!r.ok) return null;
-          const data = await r.json();
-          return data && data.parcel ? data : null;
-        } catch (_) { return null; }
-      }
-
-      function showParcelCard(hit, geometry, opts = {}) {
-        const rows = [];
-        rows.push(kvRow("IDU", hit.idu || "—"));
-        if (hit.nom_com) rows.push(kvRow("Commune", `${hit.nom_com} (${hit.code_dep || "?"}${hit.code_com ? " " + hit.code_com : ""})`));
-        if (hit.section) rows.push(kvRow("Section", hit.section));
-        if (hit.numero) rows.push(kvRow("Number", hit.numero));
-        if (hit.feuille) rows.push(kvRow("Sheet", hit.feuille));
-        const area = num(hit.area_m2, 1);
-        if (area !== null) rows.push(kvRow("Area", `${area} m²`));
-        if (hit.distance_m !== undefined && hit.distance_m !== null) {
-          rows.push(kvRow("Distance", `${num(hit.distance_m, 0)} m`));
-        }
-        rows.push(kvRow("Lon / Lat", `${Number(hit.lon).toFixed(6)}°, ${Number(hit.lat).toFixed(6)}°`));
-        fcTitle.textContent = "Cadastral parcel";
-        fcBody.innerHTML = rows.join("");
-        fcEl.style.display = "block";
-        if (opts.fly) flyToGeometry(geometry);
-        highlightParcelGeometry(geometry);
-        setMarker(hit.lon, hit.lat, hit.idu || hit.label, Cesium.Color.GOLD);
-      }
-
       function clickLonLat(position) {
         let cart = null;
         if (viewer.scene.pickPositionSupported) cart = viewer.scene.pickPosition(position);
@@ -485,18 +459,6 @@
             }
             return null;
           };
-          const idu = getProp("idu");
-          if (idu) {
-            const hit = { id: 0, idu: String(idu), label: String(idu), lon: ll ? ll[0] : 0, lat: ll ? ll[1] : 0 };
-            const detail = await parcelDetail(hit);
-            if (detail) {
-              showParcelCard(detail.parcel, detail.geometry);
-            } else {
-              showParcelCard(hit, null);
-            }
-            return;
-          }
-
           // Building / generic 3D Tiles feature inspector
           selectedFeature = picked;
           selectedOrigColor = Cesium.Color.clone(picked.color, new Cesium.Color());
@@ -530,17 +492,9 @@
           return;
         }
 
-        // Terrain / globe click: reverse parcel lookup first, then postal address.
+        // Terrain / globe click: reverse postal address lookup.
         if (!ll) return;
         const [lon, lat] = ll;
-        if (cadastreCfg) {
-          const hit = await reverseParcel(lon, lat);
-          if (hit) {
-            const detail = await parcelDetail(hit);
-            showParcelCard(hit, detail ? detail.geometry : null);
-            return;
-          }
-        }
         if (!hasGeocoder) return;
         const hit = await reverseGeocode(lon, lat, 150);
         fcTitle.textContent = "Location";
@@ -549,6 +503,7 @@
           rows.push(kvRow("Address", hit.label));
           rows.push(kvRow("Distance", `${Number(hit.distance_m).toFixed(0)} m`));
           setMarker(hit.lon, hit.lat, hit.label);
+          if (hit.geometry) highlightGeometry(hit.geometry);
         } else {
           rows.push(kvRow("Address", "none within 150 m"));
         }
@@ -616,66 +571,28 @@
           },
           choose: {
             optionHtml: (h) => escHtml(h.label),
-            pick: (h, input, hide) => {
+            pick: async (h, input, hide) => {
               hide();
               input.value = h.label;
               clearHighlight();
               setMarker(h.lon, h.lat, h.label);
-              viewer.camera.flyTo({
-                destination: Cesium.Cartesian3.fromDegrees(h.lon, h.lat - 0.0025, 380),
-                orientation: { heading: 0, pitch: Cesium.Math.toRadians(-50), roll: 0 },
-                duration: 1.6,
-              });
-            },
-          },
-        });
-      }
-
-      // Cadastral parcel search (optional cadastre database)
-      if (cadastreCfg) {
-        wireSearch({
-          boxId: "parcelBox",
-          inputId: "parcelInput",
-          listId: "parcelList",
-          minChars: 2,
-          fetchItems: async (q) => {
-            const r = await fetch(`/api/parcelle/search?q=${encodeURIComponent(q)}&limit=8`);
-            if (!r.ok) return [];
-            const data = await r.json();
-            return data && Array.isArray(data.results) ? data.results : [];
-          },
-          choose: {
-            optionHtml: (h) => {
-              const where = [h.nom_com, h.section ? `sec. ${h.section}` : null, h.numero ? `n° ${h.numero}` : null]
-                .filter(Boolean).join(" · ");
-              return `${escHtml(h.idu || h.label)}${where ? `<div class="small">${escHtml(where)}</div>` : ""}`;
-            },
-            pick: async (h, input, hide) => {
-              hide();
-              input.value = h.idu || h.label;
-              const detail = await parcelDetail(h);
-              if (detail) {
-                showParcelCard(detail.parcel, detail.geometry, { fly: true });
-              } else {
-                showParcelCard(h, null, { fly: true });
+              let geom = h.geometry || null;
+              if (!geom && h.id !== undefined) {
+                try {
+                  const r = await fetch(`/api/geocode/detail?id=${encodeURIComponent(h.id)}`);
+                  if (r.ok) {
+                    const d = await r.json();
+                    geom = d && d.geometry ? d.geometry : null;
+                  }
+                } catch (_) {}
               }
+              if (geom) await highlightGeometry(geom);
+              flyToHitOrGeometry(geom, h.lon, h.lat);
             },
           },
         });
       }
 
-      document.getElementById("toggleWire").onclick = () => {
-        try {
-          viewer.scene.globe._surface.tileProvider._debug.wireframe =
-            !viewer.scene.globe._surface.tileProvider._debug.wireframe;
-        } catch (_) {}
-      };
-      document.getElementById("toggleLight").onclick = () => {
-        viewer.scene.globe.enableLighting = !viewer.scene.globe.enableLighting;
-      };
-      document.getElementById("flyZone").onclick = () => {
-        if (rect) viewer.camera.flyTo({ destination: rect, duration: 1.0 });
-      };
     })();
   </script>
 </body>

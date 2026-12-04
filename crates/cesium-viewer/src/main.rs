@@ -1,4 +1,3 @@
-mod cadastre;
 mod geocoder;
 mod server;
 
@@ -21,19 +20,16 @@ struct Cli {
     #[arg(long = "tiles3d", value_name = "NAME=PATH")]
     tiles3d: Vec<String>,
 
-    /// Optional local offline orthoimagery MBTiles/SQLite archive or TMS directory served at /imagery/
-    #[arg(long)]
-    imagery: Option<PathBuf>,
+    /// Optional local offline imagery MBTiles/SQLite archive(s) or TMS directory, repeatable.
+    /// Each value is `PATH` or `NAME=PATH`; the first is the base layer and any additional
+    /// layers (e.g. styled cadastre PNG pyramid) are draped as transparent overlays.
+    #[arg(long = "imagery", value_name = "NAME=PATH")]
+    imagery: Vec<String>,
 
     /// Optional offline address database (built by script/geocoder (build-geocoder)) enabling
     /// the search bar (/api/geocode) and click-to-address reverse geocoding (/api/reverse)
     #[arg(long)]
     geocoder: Option<PathBuf>,
-
-    /// Optional cadastral database (built by `cesium-tiler build-cadastre`) enabling
-    /// parcel search (/api/parcelle/search), click-to-parcel reverse lookup and draped MVT tiles
-    #[arg(long)]
-    cadastre: Option<PathBuf>,
 
     /// Optional custom WMS base imagery URL for the built-in viewer (e.g. https://host/wms)
     #[arg(long)]
@@ -66,7 +62,6 @@ struct ServerFileConfig {
     port: Option<u16>,
     imagery: Option<PathBuf>,
     geocoder: Option<PathBuf>,
-    cadastre: Option<PathBuf>,
     tiles3d: Vec<PathBuf>,
     wms_url: Option<String>,
     wms_layer: Option<String>,
@@ -106,7 +101,6 @@ fn load_server_section(path: &Path) -> Result<ServerFileConfig> {
             }
             "imagery" if !val.is_empty() => cfg.imagery = Some(PathBuf::from(val)),
             "geocoder" if !val.is_empty() => cfg.geocoder = Some(PathBuf::from(val)),
-            "cadastre" if !val.is_empty() => cfg.cadastre = Some(PathBuf::from(val)),
             "tiles3d" if !val.is_empty() => cfg.tiles3d.push(PathBuf::from(val)),
             "wms_url" if !val.is_empty() => cfg.wms_url = Some(val),
             "wms_layer" if !val.is_empty() => cfg.wms_layer = Some(val),
@@ -167,11 +161,26 @@ fn main() -> Result<()> {
         .or(file_cfg.host)
         .unwrap_or_else(|| "127.0.0.1".to_string());
     let port = cli.port.or(file_cfg.port).unwrap_or(8080);
-    let imagery = cli.imagery.or(file_cfg.imagery);
     let geocoder = cli.geocoder.or(file_cfg.geocoder);
-    let cadastre = cli.cadastre.or(file_cfg.cadastre);
     let wms_url = cli.wms_url.or(file_cfg.wms_url);
     let wms_layer = cli.wms_layer.or(file_cfg.wms_layer);
+
+    let mut imagery_paths: Vec<(String, PathBuf)> = Vec::new();
+    for raw in &cli.imagery {
+        let (name, path) = match raw.split_once('=') {
+            Some((n, p)) if !n.is_empty() && !p.is_empty() => (n.to_string(), PathBuf::from(p)),
+            _ => {
+                let p = PathBuf::from(raw);
+                (default_source_name(&p), p)
+            }
+        };
+        push_unique_source(&mut imagery_paths, name, path);
+    }
+    if imagery_paths.is_empty() {
+        if let Some(p) = file_cfg.imagery {
+            push_unique_source(&mut imagery_paths, default_source_name(&p), p);
+        }
+    }
 
     let mut tiles3d_paths: Vec<(String, PathBuf)> = Vec::new();
     for raw in &cli.tiles3d {
@@ -191,9 +200,8 @@ fn main() -> Result<()> {
     server::run_server(
         &cli.path,
         &tiles3d_paths,
-        imagery.as_deref(),
+        &imagery_paths,
         geocoder.as_deref(),
-        cadastre.as_deref(),
         wms_url.as_deref(),
         wms_layer.as_deref(),
         &host,
