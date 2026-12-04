@@ -2702,7 +2702,7 @@ mod tests {
                 r##"{{
                   "version": 8,
                   "name": "Test Roads",
-                  "sources": {{ "roads": {{ "type": "vector", "tiles": ["{}"] }} }},
+                  "sources": {{ "roads": {{ "type": "vector", "tiles": [{}] }} }},
                   "layers": [
                     {{
                       "id": "major-roads",
@@ -2716,7 +2716,7 @@ mod tests {
                     }}
                   ]
                 }}"##,
-                geojson_path.display()
+                serde_json::to_string(&geojson_path.to_string_lossy()).unwrap()
             ),
         )
         .unwrap();

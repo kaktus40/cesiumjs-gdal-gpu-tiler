@@ -1462,7 +1462,7 @@ mod tests {
         let sql_path = tmp.join("addresses_postgis.sql");
         let mysql_path = tmp.join("addresses_mysql.sql");
         let source_db = db_path.clone();
-        let mut cli = Cli {
+        let cli = Cli {
             input: db_path,
             output: out_dir.clone(),
             min_zoom: None,
