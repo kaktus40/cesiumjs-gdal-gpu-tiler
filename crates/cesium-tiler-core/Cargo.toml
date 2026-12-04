@@ -11,9 +11,10 @@ categories = ["science::geo", "graphics"]
 
 [features]
 default = ["libdeflate"]
-libdeflate = []
+libdeflate = ["cesium-osm/libdeflate"]
 
 [dependencies]
+cesium-osm = { version = "0.2.0", path = "../cesium-osm" }
 anyhow.workspace = true
 arrow.workspace = true
 bytemuck.workspace = true

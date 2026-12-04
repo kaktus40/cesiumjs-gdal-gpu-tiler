@@ -8,9 +8,9 @@ A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tilin
 
 1. **`cesium-tiler` — Core GPGPU Tiling Engine (`quantized-mesh-1.0`, OGC 3D Tiles 1.1 & Orthoimagery)** *(worldwide, provider-agnostic)*:
    - **`build`**: Converts DEMs into **CesiumJS `quantized-mesh-1.0`** terrain pyramids (GPU RTIN/LEB, 1D adaptive borders, oct-encoded normals ext 1, coastal + vector watermask ext 2, subtree availability ext 4, multi-resolution VRT, WGS84 geoid undulation, Morton Z-order streaming, crash-safe `--resume`).
-   - **`build3dtiles`**: Converts 3D vector datasets into **OGC 3D Tiles 1.1** pyramids (`.glb` + `tileset.json` + external `z = 10` sub-tilesets, earcut with courtyard holes, hipped/gabled roofs, 3D lattice towers, bridges/dams/sports fields, zero-duplication `refine: "ADD"` multi-LOD, `EXT_mesh_features` + `EXT_structural_metadata`).
+   - **`build3dtiles`**: Converts 3D vector datasets (including native `.osm.pbf` via [`cesium-osm`](crates/cesium-osm/)) into **OGC 3D Tiles 1.1** pyramids (`.glb` + `tileset.json` + external `z = 10` sub-tilesets, earcut with courtyard holes, hipped/gabled roofs, 3D lattice towers, bridges/dams/sports fields, zero-duplication `refine: "ADD"` multi-LOD, `EXT_mesh_features` + `EXT_structural_metadata`).
    - **`build-imagery`**: Converts orthoimagery rasters into **MBTiles 1.3 (`.mbtiles` / `.sqlite`)** or static **TMS directories** (`WebP` / `JPEG` / `PNG`, `EPSG:3857` Web Mercator or `EPSG:4326` Geodetic, direct spatial tile mosaic with per-thread LRU handles — zero VRT proxy-pool contention, premultiplied-alpha 2×2 box downsampling, constant-memory Morton streaming, crash-safe `--resume`).
-   - **`build-vector`**: Converts any OGR vector datasets (`.shp`, `.gpkg`, `.fgb`, `.geojson`, `.parquet`) into a **Mapbox-style vector tile pyramid** (`--tile-format mvt` `.pbf` MBTiles/dir, or `--tile-format png` styled transparent 256×256 RGBA raster tiles for 60 FPS CesiumJS draping) driven by a Mapbox/MapLibre GL Style v8 JSON (`--style style.json` with `sources`, `layers`, `minzoom`/`maxzoom`, `filter`, `paint`).
+   - **`build-vector`**: Converts any OGR vector datasets (`.shp`, `.gpkg`, `.fgb`, `.geojson`, `.parquet`) or native `.osm.pbf` extracts ([`cesium-osm`](crates/cesium-osm/)) into a **Mapbox-style vector/raster pyramid** (`--tile-format webp` [default, smallest footprint] / `png` transparent 256×256 RGBA tiles for 60 FPS CesiumJS draping, or `--tile-format mvt` `.pbf`) driven by a Mapbox/MapLibre GL Style v8 JSON (`--style style.json` with `sources`, `layers`, `minzoom`/`maxzoom`, `filter`, `paint`, `layout`).
 2. **`cesium-export` — Standalone Zero-Dependency Static Pyramid Exporter** *(worldwide)*:
    - Unpacks `.sqlite` / `.mbtiles` **terrain**, **3D Tiles 1.1**, **orthoimagery**, or **offline geocoder** archives into physical `{z}/{x}/{y}.terrain` / `.glb` / `.webp|.jpg|.png` files + `layer.json` / `tileset.json` / TMS `tilemapresource.xml` / WMTS `WMTSCapabilities.xml` / XYZ `tilejson.json` / `geocoder.json` + ready-to-use Apache (`.htaccess`) and Nginx configs (**~42,000 tiles/s**). Imagery is **never transcoded** (WebP stays WebP). Geocoders can also be exported to PostGIS SQL (`--to-postgis`) or MySQL/MariaDB SQL (`--to-mysql`).
    - **Zero external runtime dependencies** (statically bundles SQLite & pure-Rust gzip — **no GDAL, no system SQLite, no GPU required**; drop the single binary onto any bare production web server).
@@ -145,7 +145,7 @@ Reproducible native-binary comparison ([`bench/benchmark_terrain.sh`](bench/benc
 ./cesium-tiler build-vector \
   --style ./style.json \
   -o ./output/vectors.mbtiles \
-  --tile-format webp \
+  --tile-format webp --quality 55 \
   --min-zoom 8 --max-zoom 14
 
 # 5. Preview locally (100% offline capable!)
@@ -306,15 +306,16 @@ Applies to `build`, `build3dtiles` (`workers`), and `export` (`workers`).
 
 ### Mapbox-Style Vector Pyramids (`cesium-tiler build-vector`)
 
-Converts any OGR-readable vector datasets (`.shp`, `.gpkg`, `.fgb`, `.geojson`, `.parquet`) into a **Mapbox-style vector tile pyramid** (`--tile-format mvt` `.pbf` MBTiles/directory) or a **styled transparent 256×256 RGBA PNG pyramid** (`--tile-format png`) ready for `cesium-viewer --imagery` or `cesium-export`.
+Converts any OGR-readable vector datasets (`.shp`, `.gpkg`, `.fgb`, `.geojson`, `.parquet`) or native `.osm.pbf` extracts ([`cesium-osm`](crates/cesium-osm/)) into a **styled transparent 256×256 RGBA WebP/PNG pyramid** (`--tile-format webp` [default] / `png`) or a **Mapbox-style MVT pyramid** (`--tile-format mvt` `.pbf`) ready for `cesium-viewer --imagery` or `cesium-export`.
 
 | CLI Flag | Default | Implications & Tuning Guidance |
 |---|---|---|
-| `-i, --input <PATH>...` | optional with `--style` | One or more vector files or directories, searched recursively and reprojected to `EPSG:4326` / WebMercator on the fly. |
+| `-i, --input <PATH>...` | optional with `--style` | One or more vector files (`.shp`, `.gpkg`, `.fgb`, `.geojson`, `.parquet`, `.osm.pbf`) or directories, searched recursively and reprojected to `EPSG:4326` / WebMercator on the fly. |
 | `--style <STYLE.json>` | none | Mapbox/MapLibre GL Style v8 JSON (`version`, `name`, `sources`, `layers` with `type`: `fill`/`line`/`circle`, `source-layer`, `minzoom`/`maxzoom`, `filter`, and `paint`). |
 | `-o, --output <PATH>` | `[paths].output_dir/vector.*` | `.mbtiles`/`.sqlite` for `--format sqlite` (default); a directory for `--format dir`. |
 | `--format <sqlite\|dir>` | auto | `sqlite` writes an MBTiles container (`tiles` + `metadata` including `vector_layers` TileJSON and embedded `style`); `dir` writes `{z}/{x}/{y}.{pbf\|png}`. |
 | `--tile-format <webp\|png\|mvt>` | `webp` | `webp` (smallest footprint) and `png` pre-render transparent 256×256 RGBA tiles from the Mapbox `paint`/`layout` rules; `mvt` encodes Mapbox Vector Tiles v2.1 (points, lines, polygons). |
+| `--quality <1..=100>` | `55` | WebP encoding quality for `--tile-format webp` (55 gives ~2× smaller tiles than 85 on flat vector overlays). |
 | `--layer <NAME>` | `"features"` | Default `source-layer` name when `--style` is not provided. |
 | `--bbox <W,S,E,N>` | full extent | Geographic clip in EPSG:4326 degrees, e.g. `--bbox 2.25,48.80,2.40,48.95`. |
 | `--min-zoom <Z>` / `--max-zoom <Z>` | `8` / `14` | Pyramid zoom range. |
@@ -399,7 +400,7 @@ For geocoder archives the exporter writes `geocoder.json` (count, bounds, source
 | Subcommand | Key Flags | Purpose |
 |---|---|---|
 | **`cesium-tiler init`** | `-o <PATH>`, `--profile <workstation\|balanced\|dedicated>`, `-y/--non-interactive` | Inspects host hardware (CPU, RAM, GPUs, disk, geoids) and interactively generates a didactic `cesium-tiler.toml`. |
-| **`cesium-tiler build-vector`** | `-i <SHP\|GPKG\|FGB...>`, `--style <STYLE.json>`, `-o <MBTILES>`, `--tile-format <mvt\|png>`, `--layer`, `--bbox`, `--min-zoom/--max-zoom`, `--simplification`, `--attributes`, `--format`, `--gzip/--no-gzip` | Builds a Mapbox-style MVT or styled PNG vector pyramid (see dedicated section above). |
+| **`cesium-tiler build-vector`** | `-i <SHP\|GPKG\|FGB...>`, `--style <STYLE.json>`, `-o <MBTILES>`, `--tile-format <webp\|png\|mvt>`, `--quality <1..=100>`, `--layer`, `--bbox`, `--min-zoom/--max-zoom`, `--simplification`, `--attributes`, `--format`, `--gzip/--no-gzip` | Builds a Mapbox-style WebP/PNG raster or MVT vector pyramid (see dedicated section above; `--quality` defaults to `55` for vector overlays, independent of `build-imagery` ortho `--quality`). |
 | **`cesium-tiler inspect`** | `<FILE \| SQLITE>`, `--tile z/x/y` | Decodes a `.terrain` file (or SQLite entry) and prints ECEF header, height range, Horizon Occlusion Point, vertex/triangle counts, normals, watermask, and Extension 4 metadata. |
 | **`cesium-tiler repair-roots`** | `<SQLITE>` | Repairs low-zoom (`z <= 5`) root tiles in-place (< 1 s) for legacy archives so CesiumJS 3D mode renders the globe immediately. |
 | **`cesium-tiler generate-test-dem`** | `-o <TIF>`, `--west/--south/--east/--north`, `--width/--height` | Generates a synthetic alpine GeoTIFF DEM for zero-download testing and benchmarking. |

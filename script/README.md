@@ -38,12 +38,7 @@ build-geocoder \
   -o output/addresses.sqlite --bbox 5.4,44.15,7.1,45.15
 ```
 
-* **Formats lus** : GeoParquet (toutes géométries WKB : Point, LineString, Polygon, Multi* — centroïde automatique ; EPSG:4326 / OGC:CRS84), CSV (colonnes
-  lon/lat, séparateur `,` `;` tab ou `|` détecté), GeoJSON `FeatureCollection`. Les dossiers sont parcourus récursivement
-  (fichiers `lien_*` ignorés). On peut ainsi indexer aussi `cours_d_eau.parquet`, `plan_d_eau.parquet`, `terrain_de_sport.parquet`, `reservoir.parquet` (colonne `toponyme` / `nature` reconnue automatiquement).
-* **Limitation** : l'ancienne version Python passait par GDAL/OGR pour les autres formats
-  (GPKG, FlatGeobuf, Shapefile, GeoParquet reprojeté). Convertissez-les au préalable :
-  `ogr2ogr -t_srs EPSG:4326 -f Parquet adresses.parquet source.gpkg` (ou `-f CSV -lco GEOMETRY=AS_XY`).
+* **Formats lus** : GeoParquet (toutes géométries WKB : Point, LineString, Polygon, Multi* — centroïde automatique + stockage `wkb` pour les polygones ; EPSG:4326 / OGC:CRS84), `.osm.pbf` OpenStreetMap natif via [`cesium-osm`](../crates/cesium-osm/) (POI `name` + `amenity`/`shop`/`tourism` + adresses `addr:*` + polygones en `wkb`, sans `osmium` ni `ogr2ogr`), CSV (colonnes lon/lat, séparateur `,` `;` tab ou `|` détecté), GeoJSON `FeatureCollection`, ainsi que `.fgb`, `.shp` et `.gpkg` (reprojetés automatiquement via `ogr2ogr`). Les dossiers sont parcourus récursivement (fichiers `lien_*` ignorés). On peut ainsi indexer aussi `toponymie.parquet` (`graphie_du_toponyme`), `PARCELLE.SHP`, `cours_d_eau.parquet`, etc., et joindre les liens `BAN-PLUS` avec `--ban-plus`.
 * **Colonnes** reconnues automatiquement (insensible à la casse) : `label`, `housenumber`
   (`numero`…), `suffix` (`suffixe`, `rep`…), `street` (`nom_voie`…), `locality` (`lieu_dit`…),
   `postcode` (`code_postal`…), `city` (`nom_commune`…), `lon`, `lat`. Forcer avec

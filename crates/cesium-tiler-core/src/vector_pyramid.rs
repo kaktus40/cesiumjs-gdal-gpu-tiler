@@ -15,6 +15,9 @@ use crate::mvt::{
 use crate::storage::OutputFormat;
 use crate::tiling::GeoBounds;
 use anyhow::{anyhow, bail, Context, Result};
+use cesium_osm::{
+    read_osm_pbf, OsmBbox, OsmFeature, OsmGeom, OsmGeomFilter, OsmTagFilter, OsmTagRule,
+};
 use gdal_sys as sys;
 use rayon::prelude::*;
 use rusqlite::{params, Connection};
@@ -160,6 +163,8 @@ pub struct VectorPyramidConfig {
     pub gzip: bool,
     /// Optional attribute allowlist; empty means keep all non-empty attributes (up to 16 per feature).
     pub attributes: Vec<String>,
+    /// WebP encoding quality in `1..=100` (default: 55, tuned for flat-color vector overlays).
+    pub quality: u8,
     /// Optional Rayon worker thread count.
     pub workers: Option<usize>,
 }
@@ -180,6 +185,7 @@ impl Default for VectorPyramidConfig {
             max_tile_size: 2_000_000,
             gzip: true,
             attributes: Vec::new(),
+            quality: 55,
             workers: None,
         }
     }
@@ -565,7 +571,7 @@ fn collect_dir_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
             let ext_l = ext.to_ascii_lowercase();
             if matches!(
                 ext_l.as_str(),
-                "shp" | "gpkg" | "fgb" | "geojson" | "json" | "parquet"
+                "shp" | "gpkg" | "fgb" | "geojson" | "json" | "parquet" | "pbf"
             ) {
                 out.push(p);
             }
@@ -696,6 +702,170 @@ unsafe fn extract_geom_merc(
         }
         _ => {}
     }
+}
+
+fn is_osm_pbf(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("pbf"))
+}
+
+fn extract_osm_req_tags(v: &serde_json::Value, out: &mut Vec<(String, Option<Vec<String>>)>) {
+    let Some(arr) = v.as_array() else {
+        return;
+    };
+    let Some(op) = arr.first().and_then(|x| x.as_str()) else {
+        return;
+    };
+    match op {
+        "all" => {
+            for sub in &arr[1..] {
+                extract_osm_req_tags(sub, out);
+            }
+        }
+        "==" if arr.len() >= 3 => {
+            if let (Some(k), Some(val)) = (arr[1].as_str(), json_atom_str(&arr[2])) {
+                out.push((k.to_string(), Some(vec![val])));
+            }
+        }
+        "in" if arr.len() >= 3 => {
+            if let Some(k) = arr[1].as_str() {
+                let vals: Vec<String> = arr[2..].iter().filter_map(json_atom_str).collect();
+                if !vals.is_empty() {
+                    out.push((k.to_string(), Some(vals)));
+                }
+            }
+        }
+        "has" if arr.len() >= 2 => {
+            if let Some(k) = arr[1].as_str() {
+                out.push((k.to_string(), None));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn json_atom_str(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn osm_filter_from_style(
+    style: &VectorStyleSpec,
+    fallback_layer: &str,
+    min_zoom: u8,
+    max_zoom: u8,
+) -> OsmTagFilter {
+    let mut rules = Vec::new();
+    for l in &style.layers {
+        let lmin = l.minzoom.unwrap_or(0);
+        let lmax = l.maxzoom.unwrap_or(24);
+        if lmin > max_zoom || lmax < min_zoom {
+            continue;
+        }
+        let sl = l
+            .source_layer
+            .clone()
+            .unwrap_or_else(|| fallback_layer.to_string());
+        let geometry = match l.layer_type.as_str() {
+            "fill" => OsmGeomFilter::Polygon,
+            "circle" => OsmGeomFilter::Point,
+            "line" => OsmGeomFilter::Line,
+            _ => OsmGeomFilter::Any,
+        };
+        let mut required_tags = Vec::new();
+        if let Some(ref flt) = l.filter {
+            extract_osm_req_tags(flt, &mut required_tags);
+        }
+        let keep_tags: Vec<String> = collect_style_attr_keys(std::slice::from_ref(l), &sl)
+            .into_iter()
+            .collect();
+        rules.push(OsmTagRule {
+            source_layer: sl,
+            geometry,
+            required_tags,
+            keep_tags,
+        });
+    }
+    OsmTagFilter::new(rules)
+}
+
+fn osm_feature_to_vector(f: OsmFeature, id: u64, bounds: &mut GeoBounds) -> Option<VectorFeature> {
+    let mut points_merc = Vec::new();
+    let mut lines_merc = Vec::new();
+    let mut polygons_merc = Vec::new();
+    let (mut min_mx, mut max_mx) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut min_my, mut max_my) = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut push_pt = |[lon, lat]: [f64; 2]| -> [f64; 2] {
+        bounds.west = bounds.west.min(lon);
+        bounds.east = bounds.east.max(lon);
+        bounds.south = bounds.south.min(lat);
+        bounds.north = bounds.north.max(lat);
+        let mx = lon_to_merc_x(lon);
+        let my = lat_to_merc_y(lat);
+        min_mx = min_mx.min(mx);
+        max_mx = max_mx.max(mx);
+        min_my = min_my.min(my);
+        max_my = max_my.max(my);
+        [mx, my]
+    };
+    let kind = match f.geom {
+        OsmGeom::Point(p) => {
+            points_merc.push(push_pt(p));
+            GeomKind::Point
+        }
+        OsmGeom::Line(pts) => {
+            let line: Vec<[f64; 2]> = pts.into_iter().map(push_pt).collect();
+            if line.len() < 2 {
+                return None;
+            }
+            lines_merc.push(line);
+            GeomKind::Line
+        }
+        OsmGeom::Polygon(pts) => {
+            let ring: Vec<[f64; 2]> = pts.into_iter().map(push_pt).collect();
+            if ring.len() < 3 {
+                return None;
+            }
+            polygons_merc.push(vec![ring]);
+            GeomKind::Polygon
+        }
+        OsmGeom::MultiPolygon(polys) => {
+            for poly in polys {
+                let mut rings_merc = Vec::with_capacity(poly.len());
+                for ring in poly {
+                    let mr: Vec<[f64; 2]> = ring.into_iter().map(&mut push_pt).collect();
+                    if mr.len() >= 3 {
+                        rings_merc.push(mr);
+                    }
+                }
+                if !rings_merc.is_empty() {
+                    polygons_merc.push(rings_merc);
+                }
+            }
+            if polygons_merc.is_empty() {
+                return None;
+            }
+            GeomKind::Polygon
+        }
+    };
+    Some(VectorFeature {
+        id,
+        source_layer: f.source_layer,
+        kind,
+        points_merc,
+        lines_merc,
+        polygons_merc,
+        min_mx,
+        min_my,
+        max_mx,
+        max_my,
+        attrs: f.attrs,
+    })
 }
 
 fn collect_filter_keys(v: &serde_json::Value, out: &mut HashSet<String>) {
@@ -1330,13 +1500,13 @@ fn decode_rgba_png(png: &[u8]) -> Option<Vec<u8>> {
     Some(rgba)
 }
 
-fn encode_raster_tile(rgba: &[u8], fmt: VectorTileFormat) -> Vec<u8> {
+fn encode_raster_tile(rgba: &[u8], fmt: VectorTileFormat, quality: u8) -> Vec<u8> {
     match fmt {
         VectorTileFormat::Webp => crate::imagery::encode_rgba_tile(
             rgba,
             PNG_TILE_SIZE,
             crate::imagery::ImageryTileFormat::Webp,
-            85,
+            quality.clamp(1, 100),
         )
         .unwrap_or_else(|_| encode_rgba_png(PNG_TILE_SIZE as u32, PNG_TILE_SIZE as u32, rgba)),
         _ => encode_rgba_png(PNG_TILE_SIZE as u32, PNG_TILE_SIZE as u32, rgba),
@@ -1535,7 +1705,8 @@ fn render_raster_zoom_tiles(
     z: u8,
     style: &VectorStyleSpec,
     fmt: VectorTileFormat,
-    seen_tiles: &HashSet<(u8, u32, u32)>,
+    quality: u8,
+    seen_tiles: &HashSet<(u32, u32)>,
     pool: Option<&rayon::ThreadPool>,
     mut on_chunk: impl FnMut(Vec<((u32, u32), Vec<u8>)>, Vec<((u32, u32), Vec<u8>)>) -> Result<()>,
 ) -> Result<()> {
@@ -1832,10 +2003,10 @@ fn render_raster_zoom_tiles(
                     if !drew {
                         return None;
                     }
-                    if seen_tiles.contains(&(z, tx, ty)) {
+                    if seen_tiles.contains(&(tx, ty)) {
                         Some((true, (tx, ty), rgba))
                     } else {
-                        Some((false, (tx, ty), encode_raster_tile(&rgba, fmt)))
+                        Some((false, (tx, ty), encode_raster_tile(&rgba, fmt, quality)))
                     }
                 })
                 .collect::<Vec<_>>()
@@ -1922,16 +2093,21 @@ pub fn build_vector_pyramid(cfg: &VectorPyramidConfig) -> Result<VectorPyramidSt
     }
 
     let mut inputs = Vec::with_capacity(input_specs.len());
+    let mut osm_paths: Vec<PathBuf> = Vec::new();
     for (path, sl) in &input_specs {
-        inputs.extend(OpenedVectorInput::open_all(
-            path,
-            sl.as_deref(),
-            &style.layers,
-            cfg.min_zoom,
-            cfg.max_zoom,
-        )?);
+        if is_osm_pbf(path) {
+            osm_paths.push(path.clone());
+        } else {
+            inputs.extend(OpenedVectorInput::open_all(
+                path,
+                sl.as_deref(),
+                &style.layers,
+                cfg.min_zoom,
+                cfg.max_zoom,
+            )?);
+        }
     }
-    if inputs.is_empty() {
+    if inputs.is_empty() && osm_paths.is_empty() {
         bail!("No vector layers matched the style/zoom range");
     }
 
@@ -1988,7 +2164,7 @@ pub fn build_vector_pyramid(cfg: &VectorPyramidConfig) -> Result<VectorPyramidSt
         f64::NEG_INFINITY,
         f64::NEG_INFINITY,
     );
-    let mut seen_tiles: HashSet<(u8, u32, u32)> = HashSet::new();
+    let mut seen_by_z: Vec<HashSet<(u32, u32)>> = vec![HashSet::new(); (cfg.max_zoom as usize) + 1];
     let mut layer_names: HashSet<String> = HashSet::new();
     let ext = match cfg.tile_format {
         VectorTileFormat::Mvt => "pbf",
@@ -1996,10 +2172,50 @@ pub fn build_vector_pyramid(cfg: &VectorPyramidConfig) -> Result<VectorPyramidSt
         VectorTileFormat::Webp => "webp",
     };
 
-    for (file_idx, input) in inputs.iter().enumerate() {
+    enum SourceBatch {
+        Ogr(OpenedVectorInput),
+        Osm(PathBuf),
+    }
+    let osm_filter = if osm_paths.is_empty() {
+        OsmTagFilter::default()
+    } else {
+        osm_filter_from_style(&style, &cfg.layer_name, cfg.min_zoom, cfg.max_zoom)
+    };
+    let all_sources: Vec<SourceBatch> = inputs
+        .into_iter()
+        .map(SourceBatch::Ogr)
+        .chain(osm_paths.into_iter().map(SourceBatch::Osm))
+        .collect();
+    let total_sources = all_sources.len();
+
+    for (file_idx, src) in all_sources.iter().enumerate() {
         let t0 = Instant::now();
-        layer_names.insert(input.source_layer.clone());
-        let features = read_vector_features(input, cfg, &style, &mut total_features, &mut bounds)?;
+        let (src_path, features): (&Path, Vec<VectorFeature>) = match src {
+            SourceBatch::Ogr(input) => {
+                layer_names.insert(input.source_layer.clone());
+                let feats =
+                    read_vector_features(input, cfg, &style, &mut total_features, &mut bounds)?;
+                (&input.path, feats)
+            }
+            SourceBatch::Osm(p) => {
+                let osm_bb = cfg.bbox.map(|b| OsmBbox {
+                    west: b.west,
+                    south: b.south,
+                    east: b.east,
+                    north: b.north,
+                });
+                let raw_feats = read_osm_pbf(p, &osm_filter, osm_bb)?;
+                let mut vec_feats = Vec::with_capacity(raw_feats.len());
+                for f in raw_feats {
+                    total_features += 1;
+                    layer_names.insert(f.source_layer.clone());
+                    if let Some(vf) = osm_feature_to_vector(f, total_features, &mut bounds) {
+                        vec_feats.push(vf);
+                    }
+                }
+                (p.as_path(), vec_feats)
+            }
+        };
         if features.is_empty() {
             continue;
         }
@@ -2018,7 +2234,7 @@ pub fn build_vector_pyramid(cfg: &VectorPyramidConfig) -> Result<VectorPyramidSt
                     }
                     let (mut fresh, mut border) = (Vec::new(), Vec::new());
                     for (c, raw) in encoded {
-                        if seen_tiles.contains(&(z, c.0, c.1)) {
+                        if seen_by_z[z as usize].contains(&c) {
                             border.push((c, raw));
                         } else {
                             fresh.push((c, raw));
@@ -2056,7 +2272,7 @@ pub fn build_vector_pyramid(cfg: &VectorPyramidConfig) -> Result<VectorPyramidSt
                                     (tms_max - *ty_c) as i64,
                                     data
                                 ])?;
-                                seen_tiles.insert((z, *tx_c, *ty_c));
+                                seen_by_z[z as usize].insert((*tx_c, *ty_c));
                                 file_tiles += 1;
                             }
                             if !border.is_empty() {
@@ -2106,7 +2322,7 @@ pub fn build_vector_pyramid(cfg: &VectorPyramidConfig) -> Result<VectorPyramidSt
                                 std::fs::create_dir_all(p)?;
                             }
                             std::fs::write(&tp, &data)?;
-                            seen_tiles.insert((z, tx_c, ty_c));
+                            seen_by_z[z as usize].insert((tx_c, ty_c));
                             file_tiles += 1;
                         }
                         for ((tx_c, ty_c), raw) in border {
@@ -2135,15 +2351,16 @@ pub fn build_vector_pyramid(cfg: &VectorPyramidConfig) -> Result<VectorPyramidSt
                 }
                 VectorTileFormat::Png | VectorTileFormat::Webp => {
                     let fmt = cfg.tile_format;
+                    let quality = cfg.quality;
                     let pool_ref = pool.as_ref();
-                    let seen_snapshot = seen_tiles.clone();
                     let mut newly_seen: Vec<(u32, u32)> = Vec::new();
                     render_raster_zoom_tiles(
                         &features,
                         z,
                         &style,
                         fmt,
-                        &seen_snapshot,
+                        quality,
+                        &seen_by_z[z as usize],
                         pool_ref,
                         |enc_fresh, border| {
                             if let Some(ref mut c) = conn {
@@ -2212,7 +2429,11 @@ pub fn build_vector_pyramid(cfg: &VectorPyramidConfig) -> Result<VectorPyramidSt
                                                     } else {
                                                         rgba
                                                     };
-                                                    (tx_c, tms_y, encode_raster_tile(&merged, fmt))
+                                                    (
+                                                        tx_c,
+                                                        tms_y,
+                                                        encode_raster_tile(&merged, fmt, quality),
+                                                    )
                                                 })
                                                 .collect::<Vec<_>>()
                                         };
@@ -2291,7 +2512,9 @@ pub fn build_vector_pyramid(cfg: &VectorPyramidConfig) -> Result<VectorPyramidSt
                                                             } else {
                                                                 rgba
                                                             };
-                                                        let enc = encode_raster_tile(&merged, fmt);
+                                                        let enc = encode_raster_tile(
+                                                            &merged, fmt, quality,
+                                                        );
                                                         std::fs::write(&tp, &enc)?;
                                                         Ok(acc + 1)
                                                     },
@@ -2307,17 +2530,15 @@ pub fn build_vector_pyramid(cfg: &VectorPyramidConfig) -> Result<VectorPyramidSt
                             Ok(())
                         },
                     )?;
-                    for (tx_c, ty_c) in newly_seen {
-                        seen_tiles.insert((z, tx_c, ty_c));
-                    }
+                    seen_by_z[z as usize].extend(newly_seen);
                 }
             }
         }
         eprintln!(
             "  vector: [{}/{}] '{}' -> {} features, {} tiles in {:.1} s",
             file_idx + 1,
-            inputs.len(),
-            input.path.display(),
+            total_sources,
+            src_path.display(),
             features.len(),
             file_tiles,
             t0.elapsed().as_secs_f64()
@@ -2413,7 +2634,7 @@ pub fn build_vector_pyramid(cfg: &VectorPyramidConfig) -> Result<VectorPyramidSt
     };
 
     Ok(VectorPyramidStats {
-        files_read: inputs.len(),
+        files_read: total_sources,
         features_processed: total_features,
         tiles_written,
         tile_bytes,

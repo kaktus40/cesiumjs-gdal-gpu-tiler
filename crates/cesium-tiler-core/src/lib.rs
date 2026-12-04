@@ -32,6 +32,7 @@ pub mod imagery;
 mod imagery_checkpoint;
 pub mod mvt;
 pub mod nvjpeg2k;
+pub use cesium_osm as osm_pbf;
 pub mod progress;
 pub mod pyramid;
 pub mod quantized_mesh;

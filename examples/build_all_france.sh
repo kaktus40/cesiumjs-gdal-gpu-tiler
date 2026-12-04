@@ -43,23 +43,23 @@ ${DL} --resource BDORTHO --resolution 50cm --channel RVB --zone all \
 #     reservoirs, sports fields, linear/point/surface structures, BAN addresses,
 #     toponymy / lieux-dits, hydrography watermask)
 #     Disk: ~45 GiB extracted in ./input/bdtopo/
-${DL} --resource BDTOPO --theme TOUSTHEMES --format FlatGeoBuf --zone FRA \
+${DL} --resource BDTOPO --theme TOUSTHEMES --format FlatGeoBuf --zone FRA --layers all \
   --output-dir ./input/bdtopo --yes
 
 # 1d. ADMIN-EXPRESS (Regions, Departements, EPCI, Communes)
 #     Disk: ~1-2 GiB in ./input/admin_express/
-${DL} --resource ADMIN-EXPRESS --format SHP --zone FRA \
+${DL} --resource ADMIN-EXPRESS --format GPKG --zone FRA --layers all \
   --output-dir ./input/admin_express --yes
 
-# 1e. PARCELLAIRE-EXPRESS (Sections & Cadastral Parcels)
-#     Disk: ~50 GiB extracted in ./input/parcellaire_express/
-${DL} --resource PARCELLAIRE-EXPRESS --format SHP --zone all \
+# 1e. PARCELLAIRE-EXPRESS (FEUILLE sections & PARCELLE cadastral parcels)
+#     Disk: ~35 GiB extracted in ./input/parcellaire_express/
+${DL} --resource PARCELLAIRE-EXPRESS --format SHP --zone all --layers FEUILLE,PARCELLE \
   --output-dir ./input/parcellaire_express --yes
 
-# 1f. Optional enrichment sources: RNB (buildings) & ADRESSE-PREMIUM
-#     Disk: ~15-25 GiB in ./input/adresse_premium/ + ./input/rnb/
-${DL} --resource ADRESSE-PREMIUM --format SHP --zone all \
-  --output-dir ./input/adresse_premium --yes
+# 1f. BAN-PLUS (Lien_Adresse-Parcelle ID_ADR <-> IDU for parcel polygons on postal addresses)
+#     Disk: ~5 GiB extracted in ./input/donnees_BAN-PLUS/
+${DL} --resource BAN-PLUS --format SHP --zone all --layers Lien_Adresse-Parcelle \
+  --output-dir ./input/donnees_BAN-PLUS --yes
 
 # -----------------------------------------------------------------------------
 # 2. Build Quantized-Mesh Terrain Pyramid (1m, z=0..17, WGS84 + hydro watermask)
@@ -131,7 +131,7 @@ done
 
 # -----------------------------------------------------------------------------
 # 5. Build Mapbox-Style Raster Image Pyramid (Admin Boundaries + Cadastre)
-#    Output: ./output/france_cadastre_admin.mbtiles (~2-5 GiB, transparent RGBA WebP)
+#    Output: ./output/france_cadastre_admin.mbtiles (~22 GiB, transparent RGBA WebP)
 #    Rendered as an imagery pyramid (60 FPS WebGL draping) using --style.
 # -----------------------------------------------------------------------------
 ${TILER} build-vector \
@@ -139,21 +139,27 @@ ${TILER} build-vector \
   -o ./output/france_cadastre_admin.mbtiles \
   --format sqlite \
   --tile-format webp \
-  --min-zoom 0 --max-zoom 18
+  --quality 55 \
+  --min-zoom 0 --max-zoom 15
 
 # -----------------------------------------------------------------------------
 # 6. Build Combined Geocoder & Reverse-Geocoder DB
-#    (BAN Addresses + Cadastral Parcels + Toponymy / Lieux-dits + BAN-PLUS links)
-#    Output: ./output/addresses.sqlite (~8-15 GiB)
+#    (BAN Addresses + Toponymy / Lieux-dits + Cadastral Parcels + BAN-PLUS links)
+#    Output: ./output/addresses.sqlite (~50 GiB with parcel polygon WKB)
 #    Note: --ban-plus joins Lien_Adresse-Parcelle*.shp (ID_ADR <-> IDU) so
 #    searching or reverse-geocoding a postal address also highlights its parcel.
 # -----------------------------------------------------------------------------
 cargo build --release --manifest-path ./script/geocoder/Cargo.toml
+GEO_ARGS=(
+  -i "${BDTOPO}/adresse_ban.parquet"
+  -i "${BDTOPO}/toponymie.parquet"
+)
+while IFS= read -r shp; do
+  GEO_ARGS+=(-i "${shp}")
+done < <(find ./input/parcellaire_express -type f -iname 'PARCELLE.SHP' | sort)
+
 ${GEOCODER} \
-  -i "${BDTOPO}/adresse_ban.parquet" \
-  -i "${BDTOPO}/toponymie_bati.fgb" \
-  -i "${BDTOPO}/toponymie_lieux_nommes.fgb" \
-  -i ./input/parcellaire_express \
+  "${GEO_ARGS[@]}" \
   --ban-plus ./input/donnees_BAN-PLUS \
   -o ./output/addresses.sqlite
 

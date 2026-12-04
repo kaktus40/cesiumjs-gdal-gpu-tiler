@@ -4,24 +4,22 @@ This directory contains reproducible end-to-end recipes for generating all layer
 
 ## Files
 - [`build_all_france.sh`](./build_all_france.sh): Complete pipeline from `./input/` downloads (`cesium-ign-downloader`) to every `./output/*.sqlite` / `.mbtiles` archive, with per-step disk space estimates (`~700 GiB` recommended free NVMe space during build; `./input/` can be deleted afterwards, leaving `~395 GiB` in `./output/`).
-- [`cadastre_admin_style.json`](./cadastre_admin_style.json): Mapbox GL Style v8 configuration for multi-scale administrative & cadastral pyramiding (`z=0..18`):
-  1. `z=0..6`: **Regions** (`REGION.shp`)
-  2. `z=5..9`: **Departments** (`DEPARTEMENT.shp`)
-  3. `z=8..11`: **EPCI / Communautés de communes** (`EPCI.shp`)
-  4. `z=10..13`: **Communes** (`COMMUNE.shp`)
-  5. `z=12..14`: **Cadastral Sections** (`SECTION.SHP`, label = `SECTION`)
-  6. `z=14..18`: **Cadastral Parcels** (`PARCELLE.SHP`, label = `NUMERO`, i.e. the alphanumeric parcel number after the section)
+- [`cadastre_admin_style.json`](./cadastre_admin_style.json): Mapbox GL Style v8 configuration for multi-scale administrative & cadastral pyramiding (`z=0..15`, rendered by `build-vector --tile-format webp --quality 55` — note that `--quality 55` applies **only** to `build-vector` rasterized vector overlays; orthoimagery `build-imagery` keeps `--quality 82`):
+  1. `z=0..6`: **Regions** (`region` in `ADMIN-EXPRESS` GPKG, label = `nom_officiel`)
+  2. `z=5..9`: **Departments** (`departement`, label = `nom_officiel`)
+  3. `z=8..11`: **EPCI / Communautés de communes** (`epci`, label = `nom_officiel`)
+  4. `z=10..13`: **Communes** (`commune`, label = `nom_officiel`)
+  5. `z=12..14`: **Cadastral Sections** (`FEUILLE.SHP`, label = `SECTION`)
+  6. `z=14..15`: **Cadastral Parcels** (`PARCELLE.SHP`, label = `NUMERO`, i.e. the alphanumeric parcel number after the section)
   All levels use a semi-transparent yellow fill, thick darker yellow outline, and centered polygon labels.
+- [`osm_style.json`](./osm_style.json) & [`build_osm_example.sh`](./build_osm_example.sh): End-to-end `.osm.pbf` (Geofabrik) recipe using the shared [`cesium-osm`](../crates/cesium-osm/) library across all 3 executables (`build-vector` WebP overlay, `build3dtiles` building extrusion, and `build-geocoder` POI/address/polygon DB — no `osmium` or PostGIS required).
 
 ## Required IGN Layers for Administrative/Cadastre Styling + Combined Geocoder
 
-1. **Administrative hierarchy (`ADMIN-EXPRESS`, SHP/GPKG):**
-   - `REGION.shp`
-   - `DEPARTEMENT.shp`
-   - `EPCI.shp` (Communautés de communes / agglomérations / métropoles)
-   - `COMMUNE.shp`
+1. **Administrative hierarchy (`ADMIN-EXPRESS`, GPKG/SHP):**
+   - `region`, `departement`, `epci`, `commune` (multi-layer `ADE_4-0_GPKG_*.gpkg`, or individual `.shp` files)
 2. **Cadastral hierarchy (`PARCELLAIRE-EXPRESS`, SHP):**
-   - `SECTION.SHP` (cadastral sections)
+   - `FEUILLE.SHP` (cadastral sections/sheets, field `SECTION`)
    - `PARCELLE.SHP` (cadastral parcels: `IDU`, `SECTION`, `NUMERO`, `NOM_COM`, `CODE_DEP`, `CODE_COM`)
 3. **Combined Geocoder & Reverse-Geocoder (`script/geocoder` -> `addresses.sqlite`):**
    - **Addresses:** `BDTOPO` `adresse_ban.parquet` (or `ADRESSE-PREMIUM` / `adresses-france.csv.gz`)

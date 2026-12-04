@@ -1,0 +1,19 @@
+[package]
+name = "cesium-osm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Zero-GDAL streaming .osm.pbf reader with tag-driven filtering for CesiumJS 3D Tiles, vector/raster pyramids, and offline geocoders"
+readme = "../../README.md"
+keywords = ["osm", "pbf", "cesium", "geospatial", "gis"]
+categories = ["science::geo", "parser-implementations"]
+
+[features]
+default = []
+libdeflate = []
+
+[dependencies]
+anyhow.workspace = true
+flate2.workspace = true
+rayon.workspace = true

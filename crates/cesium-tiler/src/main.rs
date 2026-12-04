@@ -317,6 +317,9 @@ enum Commands {
         /// Optional comma-separated list of attribute names to keep in MVT tiles
         #[arg(long, value_delimiter = ',')]
         attributes: Vec<String>,
+        /// WebP encoding quality in 1..=100 (default: 55, tuned for flat-color vector overlays)
+        #[arg(long, default_value_t = 55, value_parser = clap::value_parser!(u8).range(1..=100))]
+        quality: u8,
         /// Parallel Rayon worker threads (default: nb_cores - 2)
         #[arg(long)]
         workers: Option<usize>,
@@ -639,6 +642,7 @@ fn main() -> Result<()> {
             no_gzip,
             gzip,
             attributes,
+            quality,
             workers,
         } => {
             let file_cfg = load_effective_config(cli.config.as_deref(), cli.no_config)?;
@@ -678,6 +682,7 @@ fn main() -> Result<()> {
                 max_tile_size: max_tile_size.unwrap_or(2_000_000),
                 gzip: eff_gzip,
                 attributes,
+                quality,
                 workers: workers.or(file_cfg.workers),
             };
             let stats = build_vector_pyramid(&cfg)?;

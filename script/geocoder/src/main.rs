@@ -32,7 +32,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const SUPPORTED_EXT: &[&str] = &["parquet", "gpkg", "fgb", "geojson", "json", "shp", "csv"];
+const SUPPORTED_EXT: &[&str] = &[
+    "parquet", "gpkg", "fgb", "geojson", "json", "shp", "csv", "pbf",
+];
 
 /// Ordered, case-insensitive attribute aliases (first match wins).
 const ALIASES: &[(&str, &[&str])] = &[
@@ -84,6 +86,7 @@ const ALIASES: &[(&str, &[&str])] = &[
             "thoroughfare",
             "toponyme",
             "nom_toponyme",
+            "graphie_du_toponyme",
             "graphie",
             "section",
             "name",
@@ -101,6 +104,9 @@ const ALIASES: &[(&str, &[&str])] = &[
             "place",
             "hamlet",
             "feuille",
+            "nature_detaillee_de_l_objet",
+            "nature_de_l_objet",
+            "classe_de_l_objet",
         ],
     ),
     (
@@ -587,7 +593,16 @@ fn read_geoparquet(
         .map(|f| f.name().clone())
         .collect();
     let fields = resolve_fields(&names, overrides)?;
-    let id_adr_col = find_col(&names, &["id_adr", "cle_interop", "id"]);
+    let id_adr_col = find_col(
+        &names,
+        &[
+            "id_adr",
+            "cle_interop",
+            "cle_d_interoperabilite",
+            "identifiant_adresse",
+            "id",
+        ],
+    );
     let idu_col = find_col(&names, &["idu", "id_parc"]);
     log(&format!(
         "  GeoParquet fast path ({} rows) | mapping: {}",
@@ -737,8 +752,17 @@ fn read_csv(
         );
     }
     let kidx: Vec<Option<usize>> = KEYS.iter().map(|k| idx(k)).collect();
-    let i_id_adr = find_col(&names, &["id_adr", "cle_interop", "id"])
-        .and_then(|c| names.iter().position(|n| n == &c));
+    let i_id_adr = find_col(
+        &names,
+        &[
+            "id_adr",
+            "cle_interop",
+            "cle_d_interoperabilite",
+            "identifiant_adresse",
+            "id",
+        ],
+    )
+    .and_then(|c| names.iter().position(|n| n == &c));
     let i_idu =
         find_col(&names, &["idu", "id_parc"]).and_then(|c| names.iter().position(|n| n == &c));
     let new_batch = || Batch {
@@ -976,7 +1000,7 @@ fn main() -> Result<()> {
             .enumerate()
             .map(|(idx, f)| {
                 if geoparquet_geom_column(f)?.is_some()
-                    || matches!(ext_of(f).as_str(), "csv" | "geojson" | "json")
+                    || matches!(ext_of(f).as_str(), "csv" | "geojson" | "json" | "pbf")
                 {
                     return Ok((f.clone(), None));
                 }
@@ -1096,6 +1120,9 @@ fn main() -> Result<()> {
                 match ext_of(&f).as_str() {
                     "csv" => read_csv(&f, &overrides, args.batch_rows, &mut sink)?,
                     "geojson" | "json" => read_geojson(&f, &overrides, args.batch_rows, &mut sink)?,
+                    "pbf" => {
+                        read_osm_pbf_batches(&f, &bbox, &overrides, args.batch_rows, &mut sink)?
+                    }
                     _ => unreachable!(),
                 }
             }
@@ -1341,20 +1368,156 @@ fn apply_ban_plus(
     ));
     con.execute_batch(
         "CREATE INDEX join_db.idx_tmp_adr_parcel ON tmp_adr_parcel(id_adr);
-         UPDATE main.addresses
-         SET wkb = (
-             SELECT p.wkb
-             FROM join_db.tmp_adr_parcel l
-             JOIN join_db.tmp_parcel_wkb p ON p.idu = l.idu
-             WHERE l.id_adr = (SELECT k.id_adr FROM join_db.tmp_adr_key k WHERE k.id = addresses.id)
-             LIMIT 1
-         )
-         WHERE wkb IS NULL
-           AND EXISTS (SELECT 1 FROM join_db.tmp_adr_key k WHERE k.id = addresses.id);",
+         UPDATE main.addresses AS a
+         SET wkb = p.wkb
+         FROM join_db.tmp_adr_key k
+         JOIN join_db.tmp_adr_parcel l ON l.id_adr = k.id_adr
+         JOIN join_db.tmp_parcel_wkb p ON p.idu = l.idu
+         WHERE a.id = k.id AND a.wkb IS NULL;",
     )?;
     let updated = con.changes();
     con.execute_batch("DETACH DATABASE join_db;")?;
     let _ = std::fs::remove_file(join_tmp);
     log(&format!("Attached parcel polygons to {updated} addresses."));
+    Ok(())
+}
+
+fn encode_polygon_wkb(pts: &[[f64; 2]]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(13 + pts.len() * 16);
+    out.push(1u8); // little-endian
+    out.extend_from_slice(&3u32.to_le_bytes()); // Polygon
+    out.extend_from_slice(&1u32.to_le_bytes()); // 1 ring
+    out.extend_from_slice(&(pts.len() as u32).to_le_bytes());
+    for &[x, y] in pts {
+        out.extend_from_slice(&x.to_le_bytes());
+        out.extend_from_slice(&y.to_le_bytes());
+    }
+    out
+}
+
+fn read_osm_pbf_batches(
+    path: &Path,
+    bbox: &Option<Vec<f64>>,
+    overrides: &HashMap<String, String>,
+    batch_rows: usize,
+    sink: &mut dyn FnMut(Batch) -> Result<()>,
+) -> Result<()> {
+    let osm_bb = bbox.as_ref().map(|b| cesium_osm::OsmBbox {
+        west: b[0],
+        south: b[1],
+        east: b[2],
+        north: b[3],
+    });
+    let osm_keys: Vec<String> = [
+        "name",
+        "amenity",
+        "shop",
+        "tourism",
+        "leisure",
+        "railway",
+        "addr:housenumber",
+        "addr:street",
+        "addr:place",
+        "addr:postcode",
+        "addr:city",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let fields = resolve_fields(&osm_keys, overrides)?;
+    let mut total_feats = 0usize;
+    log(&format!(
+        "  OSM PBF '{}' | mapping: {}",
+        path.display(),
+        mapping_str(&fields)
+    ));
+    cesium_osm::read_osm_pbf_batched(
+        path,
+        &cesium_osm::OsmTagFilter::geocoder_poi(),
+        osm_bb,
+        batch_rows.max(1),
+        |chunk| {
+            total_feats += chunk.len();
+            let mut b = Batch {
+                lon: Vec::with_capacity(chunk.len()),
+                lat: Vec::with_capacity(chunk.len()),
+                cols: KEYS
+                    .iter()
+                    .map(|k| fields[k].as_ref().map(|_| Vec::with_capacity(chunk.len())))
+                    .collect(),
+                wkb: Some(Vec::with_capacity(chunk.len())),
+                id_adr: None,
+                idu: None,
+            };
+            for f in &chunk {
+                let (lon, lat, poly_wkb) = match &f.geom {
+                    cesium_osm::OsmGeom::Point([x, y]) => (*x, *y, None),
+                    cesium_osm::OsmGeom::Line(pts) if !pts.is_empty() => {
+                        let (mut sx, mut sy) = (0.0, 0.0);
+                        for [x, y] in pts {
+                            sx += *x;
+                            sy += *y;
+                        }
+                        (sx / pts.len() as f64, sy / pts.len() as f64, None)
+                    }
+                    cesium_osm::OsmGeom::Polygon(pts) if pts.len() >= 4 => {
+                        let n = pts.len() - 1;
+                        let (mut sx, mut sy) = (0.0, 0.0);
+                        for [x, y] in &pts[..n] {
+                            sx += *x;
+                            sy += *y;
+                        }
+                        (sx / n as f64, sy / n as f64, Some(encode_polygon_wkb(pts)))
+                    }
+                    cesium_osm::OsmGeom::MultiPolygon(polys) => {
+                        let Some(outer) = polys
+                            .first()
+                            .and_then(|p| p.first())
+                            .filter(|r| r.len() >= 4)
+                        else {
+                            continue;
+                        };
+                        let n = outer.len() - 1;
+                        let (mut sx, mut sy) = (0.0, 0.0);
+                        for [x, y] in &outer[..n] {
+                            sx += *x;
+                            sy += *y;
+                        }
+                        (
+                            sx / n as f64,
+                            sy / n as f64,
+                            Some(encode_polygon_wkb(outer)),
+                        )
+                    }
+                    _ => continue,
+                };
+                b.lon.push(lon);
+                b.lat.push(lat);
+                if let Some(ref mut w) = b.wkb {
+                    w.push(poly_wkb);
+                }
+                for (c, k) in b.cols.iter_mut().zip(KEYS) {
+                    if let Some(col_vec) = c {
+                        let val = fields[k].as_ref().and_then(|key| {
+                            f.attrs
+                                .iter()
+                                .find(|(ak, _)| ak == key)
+                                .map(|(_, v)| v.clone())
+                        });
+                        col_vec.push(val);
+                    }
+                }
+            }
+            if b.len() > 0 {
+                sink(b)?;
+            }
+            Ok(())
+        },
+    )?;
+    log(&format!(
+        "  OSM PBF '{}' finished ({} features)",
+        path.display(),
+        total_feats
+    ));
     Ok(())
 }

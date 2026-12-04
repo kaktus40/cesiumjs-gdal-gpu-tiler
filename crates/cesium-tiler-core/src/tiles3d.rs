@@ -283,7 +283,7 @@ fn is_vector_ext(path: &Path) -> bool {
         .is_some_and(|ext| {
             matches!(
                 ext.to_ascii_lowercase().as_str(),
-                "gpkg" | "parquet" | "fgb" | "geojson" | "shp"
+                "gpkg" | "parquet" | "fgb" | "geojson" | "shp" | "pbf"
             )
         })
 }
@@ -2675,9 +2675,185 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
         .num_threads(workers)
         .build()?;
 
+    struct OsmBuildingRec {
+        ring: Vec<(f64, f64)>,
+        lon_c: f64,
+        lat_c: f64,
+        approx_area_m2: f64,
+        height_m: f32,
+        floors: u16,
+        usage: String,
+        nature: String,
+        wall_mat: String,
+        roof_mat: String,
+        roof_rgba: [u8; 4],
+        wall_rgba: [u8; 4],
+    }
+
+    struct OsmPbfSource {
+        path: PathBuf,
+        bounds_4326: GeoBounds,
+        buildings: Vec<OsmBuildingRec>,
+    }
+
+    impl OsmPbfSource {
+        fn open(path: &Path) -> Result<Option<Self>> {
+            let feats =
+                cesium_osm::read_osm_pbf(path, &cesium_osm::OsmTagFilter::buildings_3d(), None)?;
+            let mut bounds = GeoBounds::new(
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            );
+            let mut buildings = Vec::new();
+            for f in feats {
+                let outer_rings: Vec<Vec<[f64; 2]>> = match &f.geom {
+                    cesium_osm::OsmGeom::Polygon(pts) => vec![pts.clone()],
+                    cesium_osm::OsmGeom::MultiPolygon(polys) => {
+                        polys.iter().filter_map(|p| p.first().cloned()).collect()
+                    }
+                    _ => continue,
+                };
+                for pts in outer_rings {
+                    if pts.len() < 4 {
+                        continue;
+                    }
+                    let ring: Vec<(f64, f64)> = pts.into_iter().map(|[x, y]| (x, y)).collect();
+                    let n = ring.len() - 1;
+                    let (mut sx, mut sy) = (0.0, 0.0);
+                    for &(x, y) in &ring[..n] {
+                        sx += x;
+                        sy += y;
+                        bounds.west = bounds.west.min(x);
+                        bounds.east = bounds.east.max(x);
+                        bounds.south = bounds.south.min(y);
+                        bounds.north = bounds.north.max(y);
+                    }
+                    let (lon_c, lat_c) = (sx / n as f64, sy / n as f64);
+                    let area_deg2 = ring_signed_area(&ring).abs();
+                    let m_per_deg_lat = 111_320.0;
+                    let m_per_deg_lon = 111_320.0 * lat_c.to_radians().cos().abs().max(0.1);
+                    let approx_area_m2 = area_deg2 * m_per_deg_lat * m_per_deg_lon;
+                    if approx_area_m2 < 4.0 {
+                        continue;
+                    }
+                    let attr = |k: &str| {
+                        f.attrs
+                            .iter()
+                            .find(|(ak, _)| ak == k)
+                            .map(|(_, v)| v.as_str())
+                    };
+                    let floors = attr("building:levels")
+                        .and_then(|s| s.trim().parse::<f64>().ok())
+                        .map(|v| v.round().clamp(0.0, u16::MAX as f64) as u16)
+                        .unwrap_or(0);
+                    let height_m = attr("height")
+                        .and_then(|s| s.trim().trim_end_matches('m').trim().parse::<f64>().ok())
+                        .filter(|h| h.is_finite() && *h > 0.3)
+                        .map(|h| h as f32)
+                        .unwrap_or_else(|| if floors > 0 { floors as f32 * 3.0 } else { 7.5 });
+                    let usage = attr("building").unwrap_or("yes").to_string();
+                    let nature = attr("name").unwrap_or("").to_string();
+                    let wall_mat = attr("building:colour").unwrap_or("").to_string();
+                    let roof_mat = attr("roof:colour")
+                        .or_else(|| attr("roof:shape"))
+                        .unwrap_or("")
+                        .to_string();
+                    let (roof_rgba, wall_rgba) =
+                        classify_colors(LayerKind::Building, &usage, &nature, &roof_mat, &wall_mat);
+                    buildings.push(OsmBuildingRec {
+                        ring,
+                        lon_c,
+                        lat_c,
+                        approx_area_m2,
+                        height_m,
+                        floors,
+                        usage,
+                        nature,
+                        wall_mat,
+                        roof_mat,
+                        roof_rgba,
+                        wall_rgba,
+                    });
+                }
+            }
+            if buildings.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(Self {
+                path: path.to_path_buf(),
+                bounds_4326: bounds,
+                buildings,
+            }))
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn read_macro_cell(
+            &self,
+            mc: TileCoord,
+            clip_bbox: Option<GeoBounds>,
+            geoid: Option<&GeoidModel>,
+            vertical_shift: f64,
+            skirt_depth_m: f64,
+            dem: Option<&DemSampler>,
+            out: &mut Vec<BuildingFeature>,
+        ) {
+            let mc_b = mc.bounds();
+            for b in &self.buildings {
+                if b.lon_c < mc_b.west
+                    || b.lon_c > mc_b.east
+                    || b.lat_c < mc_b.south
+                    || b.lat_c > mc_b.north
+                {
+                    continue;
+                }
+                if let Some(cb) = clip_bbox {
+                    if b.lon_c < cb.west
+                        || b.lon_c > cb.east
+                        || b.lat_c < cb.south
+                        || b.lat_c > cb.north
+                    {
+                        continue;
+                    }
+                }
+                let z_base_o = dem
+                    .and_then(|d| d.sample_lonlat(b.lon_c, b.lat_c))
+                    .unwrap_or(0.0);
+                let geoid_n = if dem.is_some_and(|d| d.is_wgs84_ellipsoidal()) {
+                    0.0
+                } else {
+                    geoid.map_or(0.0, |g| g.undulation_m(b.lon_c, b.lat_c))
+                };
+                let z_bot = z_base_o + geoid_n + vertical_shift - skirt_depth_m;
+                let z_top = z_base_o + b.height_m as f64 + geoid_n + vertical_shift;
+                out.push(BuildingFeature {
+                    rings: vec![b.ring.clone()],
+                    lon_c: b.lon_c,
+                    lat_c: b.lat_c,
+                    z_bot,
+                    z_eaves: z_top,
+                    z_top,
+                    approx_area_m2: b.approx_area_m2,
+                    roof_rgba: b.roof_rgba,
+                    wall_rgba: b.wall_rgba,
+                    layer_kind: LayerKind::Building,
+                    usage: b.usage.clone(),
+                    nature: b.nature.clone(),
+                    height_m: b.height_m,
+                    floors: b.floors,
+                    wall_mat: b.wall_mat.clone(),
+                    roof_mat: b.roof_mat.clone(),
+                    year: String::new(),
+                });
+            }
+        }
+    }
+
     enum VectorSource {
         Parquet(crate::tiles3d_fast_io::NativeParquetSource),
         FlatGeobuf(crate::tiles3d_fast_io::NativeFgbSource),
+        OsmPbf(OsmPbfSource),
         Ogr(OpenedBatiFile),
     }
 
@@ -2688,6 +2864,7 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                 .and_then(|e| e.to_str())
                 .map(|e| e.to_ascii_lowercase());
             match ext.as_deref() {
+                Some("pbf") => return Ok(OsmPbfSource::open(path)?.map(Self::OsmPbf)),
                 Some("parquet") => match crate::tiles3d_fast_io::NativeParquetSource::open(path) {
                     Ok(Some(p)) => return Ok(Some(Self::Parquet(p))),
                     Ok(None) => {}
@@ -2717,6 +2894,7 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
             match self {
                 Self::Parquet(p) => &p.path,
                 Self::FlatGeobuf(f) => &f.path,
+                Self::OsmPbf(o) => &o.path,
                 Self::Ogr(o) => &o.path,
             }
         }
@@ -2725,6 +2903,7 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
             match self {
                 Self::Parquet(p) => p.bounds_4326,
                 Self::FlatGeobuf(f) => f.bounds_4326,
+                Self::OsmPbf(o) => o.bounds_4326,
                 Self::Ogr(o) => o.bounds_4326,
             }
         }
@@ -2733,6 +2912,7 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
             match self {
                 Self::Parquet(_) => "native-parquet",
                 Self::FlatGeobuf(_) => "native-flatgeobuf",
+                Self::OsmPbf(_) => "native-osm-pbf",
                 Self::Ogr(_) => "ogr",
             }
         }
@@ -2770,6 +2950,18 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                     dem,
                     out,
                 ),
+                Self::OsmPbf(o) => {
+                    o.read_macro_cell(
+                        mc,
+                        clip_bbox,
+                        geoid,
+                        vertical_shift,
+                        skirt_depth_m,
+                        dem,
+                        out,
+                    );
+                    Ok(())
+                }
                 Self::Ogr(o) => o.read_macro_cell(
                     mc,
                     clip_bbox,

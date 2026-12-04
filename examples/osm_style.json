@@ -1,0 +1,135 @@
+{
+  "version": 8,
+  "name": "OpenStreetMap Overlay (Pure-Rust .osm.pbf)",
+  "sources": {
+    "osm": {
+      "type": "vector",
+      "tiles": ["./input/france-latest.osm.pbf"],
+      "minzoom": 6,
+      "maxzoom": 15,
+      "attribution": "OpenStreetMap contributors"
+    }
+  },
+  "layers": [
+    {
+      "id": "osm-water",
+      "type": "fill",
+      "source": "osm",
+      "source-layer": "water",
+      "minzoom": 8,
+      "maxzoom": 15,
+      "filter": ["==", "natural", "water"],
+      "paint": {
+        "fill-color": "#38bdf8",
+        "fill-opacity": 0.35,
+        "fill-outline-color": "#0284c7"
+      }
+    },
+    {
+      "id": "osm-forests",
+      "type": "fill",
+      "source": "osm",
+      "source-layer": "forest",
+      "minzoom": 8,
+      "maxzoom": 15,
+      "filter": ["in", "landuse", "forest", "orchard", "vineyard"],
+      "paint": {
+        "fill-color": "#22c55e",
+        "fill-opacity": 0.22,
+        "fill-outline-color": "#15803d"
+      }
+    },
+    {
+      "id": "osm-roads-major",
+      "type": "line",
+      "source": "osm",
+      "source-layer": "roads_major",
+      "minzoom": 6,
+      "maxzoom": 15,
+      "filter": ["in", "highway", "motorway", "trunk", "primary", "secondary"],
+      "paint": {
+        "line-color": "#f59e0b",
+        "line-width": 2.4,
+        "line-opacity": 0.92
+      }
+    },
+    {
+      "id": "osm-roads-minor",
+      "type": "line",
+      "source": "osm",
+      "source-layer": "roads_minor",
+      "minzoom": 12,
+      "maxzoom": 15,
+      "filter": ["in", "highway", "tertiary", "residential", "unclassified", "cycleway"],
+      "paint": {
+        "line-color": "#fde68a",
+        "line-width": 1.4,
+        "line-opacity": 0.85
+      }
+    },
+    {
+      "id": "osm-roads-label",
+      "type": "symbol",
+      "source": "osm",
+      "source-layer": "roads_major",
+      "minzoom": 11,
+      "maxzoom": 15,
+      "filter": ["in", "highway", "motorway", "trunk", "primary"],
+      "layout": {
+        "text-field": ["get", "name"],
+        "text-size": 11
+      },
+      "paint": {
+        "text-color": "#78350f",
+        "text-halo-color": "#fef3c7",
+        "text-halo-width": 1.5
+      }
+    },
+    {
+      "id": "osm-buildings",
+      "type": "fill",
+      "source": "osm",
+      "source-layer": "buildings",
+      "minzoom": 14,
+      "maxzoom": 15,
+      "filter": ["has", "building"],
+      "paint": {
+        "fill-color": "#94a3b8",
+        "fill-opacity": 0.35,
+        "fill-outline-color": "#475569"
+      }
+    },
+    {
+      "id": "osm-pois",
+      "type": "circle",
+      "source": "osm",
+      "source-layer": "pois",
+      "minzoom": 13,
+      "maxzoom": 15,
+      "filter": ["has", "amenity"],
+      "paint": {
+        "circle-color": "#ef4444",
+        "circle-radius": 3.5,
+        "circle-opacity": 0.9
+      }
+    },
+    {
+      "id": "osm-pois-label",
+      "type": "symbol",
+      "source": "osm",
+      "source-layer": "pois",
+      "minzoom": 14,
+      "maxzoom": 15,
+      "filter": ["has", "amenity"],
+      "layout": {
+        "text-field": ["get", "name"],
+        "text-size": 11
+      },
+      "paint": {
+        "text-color": "#7f1d1d",
+        "text-halo-color": "#ffffff",
+        "text-halo-width": 1.5
+      }
+    }
+  ]
+}

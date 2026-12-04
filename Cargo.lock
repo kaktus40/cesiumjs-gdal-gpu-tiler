@@ -467,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "cesium-export"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "cesium-ign-downloader"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -492,8 +492,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cesium-osm"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "rayon",
+]
+
+[[package]]
 name = "cesium-tiler"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "cesium-tiler-core",
@@ -506,11 +515,12 @@ dependencies = [
 
 [[package]]
 name = "cesium-tiler-core"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "arrow",
  "bytemuck",
+ "cesium-osm",
  "flate2",
  "flatgeobuf",
  "gdal-sys",
@@ -529,7 +539,7 @@ dependencies = [
 
 [[package]]
 name = "cesium-viewer"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
