@@ -1,9 +1,13 @@
 [package]
 name = "build-geocoder"
-version = "1.0.0"
+version = "0.2.0"
 edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler"
+readme = "../../README.md"
 description = "Build an offline FTS5 + R*Tree address database for cesium-viewer --geocoder"
-publish = false
+keywords = ["geocoder", "osm", "fts5", "sqlite", "gis"]
+categories = ["command-line-utilities", "science::geo"]
 
 # Standalone optional tool: not a member of the root workspace.
 [workspace]
@@ -13,7 +17,7 @@ name = "build-geocoder"
 path = "src/main.rs"
 
 [dependencies]
-cesium-osm = { path = "../../crates/cesium-osm" }
+cesium-osm = { version = "0.2.0", path = "../../crates/cesium-osm" }
 anyhow = "1"
 arrow = { version = "57", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
