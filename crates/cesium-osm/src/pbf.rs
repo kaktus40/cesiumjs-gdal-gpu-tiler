@@ -13,8 +13,6 @@ use anyhow::{bail, Result};
 use flate2::{Decompress, FlushDecompress, Status};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek as _, SeekFrom};
-#[cfg(not(unix))]
-use std::io::{Seek, SeekFrom};
 
 /// Cursor over an in-memory protobuf wire buffer.
 pub(crate) struct PbReader<'a> {
