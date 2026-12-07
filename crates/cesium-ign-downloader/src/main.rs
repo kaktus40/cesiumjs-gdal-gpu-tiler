@@ -17,8 +17,12 @@
 //! - Atomic `.download-session.json` resume across interruptions.
 
 mod api;
+#[cfg(test)]
+mod api_tests;
 mod interactive;
 mod pipeline;
+mod pipeline_runner;
+mod volume;
 mod xml;
 
 use anyhow::{anyhow, Result};
@@ -167,6 +171,10 @@ struct Cli {
     /// Override target directory for `--geoids` (overrides `[paths].geoid_grid` from cesium-tiler.toml)
     #[arg(long)]
     geoid_dir: Option<PathBuf>,
+
+    /// Run a declarative multi-job pipeline from a `.toml` or `.json` file
+    #[arg(long, value_name = "FILE.toml|json")]
+    pipeline: Option<PathBuf>,
 }
 
 const FRENCH_GEOID_GRIDS: &[&str] = &[
@@ -372,11 +380,6 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let connections = cli.connections.clamp(1, 16);
     let parallel_downloads = cli.parallel_downloads.max(1);
-    let convert_workers = cli
-        .convert_workers
-        .unwrap_or_else(default_convert_workers)
-        .max(1);
-    let do_estimate = !cli.no_estimate;
     let base_dir = match cli.output_dir {
         Some(ref p) => {
             std::fs::create_dir_all(p)?;
@@ -397,11 +400,269 @@ fn main() -> Result<()> {
     if let Some(ref flat_dir) = cli.flatten {
         return flatten_existing_dir(flat_dir);
     }
+    if let Some(ref pipeline_path) = cli.pipeline {
+        return run_pipeline_file(pipeline_path, &cli);
+    }
     if cli.list {
         let resources = list_resources(cli.include_tests)?;
         print_catalog(&resources, &mut vol_cache, &vol_cache_path, cli.estimate);
         return Ok(());
     }
+
+    run_download_flow(&cli, None)
+}
+
+#[derive(Clone)]
+struct ActivePipelineJob {
+    job: pipeline_runner::PipelineJob,
+    tools: pipeline_runner::ResolvedTools,
+    work_dir: PathBuf,
+    raw_dir: PathBuf,
+    parts_dir: PathBuf,
+    state_path: PathBuf,
+    state: Arc<Mutex<pipeline_runner::PipelineJobState>>,
+    cumulative_raw_bytes: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl ActivePipelineJob {
+    fn base_vars(&self) -> std::collections::BTreeMap<&'static str, String> {
+        let mut vars = std::collections::BTreeMap::new();
+        vars.insert("tiler", self.tools.tiler.clone());
+        vars.insert("export", self.tools.export.clone());
+        vars.insert("viewer", self.tools.viewer.clone());
+        vars.insert("job", self.job.name.clone());
+        vars.insert("resource", self.job.resource.clone());
+        vars.insert("work_dir", self.work_dir.to_string_lossy().into_owned());
+        vars.insert("raw_dir", self.raw_dir.to_string_lossy().into_owned());
+        vars.insert("parts_dir", self.parts_dir.to_string_lossy().into_owned());
+        vars
+    }
+}
+
+fn run_pipeline_file(pipeline_path: &Path, base_cli: &Cli) -> Result<()> {
+    let pipe_t0 = std::time::Instant::now();
+    let cfg = pipeline_runner::PipelineConfig::load(pipeline_path)?;
+    let pipe_dir = pipeline_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let tools = cfg.resolve_tools(pipe_dir)?;
+    log_line(&format!(
+        "Loaded pipeline '{}' ({} job(s) | tiler='{}' export='{}')",
+        pipeline_path.display(),
+        cfg.jobs.len(),
+        tools.tiler,
+        tools.export
+    ));
+
+    for job in cfg.jobs {
+        let work_dir = match &job.work_dir {
+            Some(w) => {
+                let p = PathBuf::from(w);
+                if p.is_absolute() {
+                    p
+                } else {
+                    pipe_dir.join(p)
+                }
+            }
+            None => pipe_dir.join("work").join(&job.name),
+        };
+        let raw_dir = work_dir.join("raw");
+        let parts_dir = work_dir.join("parts");
+        let deploy_dir = job.output_dir.as_ref().map(|o| {
+            let p = PathBuf::from(o);
+            if p.is_absolute() {
+                p
+            } else {
+                pipe_dir.join(p)
+            }
+        });
+        std::fs::create_dir_all(&raw_dir)?;
+        std::fs::create_dir_all(&parts_dir)?;
+        if let Some(ref dd) = deploy_dir {
+            std::fs::create_dir_all(dd)?;
+        }
+
+        let state_path = work_dir.join(".pipeline-state.json");
+        let state = pipeline_runner::PipelineJobState::load(&state_path);
+        if state.completed {
+            log_line(&format!(
+                "[pipeline:{}] Already completed, skipping.",
+                job.name
+            ));
+            continue;
+        }
+
+        let cumulative_raw_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let peak_disk_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let stop_sampler = Arc::new(AtomicBool::new(false));
+        let sampler_handle = {
+            let wd = work_dir.clone();
+            let dd = deploy_dir.clone();
+            let peak = Arc::clone(&peak_disk_bytes);
+            let stop = Arc::clone(&stop_sampler);
+            std::thread::Builder::new()
+                .name("pipeline-disk-sampler".to_string())
+                .spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let cur = pipeline_runner::dir_size_bytes(&wd)
+                            + dd.as_deref()
+                                .map(pipeline_runner::dir_size_bytes)
+                                .unwrap_or(0);
+                        peak.fetch_max(cur, Ordering::Relaxed);
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                    }
+                })
+                .ok()
+        };
+
+        let active = ActivePipelineJob {
+            job: job.clone(),
+            tools: tools.clone(),
+            work_dir: work_dir.clone(),
+            raw_dir: raw_dir.clone(),
+            parts_dir: parts_dir.clone(),
+            state_path: state_path.clone(),
+            state: Arc::new(Mutex::new(state)),
+            cumulative_raw_bytes: Arc::clone(&cumulative_raw_bytes),
+        };
+        let base_vars = active.base_vars();
+
+        let job_t0 = std::time::Instant::now();
+        let job_res: Result<()> = (|| {
+            if !job.hooks.on_start.is_empty() {
+                pipeline_runner::run_hooks("on_start", &job.hooks.on_start, &base_vars)?;
+            }
+
+            let job_cli = Cli {
+                list: false,
+                estimate: false,
+                no_estimate: true,
+                include_tests: base_cli.include_tests,
+                resource: Some(job.resource.clone()),
+                format_api: job.format.clone(),
+                format_vec: None,
+                zone: job.zone.clone(),
+                channel: job.channel.clone(),
+                resolution: job.resolution.clone(),
+                theme: job.theme.clone(),
+                layers: job.layers.clone(),
+                all_editions: false,
+                format_mnt: job.format_mnt.clone().unwrap_or_else(|| "TIF".to_string()),
+                filter: job.filter.clone(),
+                output_dir: Some(raw_dir.clone()),
+                connections: base_cli.connections,
+                parallel_downloads: base_cli.parallel_downloads,
+                min_speed: base_cli.min_speed,
+                convert_workers: base_cli.convert_workers,
+                yes: true,
+                hydro: false,
+                flatten: None,
+                config: base_cli.config.clone(),
+                geoids: false,
+                geoid_dir: base_cli.geoid_dir.clone(),
+                pipeline: None,
+            };
+
+            run_download_flow(&job_cli, Some(active.clone()))?;
+
+            let mut st = active.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.all_downloaded_done {
+                pipeline_runner::run_hooks(
+                    "on_all_downloaded",
+                    &job.hooks.on_all_downloaded,
+                    &base_vars,
+                )?;
+                st.all_downloaded_done = true;
+                st.save(&state_path)?;
+            }
+            if !st.completed {
+                pipeline_runner::run_hooks("on_complete", &job.hooks.on_complete, &base_vars)?;
+                st.completed = true;
+                st.save(&state_path)?;
+            }
+            Ok(())
+        })();
+
+        stop_sampler.store(true, Ordering::Relaxed);
+        if let Some(h) = sampler_handle {
+            let _ = h.join();
+        }
+        if let Err(e) = job_res {
+            let mut err_vars = base_vars;
+            err_vars.insert("error", format!("{e:#}"));
+            let _ = pipeline_runner::run_hooks("on_error", &job.hooks.on_error, &err_vars);
+            return Err(e);
+        }
+        let depts_done = active
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .completed_departments
+            .len();
+        let elapsed = job_t0.elapsed().as_secs_f64();
+        let raw_total = cumulative_raw_bytes.load(Ordering::Relaxed);
+        let peak_total = peak_disk_bytes.load(Ordering::Relaxed);
+        let final_total = deploy_dir
+            .as_deref()
+            .map(pipeline_runner::dir_size_bytes)
+            .unwrap_or_else(|| pipeline_runner::dir_size_bytes(&work_dir));
+        let compression_ratio = if final_total > 0 {
+            raw_total as f64 / final_total as f64
+        } else {
+            0.0
+        };
+        let disk_saving_pct = if raw_total > 0 && peak_total <= raw_total {
+            (1.0 - (peak_total as f64 / raw_total as f64)) * 100.0
+        } else {
+            0.0
+        };
+        let metrics = pipeline_runner::JobBenchmarkMetrics {
+            job: job.name.clone(),
+            resource: job.resource.clone(),
+            deliveries: depts_done,
+            elapsed_secs: elapsed,
+            cumulative_raw_bytes: raw_total,
+            peak_disk_bytes: peak_total,
+            final_output_bytes: final_total,
+            compression_ratio,
+            disk_saving_pct,
+        };
+        let _ = pipeline_runner::write_benchmark_report(&work_dir, &metrics);
+        log_line(&format!(
+            "[pipeline:{}] Completed {depts_done} delivery(ies) in {elapsed:.1}s | raw={} | peak={} | final={} ({compression_ratio:.2}x)",
+            job.name,
+            format_bytes(Some(raw_total)),
+            format_bytes(Some(peak_total)),
+            format_bytes(Some(final_total)),
+        ));
+    }
+    log_line(&format!(
+        "Pipeline '{}' finished all jobs in {:.1}s.",
+        pipeline_path.display(),
+        pipe_t0.elapsed().as_secs_f64()
+    ));
+    Ok(())
+}
+
+fn run_download_flow(cli: &Cli, active_pipeline: Option<ActivePipelineJob>) -> Result<()> {
+    let geoid_dir = resolve_geoid_dir(cli.geoid_dir.as_deref(), cli.config.as_deref());
+    let connections = cli.connections.clamp(1, 16);
+    let parallel_downloads = cli.parallel_downloads.max(1);
+    let convert_workers = cli
+        .convert_workers
+        .unwrap_or_else(default_convert_workers)
+        .max(1);
+    let do_estimate = !cli.no_estimate;
+    let base_dir = match cli.output_dir {
+        Some(ref p) => {
+            std::fs::create_dir_all(p)?;
+            p.clone()
+        }
+        None => std::env::current_dir()?,
+    };
+    let vol_cache_path = default_volume_cache_path();
+    let mut vol_cache = load_volume_cache(&vol_cache_path);
 
     log_line(&format!(
         "IGN Geoplateforme downloader (official Atom gpf_dl API | aria2c -j {parallel_downloads} -x {connections}, convert={convert_workers})"
@@ -868,7 +1129,13 @@ fn main() -> Result<()> {
     // Asynchronous post-processing thread: extracts/flattens/converts delivery N while aria2c downloads N+1
     let shared_queue = Arc::new(Mutex::new(queue));
     let worker_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let (tx, rx) = sync_channel::<Option<(String, Vec<String>, Vec<PathBuf>)>>(1);
+    let max_in_flight = active_pipeline
+        .as_ref()
+        .and_then(|p| p.job.max_in_flight_departments);
+    let in_flight = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (tx, rx) = sync_channel::<Option<(String, Vec<String>, Vec<PathBuf>)>>(
+        max_in_flight.unwrap_or(1).max(1),
+    );
 
     let pp_handle = {
         let q_arc = Arc::clone(&shared_queue);
@@ -881,12 +1148,37 @@ fn main() -> Result<()> {
         let flat_c = flat_raster_dir.clone();
         let urls_c = archive_urls.clone();
         let layers_c = selected_layers.clone();
+        let pipe_c = active_pipeline.clone();
+        let in_flight_c = Arc::clone(&in_flight);
 
         std::thread::Builder::new()
             .name("ign-postprocess".to_string())
             .spawn(move || {
                 while let Ok(Some((j_title, j_urls, j_paths))) = rx.recv() {
                     let res: Result<()> = (|| {
+                        if let Some(ref pipe) = pipe_c {
+                            let done = pipe
+                                .state
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .completed_departments
+                                .contains(&j_title);
+                            if done {
+                                log_line(&format!(
+                                    "[pipeline:{}] Skipping already-processed department {j_title}.",
+                                    pipe.job.name
+                                ));
+                                remove_after_success(&j_paths, &format!("archives {j_title}"));
+                                let snapshot = {
+                                    let mut q = q_arc.lock().unwrap_or_else(|e| e.into_inner());
+                                    q.retain(|item| item.title != j_title);
+                                    q.clone()
+                                };
+                                save_session(&sf_c, &sel_c, &out_c, &urls_c, &snapshot, &layers_c)?;
+                                return Ok(());
+                            }
+                        }
+
                         let marker = ext_c.join(&j_title).join(".extraction-complete");
                         if !marker.exists() {
                             let layer_slice = if !is_mnt && !is_raster_img && !layers_c.is_empty() {
@@ -932,10 +1224,21 @@ fn main() -> Result<()> {
                             }
                         }
 
-                        if is_mnt {
+                        let dept_raw_dir = if is_mnt {
                             let cur_ext = ext_c.join(&j_title);
-                            let outputs =
-                                convert_to_geotiff(&cur_ext, &gtf_c, &j_title, convert_workers)?;
+                            let target_gtf = if pipe_c.is_some() {
+                                let d = gtf_c.join(&j_title);
+                                std::fs::create_dir_all(&d)?;
+                                d
+                            } else {
+                                gtf_c.clone()
+                            };
+                            let outputs = convert_to_geotiff(
+                                &cur_ext,
+                                &target_gtf,
+                                &j_title,
+                                convert_workers,
+                            )?;
                             if !outputs.is_empty() {
                                 log_line(&format!(
                                     "{} DEM GeoTIFF(s) validated for {j_title}.",
@@ -949,20 +1252,70 @@ fn main() -> Result<()> {
                             } else {
                                 remove_after_success(&j_paths, &format!("archives {j_title}"));
                             }
+                            target_gtf
                         } else if is_raster_img {
                             let cur_ext = ext_c.join(&j_title);
-                            let moved = flatten_rasters(&cur_ext, &flat_c, &j_title)?;
+                            let target_flat = if pipe_c.is_some() {
+                                let d = flat_c.join(&j_title);
+                                std::fs::create_dir_all(&d)?;
+                                d
+                            } else {
+                                flat_c.clone()
+                            };
+                            let moved = flatten_rasters(&cur_ext, &target_flat, &j_title)?;
                             log_line(&format!(
                                 "{moved} raster tile(s) flattened into '{}/' ({j_title}).",
-                                flat_c.file_name().and_then(|n| n.to_str()).unwrap_or("jp2")
+                                target_flat.file_name().and_then(|n| n.to_str()).unwrap_or("jp2")
                             ));
                             remove_after_success(&j_paths, &format!("raster archives {j_title}"));
                             remove_after_success(
                                 &[cur_ext],
                                 &format!("raster temp extract {j_title}"),
                             );
+                            target_flat
                         } else {
                             remove_after_success(&j_paths, &format!("archives {j_title}"));
+                            ext_c.join(&j_title)
+                        };
+
+                        if let Some(ref pipe) = pipe_c {
+                            let dept_bytes = pipeline_runner::dir_size_bytes(&dept_raw_dir);
+                            pipe.cumulative_raw_bytes
+                                .fetch_add(dept_bytes, Ordering::Relaxed);
+                            let mut vars = pipe.base_vars();
+                            vars.insert("dept", j_title.clone());
+                            vars.insert(
+                                "dept_raw_dir",
+                                dept_raw_dir.to_string_lossy().into_owned(),
+                            );
+                            match pipeline_runner::run_hooks(
+                                "on_department",
+                                &pipe.job.hooks.on_department,
+                                &vars,
+                            ) {
+                                Ok(()) => {
+                                    let mut st = pipe.state.lock().unwrap_or_else(|e| e.into_inner());
+                                    st.completed_departments.insert(j_title.clone());
+                                    st.save(&pipe.state_path)?;
+                                    if !pipe.job.keep_raw && dept_raw_dir.exists() {
+                                        remove_after_success(
+                                            std::slice::from_ref(&dept_raw_dir),
+                                            &format!("pipeline raw {j_title}"),
+                                        );
+                                    }
+                                }
+                                Err(e) => {
+                                    vars.insert("error", format!("{e:#}"));
+                                    let _ = pipeline_runner::run_hooks(
+                                        "on_department_error",
+                                        &pipe.job.hooks.on_department_error,
+                                        &vars,
+                                    );
+                                    if !pipe.job.continue_on_error {
+                                        return Err(e);
+                                    }
+                                }
+                            }
                         }
 
                         let snapshot = {
@@ -979,7 +1332,21 @@ fn main() -> Result<()> {
                         if eg.is_none() {
                             *eg = Some(format!("{e:#}"));
                         }
+                        if pipe_c
+                            .as_ref()
+                            .and_then(|p| p.job.max_in_flight_departments)
+                            .is_some()
+                        {
+                            in_flight_c.fetch_sub(1, Ordering::Relaxed);
+                        }
                         break;
+                    }
+                    if pipe_c
+                        .as_ref()
+                        .and_then(|p| p.job.max_in_flight_departments)
+                        .is_some()
+                    {
+                        in_flight_c.fetch_sub(1, Ordering::Relaxed);
                     }
                 }
             })?
@@ -1135,6 +1502,17 @@ fn main() -> Result<()> {
         if resumed_data.is_some() && !pending_titles.contains(title) {
             continue;
         }
+        if let Some(ref pipe) = active_pipeline {
+            let already_done = pipe
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .completed_departments
+                .contains(title);
+            if already_done {
+                continue;
+            }
+        }
         let paths = local_archive_paths(title, urls, &archive_dir);
         for (u, p) in urls.iter().zip(paths.iter()) {
             all_pairs.push((u.clone(), p.clone()));
@@ -1192,20 +1570,75 @@ fn main() -> Result<()> {
         }
     };
 
-    match download_batch_with_tick(&all_pairs, connections, parallel_downloads, None, || {
-        dispatch_ready(false);
-    }) {
-        Ok(pipeline::DownloadBatchResult::Completed(added)) => {
-            downloaded_total = downloaded_total.saturating_add(added);
+    if let Some(limit) = max_in_flight {
+        log_line(&format!(
+            "[pipeline] Sliding-window mode active: max_in_flight_departments = {limit}"
+        ));
+        for job in &mut deliveries {
+            while in_flight.load(Ordering::Relaxed) >= limit {
+                if worker_err
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some()
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            if worker_err
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some()
+            {
+                break;
+            }
+            in_flight.fetch_add(1, Ordering::Relaxed);
+            let pairs: Vec<(String, PathBuf)> = job
+                .urls
+                .iter()
+                .cloned()
+                .zip(job.paths.iter().cloned())
+                .collect();
+            match download_batch_with_tick(&pairs, connections, parallel_downloads, None, || {}) {
+                Ok(pipeline::DownloadBatchResult::Completed(added)) => {
+                    downloaded_total = downloaded_total.saturating_add(added);
+                    if tx
+                        .send(Some((
+                            job.title.clone(),
+                            job.urls.clone(),
+                            job.paths.clone(),
+                        )))
+                        .is_ok()
+                    {
+                        job.dispatched = true;
+                    }
+                }
+                Ok(pipeline::DownloadBatchResult::Skipped) => {
+                    in_flight.fetch_sub(1, Ordering::Relaxed);
+                }
+                Err(e) => {
+                    in_flight.fetch_sub(1, Ordering::Relaxed);
+                    main_err = Some(e);
+                    break;
+                }
+            }
         }
-        Ok(pipeline::DownloadBatchResult::Skipped) => {}
-        Err(e) => {
-            main_err = Some(e);
+    } else {
+        match download_batch_with_tick(&all_pairs, connections, parallel_downloads, None, || {
+            dispatch_ready(false);
+        }) {
+            Ok(pipeline::DownloadBatchResult::Completed(added)) => {
+                downloaded_total = downloaded_total.saturating_add(added);
+            }
+            Ok(pipeline::DownloadBatchResult::Skipped) => {}
+            Err(e) => {
+                main_err = Some(e);
+            }
         }
-    }
 
-    if main_err.is_none() {
-        dispatch_ready(true);
+        if main_err.is_none() {
+            dispatch_ready(true);
+        }
     }
     if let Some(ref e) = *worker_err.lock().unwrap_or_else(|e| e.into_inner()) {
         if main_err.is_none() {

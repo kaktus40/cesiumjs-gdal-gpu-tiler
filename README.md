@@ -20,8 +20,25 @@ A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tilin
 4. **`cesium-ign-downloader` — Optional France / IGN Geoplateforme Companion Downloader** *(France-specific)*:
    - Native Rust client for the official French IGN Geoplateforme Atom (`gpf_dl`) API (`https://data.geopf.fr/telechargement/`), supporting BD ORTHO®, RGE ALTI®, BD ALTI®, BD TOPO® (layer-by-layer GeoParquet/FlatGeoBuf with exact sizes), BD PARCELLAIRE® / Parcellaire Express (PCI), LiDAR HD, and PLAN IGN.
    - Features 7-day cached volume estimation, interactive + non-interactive CLI modes, anti-HTTP 429 `aria2c` downloads (`curl` fallback), async `7z` extraction + flat `.jp2`/`.tif` consolidation (`--flatten`), parallel ASCII DEM → Float32 GeoTIFF conversion, and atomic `.download-session.json` resume.
+   - **Disk-bounded orchestrator (`--pipeline`):** Can also act as a pipeline orchestrator (`max_in_flight_departments`, `keep_raw = false`) to minimize disk footprint by streaming and purging raw archives department-by-department, at the trade-off of slower total throughput compared to pre-downloading all raw data upfront.
 
 ![From regular DEM to adaptive TIN and CesiumJS pyramid](docs/images/01_dem_vers_tin.png)
+
+| Adaptive RTIN Mesh (`cesium-viewer` Wireframe) | Paris OSM 3D Buildings (`build3dtiles` + Geocoder) |
+| :---: | :---: |
+| ![Adaptive RTIN quantized-mesh-1.0 wireframe in cesium-viewer](docs/images/viewer_alpine_terrain.png) | ![Paris OGC 3D Tiles 1.1 buildings and offline geocoder in cesium-viewer](docs/images/viewer_3d_buildings_paris.png) |
+
+---
+
+## Why This Project? (Self-Hosted Cesium ion & `ctb-tile` Alternative)
+
+Built directly around the most common pain points on the CesiumJS community forums:
+
+- **Drop-in replacement for abandoned `cesium-terrain-builder` (`ctb-tile`) & `tin-terrain`:** Reads native projections (`EPSG:2154`, UTM, etc.) directly with **zero `gdalwarp` preprocessing**, stays at **~2.6 GiB RAM** (where C++ tools OOM at 44–52 GiB), and emits full `quantized-mesh-1.0` with **Ext 1** (`octvertexnormals`), **Ext 2** (coastal + vector watermasks), and **Ext 4** (`metadata` availability).
+- **100% Self-Hosted & Air-Gapped (Zero Cesium ion Dependency):** Produces your own Terrain, OGC 3D Tiles 1.1 (`EXT_mesh_features` + `EXT_structural_metadata`), Orthoimagery, Draped Vector Overlays, Offline Geocoder, and **MapsForge `.map`** (Locus Map) — all servable with `cesium-viewer` or unpacked/packaged via `cesium-export`.
+- **Shared-Hosting & Cloud-Friendly (`PMTiles v3` + Sharding):** `cesium-export --to-pmtiles --max-shard-size 45G` packs tens of millions of tiles into seekable single-file PMTiles archives (**1 inode per shard**, zero millions-of-files overhead) with a language-agnostic `.shards.json` manifest (and `_meta.sqlite` for 3D Tiles 1.1 sub-tilesets).
+- **Bounded-Disk National Pipelines (`--pipeline` + `merge`):** `cesium-ign-downloader` can act as a streaming orchestrator (`max_in_flight_departments = 2`, `keep_raw = false`) to minimize disk footprint by processing and purging raw data department-by-department (at the trade-off of slower overall throughput than staging all raw datasets upfront), then merge overlapping border tiles with `cesium-tiler merge` and package at **81,000+ tiles/s**.
+- **Full Open-Source Stack:** Pairs directly with **[`CesiumJs-open-sensor`](https://github.com/kaktus40/CesiumJs-open-sensor)** to visualize conic/rectangular radar & FOV sensor volumes over your self-hosted 1 m terrain and 3D buildings without needing the commercial Cesium ion SDK.
 
 ---
 
@@ -59,32 +76,17 @@ brew install gdal libdeflate
 
 ---
 
-## Measured Benchmarks (RTX 5060 Laptop GPU + 24-Thread CPU)
+## Benchmark Highlights (RTX 5060 Laptop GPU + 24-Thread CPU)
 
-| Dataset | Zoom / Error | Output Produced | SQLite Size | Build Time |
-|---|---|---|---:|---:|
-| **National 1 m LiDAR DEM (France + Corsica + DROM-COM, geoids + 992k hydro)** | `z = 0..18`, `E = 1.0 m` | Full national `quantized-mesh-1.0` + Ext 1/2/4 | **81 GiB** | Overnight (~16k tiles/s peak) |
-| **National 25 m DEM** (geoids + 992k hydro polygons) | `z = 0..14`, `E = 1.0 m` | **928,956 tiles** · 1.85B triangles | **13 GiB** | ~13–32 min |
-| **Urban 1 m LiDAR (`D075` Paris, 138 tiles)** | `z = 0..18`, `E = 1.0 m` | **48,852 tiles** · 597 B/tile avg at `z = 18` | **50 MiB** | **2.9 s** (16,926 tiles/s) |
-| **Alpine 1 m LiDAR (`D005` Alps sample, 40 tiles)** | `z = 0..18`, `E = 1.0 m` | **13,480 tiles** · 674 B/tile avg at `z = 18` | **22 MiB** | **4.0 s** (3,342 tiles/s) |
-| **National 3D Buildings (49.9M features)** | `z = 12..14`, `refine: ADD` | **599,581 `.glb` tiles** · 2,431 sub-tilesets | **20 GiB** | 28 min 44 s |
-| **Standalone Test Server (`cesium-viewer`)** | HTTP/1.1 Keep-Alive + SQLite pool | Terrain + 3D Tiles + Offline Imagery | RAM < 100 MiB | **7,280 req/s** |
-| **Standalone Static Exporter (`cesium-export`)** | SQLite/MBTiles → Apache/Nginx files | `.terrain` / `.glb` / `.webp` + `.htaccess` | — | **42,025 tiles/s** |
+| Workload | Scope | Output | Time |
+|---|---|---|---:|
+| **Streaming National `RGE ALTI® 1 m` France** | 104 deliveries (`z = 0..17`, `614.91 GiB` raw → `265.79 GiB` peak) | **100.51 GiB** (4 PMTiles v3 shards, `47.72M` tiles) | **19 h 19 m** *(incl. IGN download + shared GPU/OSM)* |
+| **Streaming National `BD ALTI® 25 m` France** | 104 deliveries (`z = 0..13`, `11.1 GiB` peak) | **4.02 GiB** (`bdalti_25m.pmtiles`, 1 inode) | **20 min 24 s** |
+| **National OSM France (`france-latest.osm.pbf`, 4.8 GiB)** | `build-vector` + `build3dtiles` (no DEM) + `build-geocoder` + `build-mapsforge` | `575M` + `20G` + `2.4G` + `3.4G` (`france.map`) | **24 min 22 s** total *(at `nice -n 19`)* |
+| **3 × 1 m Departments (`cesium-tiler` vs `ctb-tile` / `tin-terrain`)** | `40` Landes + `29` Finistère + `73` Savoie (`z = 0..17`) | **3 / 3** (`2.6 GiB` RAM) vs **0 / 3 OOM** (`44–52 GiB`) | **4 min 14 s** vs `>73 min` OOM |
+| **`cesium-viewer` / `cesium-export`** | HTTP/1.1 Keep-Alive · Static dir · PMTiles v3 | RAM `< 100 MiB` · Static `.terrain`/`.glb` · Sharded PMTiles | **7,280 req/s** · **42k tiles/s** · **81k tiles/s** |
 
-### Comparative Terrain Benchmark (3 × 1 m Departments, `z = 0..17`, 62 GiB RAM)
-
-Reproducible native-binary comparison ([`bench/benchmark_terrain.sh`](bench/benchmark_terrain.sh)) on **IGN RGE ALTI 1 m** (`40` Landes flat, `29` Finistère coastal, `73` Savoie alpine — `z=0..17`, `E=1.0 m`, `--format dir` writing `.terrain` files directly):
-
-| Tool | Completed | Prep (`gdalwarp`) | Conversion | Total Time | Peak RAM | Throughput |
-|---|---|---:|---:|---:|---:|---:|
-| **`cesium-tiler`** | **3 / 3** | **0.0 s** *(reads `EPSG:2154` directly)* | **253.5 s (4 min 14 s)** | **253.5 s** | **2.53–2.60 GiB** | **7,034–7,970 tiles/s** |
-| `ctb-tile` (`ahuarte47`) | 0 / 3 *(OOM `SIGKILL`)* | 1,461.9 s *(24 min 22 s)* | >2,931.6 s *(partial)* | >4,393.4 s *(>73 min)* | **43.8–50.2 GiB** | 1,258–1,442 tiles/s |
-| `tin-terrain` (`heremaps`) | 0 / 3 *(`bad_alloc`/OOM)* | 1,580.7 s *(26 min 21 s)* | 186.4 s *(0 tiles)* | 1,767.1 s *(~29 min)* | up to **52.3 GiB** | 0 tiles/s |
-
-- **Zero preparation overhead**: `ctb-tile` (`EPSG:4326`) and `tin-terrain` (`EPSG:3857`) spend **24–26 minutes** in `gdalwarp` reprojection *alone* (6× longer than `cesium-tiler`'s entire 3-department build!) before tiling even begins.
-- **Constant ~2.6 GiB RAM vs 44–52 GiB OOM**: `cesium-tiler` completes all 3 departments (`1,941,088` tiles, `8.4 GiB`) in **4 min 14 s** while both C++ competitors exhaust 62 GiB RAM (and still fail `0/3` even at `5 m`, `z = 0..10`).
-- **Head-to-head on `3 × 10 km × 10 km` crops (`1 m`, `z = 0..17`, where all 3 tools succeed `3/3`)**: `cesium-tiler` completes all 3 zones in **`4.26 s` total** (`1.42 s` each, `5,720–5,982 tiles/s`, `1.5 GiB` RAM) vs **`40.91 s`** (`9.6×` slower, `8.5–9.5 GiB` RAM) for `ctb-tile` and **`126.77 s`** (`29.8×` slower, up to `57.2×` slower in alpine Savoie) for `tin-terrain`.
-- Full breakdown across all 3 campaigns (`1 m` departments, `5 m z=0..10`, and `10 km` crops): **[`bench/ANALYSIS.md`](bench/ANALYSIS.md)**.
+> For full tables, honest test conditions (concurrent workloads, GPU sharing, `1 m` vs `5 m` vertex density), and reproducible scripts, see **[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)** and **[`bench/ANALYSIS.md`](bench/ANALYSIS.md)**.
 
 ---
 
@@ -195,216 +197,17 @@ curl -fSL -o geoids/fr_ign_RAF20.tif    https://cdn.proj.org/fr_ign_RAF20.tif
 
 ---
 
-## Complete Parameter Reference (`cesium-tiler.toml` & CLI Flags)
+## Parameter & CLI Reference (By Theme)
 
-Every configurable parameter is documented below with its **`cesium-tiler.toml` key**, **CLI flag(s)**, **default value**, and **operational implications** (storage, speed, memory, visual quality).
+All `cesium-tiler.toml` keys, CLI flags, tuning guidance, and utility subcommands live in **[`docs/CLI_REFERENCE.md`](docs/CLI_REFERENCE.md)** so this README stays concise and easy to scan:
 
-### Global CLI Flags (All Subcommands)
-
-| CLI Flag | Default | Description & Implications |
-|---|---|---|
-| `-c, --config <PATH>` | `./cesium-tiler.toml` (auto) | Load a specific TOML configuration file. If omitted and `./cesium-tiler.toml` exists in the current directory, it is loaded automatically. |
-| `--no-config` | `false` | Ignore any `./cesium-tiler.toml` in the current directory and run strictly with built-in defaults + explicit CLI flags. Useful for reproducible CI scripts. |
-
----
-
-### Section `[hardware]` — Compute Backend & Resource Allocation
-
-Applies to `build`, `build3dtiles` (`workers`), and `export` (`workers`).
-
-| `cesium-tiler.toml` Key | CLI Override Flag(s) | Default | Implications & Tuning Guidance |
-|---|---|---|---|
-| `hardware.profile` | *(set by `cesium-tiler init --profile`)* | `"workstation"` | Informational preset label (`workstation`, `balanced`, `dedicated`, `custom`). `workstation` keeps your desktop responsive during multi-hour builds; `dedicated` saturates 100% of CPU, GPU, and NVMe bandwidth. |
-| `hardware.cpu_only` | `--cpu-only` / `--gpu` | `false` | Forces the bit-exact CPU reference RTIN engine instead of `wgpu`. **Implication:** ~5×–10× slower than a discrete GPU, but requires zero GPU drivers (ideal for headless CI/cloud VMs). |
-| `hardware.gpu_adapter` | `--gpu-adapter <STR>` | `""` (auto) | Case-insensitive substring matching a `wgpu` GPU adapter name (e.g. `"RTX"`, `"Radeon"`, `"Apple"`). Run `cesium-tiler info` to list exact names. **Implication:** prevents `wgpu` from picking an integrated GPU or software `llvmpipe` renderer on multi-GPU laptops. |
-| `hardware.workers` | `--workers <N>` | `0` (auto: `cores - 2`) | Rayon thread pool size for tile encoding, `libdeflate` gzip, 3D Tiles extrusion, and static export. **Implication:** higher values speed up encoding linearly until disk/GDAL becomes the bottleneck; reserving 2 threads keeps desktop apps snappy. |
-| `hardware.gdal_readers` | `--gdal-readers <N>` | `0` (auto: `1..4`) | Parallel GDAL super-tile reader threads (terrain GPU batches / imagery direct-source reads). **Implication:** 4–8 readers saturate NVMe SSDs, but each reader keeps up to 12 open GDAL datasets in RAM (~100–250 MiB/thread). For JP2, descend to `1` if OpenJPEG crashes — see the JPEG 2000 note below. |
-| `hardware.batch_size` | `--batch-size <64\|256>` | `256` | Number of leaf tiles processed per GPU super-tile batch (`256` = 16×16, `64` = 8×8). **Implication:** `256` uses ~154 MiB VRAM and minimizes GDAL read overhead; `64` drops VRAM usage to ~40 MiB for low-VRAM GPUs. |
-| `hardware.low_priority` | `--low-priority` / `--no-low-priority` | `false` | Sets Linux `nice +15` and `ionice` idle class. **Implication:** eliminates UI/audio/IDE stutter during background builds with negligible (< 5%) slowdown on an otherwise idle machine. |
-| `hardware.gpu_yield_ms` | `--gpu-yield-ms <MS>` | `0` | Millisecond pause between GPU super-tiles. **Implication:** `0` maximizes throughput; `2–10` ms lowers laptop fan noise/thermals and prevents desktop compositor frame drops while working alongside a build. |
-
----
-
-### Section `[paths]` — Output Directories, Storage Container & Geoids
-
-| `cesium-tiler.toml` Key | CLI Override Flag(s) | Default | Implications & Tuning Guidance |
-|---|---|---|---|
-| `paths.output_dir` | `-o, --output <PATH>` | `"./output"` | Default output directory used when `-o` is omitted or passed as a bare filename (e.g. `-o france.sqlite` resolves to `<output_dir>/france.sqlite`). Passing a path with a directory separator (e.g. `-o /mnt/ssd/a.sqlite`) always uses that exact path. |
-| `paths.format` | `--format <sqlite\|dir>` | `"sqlite"` (in `cesium-tiler.toml`) / auto | Storage backend. **`sqlite`** (recommended): single ACID file with 16 KiB B-tree pages, WAL journal, zero inode exhaustion, instant `--resume`, directly servable by `cesium-tiler serve` or exported later. **`dir`**: writes millions of physical `{z}/{x}/{y}.terrain` files directly (can exhaust ext4 inodes and slows down copies/deletes). Auto-selects `sqlite` whenever `-o` ends in `.sqlite`, `.mbtiles`, or `.db`. |
-| `paths.geoid_grid` | `--geoid-grid <PATH>` | `""` (auto) | Explicit geoid raster file or folder (`.tif`, `.gtx`, `.byn`, `.grd`, `.pgm`). When empty, auto-discovers `./geoids/` and system PROJ paths before falling back to the built-in offline model. **Implication:** improves vertical alignment with GPS/WGS84 imagery from ~1–3 m to ±1–2 cm. |
-
----
-
-### Section `[terrain]` — Quantized-Mesh 1.0 Pyramid (`cesium-tiler build`)
-
-| `cesium-tiler.toml` Key | CLI Override Flag(s) | Default | Implications & Tuning Guidance |
-|---|---|---|---|
-| *(CLI only)* | `-i, --input <PATH>...` | *(required)* | One or more input DEM files or directories. Directories are scanned recursively, deduplicated, grouped by CRS, and stacked coarsest → finest automatically. |
-| *(CLI only)* | `--source-srs <SRS>` | auto | Overrides the source CRS (e.g. `"EPSG:2154"`) for rasters lacking embedded projection metadata. |
-| `terrain.auto_vrt` | `--no-auto-vrt` / `--auto-vrt` | `true` | Automatically builds a unified multi-resolution GDAL VRT in `<work_dir>/.tin_vrt/source.vrt`. Disable only when feeding a single pre-built `.vrt` or GeoTIFF directly. |
-| `terrain.min_zoom` | `--min-zoom <Z>` | `0` | Coarsest TMS zoom level generated. **Implication:** CesiumJS requires `min_zoom = 0` so root globe tiles exist. |
-| `terrain.max_zoom` | `--max-zoom <Z>` | `0` (auto) | Finest TMS zoom level (`0` = computed automatically from DEM resolution). **Major implication:** each `+1` zoom level multiplies total tile count, disk size, and build time by **~4×** (`z=14` ≈ 14 m/sample for 25 m DEMs; `z=16` ≈ 3.4 m; `z=17` ≈ 1.7 m; `z=18` ≈ 0.85 m for 1 m LiDAR). |
-| `terrain.max_error` | `--max-error <METERS>` | `1.0` | Maximum vertical geometric error in meters at `z_max` (doubles at every coarser zoom level: `E(z) = max_error * 2^(z_max - z)`). **Major implication:** directly controls mesh density and disk footprint. `0.5 m` gives ultra-crisp cliffs (~1.8× larger); `1.0 m` is the balanced sweet spot; `1.5–2.0 m` yields compact archives on national 1 m builds. |
-| `terrain.error_mode` | `--error-mode <max\|strict>` | `"max"` | RTIN bottom-up error propagation rule. **`max`** (Martini): compact meshes with tight practical accuracy. **`strict`** (Evans additive bound): mathematically guaranteed upper error bound across all triangles (~20–40% more triangles). |
-| `terrain.feature_d2_abs` | `--feature-d2-abs <METERS>` | `0.0` (off) | Optional 2nd-order vertical curvature breakline filter in meters. When `> 0`, sharp ridges/cliffs exceeding this curvature are forced into the mesh even if below `max_error`. **Implication:** `0.0` (default) lets exact RTIN control triangle budget cleanly; small non-zero values increase triangle count and disk footprint. |
-| `terrain.feature_d2_slope` | `--feature-d2-slope <M/M>` | `0.0` (off) | Optional 2nd-order slope breakline filter (m/m). Guarded by `max_abs >= 0.5 * max_error` so sub-tolerance micro-noise at `z = 17..18` never bloats tiles. **Implication:** `0.0` (default) is fastest and most compact; opt in (e.g. `0.25`) only when accentuating sharp escarpments. |
-| `terrain.adaptive_borders` | `--adaptive-borders` / `--force-borders` | `true` | Uses 1D adaptive RTIN borders instead of locking all 256 perimeter vertices on every tile. **Major implication:** reduces archive size by **3×–5×** on flat/rolling terrain with zero cracks between same-zoom tiles. Low zoom levels (`z <= 5`) automatically retain curved borders to preserve 3D Earth curvature. |
-| `terrain.vertical_datum` | `--vertical-datum <wgs84\|preserve>` | `"wgs84"` | **`wgs84`**: converts orthometric MSL elevations to WGS84 ellipsoidal heights (`h = H + N`) required by CesiumJS. **`preserve`**: leaves input elevations untouched (use if source DEM is already ellipsoidal WGS84). |
-| `terrain.vertical_shift` | `--vertical-shift <METERS>` | `0.0` | Constant vertical offset added to all vertex heights (useful for datum calibration or bathymetry offset). |
-| `terrain.include_normals` | `--no-normals` / `--normals` | `true` | Embeds Cesium Extension 1 (`octvertexnormals`, 2 bytes/vertex). **Implication:** enables dynamic solar hillshading and realistic lighting in CesiumJS for ~+15% archive size. |
-| `terrain.watermask_below` | `--watermask-below <METERS>` | `""` (off) | Emits Cesium Extension 2 (`watermask`) marking orthometric heights `<= threshold` (e.g. `0.5` m) as animated ocean/coastal water. **Implication:** tiny size cost on uniform tiles (1 byte), 256×256 mask only along coastlines. |
-| `terrain.watermask_vector` | `--watermask-vector <PATH>` | `""` (off) | OGR vector water polygon layer (`.parquet`, `.fgb`, `.gpkg`, `.shp`, `.geojson`) burned into Extension 2 and OR-merged with `watermask_below` for inland lakes and rivers. **Implication:** indexed once in RAM (~4 s for 1M polygons); adds ~1–5% overhead on tiles crossed by rivers/lakes. |
-| `terrain.metadata_availability` | `--metadata-availability <N>` | `0` (off) / `10` (wizard) | Embeds Cesium Extension 4 subtree availability JSON into tiles at every `z % N == 0` (`0` disables). **Major implication:** essential for large/national pyramids (`10` recommended) — keeps `layer.json` under **~1 KiB** instead of tens of megabytes and eliminates CesiumJS startup lag. |
-| `terrain.gzip` | `--no-gzip` / `--gzip` | `true` | Gzip-compresses `.terrain` payloads using thread-local `libdeflate` (or `flate2` fallback). **Implication:** ~3× smaller archives and directly compatible with `Content-Encoding: gzip` in CesiumJS/Nginx/Apache. |
-| `terrain.gzip_level` | `--gzip-level <1..12>` | `6` | Compression level (`1..=12` with `libdeflate`, `1..=9` with `flate2`). **Implication:** `6` is fastest; `9` trims an extra **~5–8%** off final archive size with minimal wall-clock cost on multi-core CPUs. |
-| `terrain.resume` | `--resume` / `--no-resume` | `false` | Resumes an interrupted build from `.tin_checkpoint.bin` with zero recomputation. Safe after `Ctrl-C` or power loss. |
-
----
-
-### Section `[tiles3d]` — OGC 3D Tiles 1.1 Pyramid (`cesium-tiler build3dtiles`)
-
-| `cesium-tiler.toml` Key | CLI Override Flag(s) | Default | Implications & Tuning Guidance |
-|---|---|---|---|
-| *(CLI only)* | `-i, --input <PATH>...` | *(required)* | One or more vector files or folders (`.gpkg`, `.parquet`, `.fgb`, `.geojson`, `.shp`). |
-| *(CLI only)* | `--bbox "w,s,e,n"` | full extent | Optional WGS84 (`EPSG:4326`) geographic clip box to extract a single city/region quickly. |
-| `tiles3d.leaf_zoom` | `--leaf-zoom <Z>` | `14` | Quadtree leaf zoom level (~2.2 km × 1.6 km tiles at mid-latitudes). **Implication:** lower values produce fewer, heavier `.glb` files; higher values produce more HTTP requests. `14` is optimal for city-to-national scale. |
-| `tiles3d.lod_levels` | `--lod-levels <N>` | `3` | Number of additive multi-LOD levels (`refine: "ADD"`, default `z = 12..14`). **Implication:** prevents loading millions of small houses when zoomed out while guaranteeing zero geometry duplication. |
-| `tiles3d.skirt_depth` | `--skirt-depth <METERS>` | `2.5` | Foundation wall depth extruded below ground elevation. **Implication:** prevents buildings from appearing to float on steep mountain slopes or across TIN simplification errors. |
-| `tiles3d.vertical_datum` | `--vertical-datum <wgs84\|preserve>` | `"wgs84"` | Must match your terrain pyramid's `vertical_datum` so buildings sit flush on the terrain surface. |
-| `tiles3d.vertical_shift` | `--vertical-shift <METERS>` | `0.0` | Constant vertical offset added to all 3D objects. |
-| `tiles3d.gzip` | `--no-gzip` / `--gzip` | `true` | Gzip-compresses `.glb` tiles and external `sub/*.json` tilesets (~3× smaller archives). |
-| `tiles3d.buildings_only` | `--buildings-only` / `--include-extra` | `false` | When `true`, only extrudes buildings and tanks (skips 3D lattice towers/pylons, bridges/dams, and sports fields for smaller/faster builds). |
-| *(CLI only)* | `--dem <PATH>` | none | Optional DEM source used to drape 2D layers without Z coordinates (e.g. `zone_de_vegetation`, sports fields): accepts any GDAL raster/VRT **or** a `quantized-mesh` `.sqlite` / `.mbtiles` terrain pyramid built by `cesium-tiler build`. |
-
----
-
-### Section `[imagery]` — Orthoimagery Pyramid (`cesium-tiler build-imagery`)
-
-| `cesium-tiler.toml` Key | CLI Override Flag(s) | Default | Implications & Tuning Guidance |
-|---|---|---|---|
-| *(CLI only)* | `-i, --input <PATH>...` | *(required)* | One or more orthoimagery files or directories (`.tif`, `.tiff`, `.jp2`, `.vrt`, COG, ECW/SID if supported by GDAL). Coarser layers are automatically stacked beneath finer layers in multi-resolution VRTs. |
-| *(CLI only)* | `--source-srs <SRS>` | auto | Overrides source CRS (e.g. `"EPSG:2154"`) for imagery lacking embedded projection metadata. |
-| `imagery.tile_format` | `--tile-format <webp\|jpeg\|png>` | `"webp"` | **`webp`** (recommended): ~30–40% smaller than JPEG + full alpha transparency for dataset borders, native in CesiumJS & all modern browsers. **`jpeg`**: universal opaque RGB (no transparency). **`png`**: lossless RGBA (~4×–8× larger). |
-| `imagery.quality` | `--quality <1..100>` | `82` | Lossy compression quality for WebP/JPEG (ignored for PNG). **`75–82`** gives crisp aerial detail at minimal disk cost; **`85–92`** is archival quality (~1.5×–2× larger). |
-| `imagery.scheme` | `--scheme <webmercator\|geodetic>` | `"webmercator"` | **`webmercator`** (`EPSG:3857`): standard MBTiles 1.3 / Slippy TMS grid (`2^z × 2^z`). **`geodetic`** (`EPSG:4326`): 1:1 Cesium geodetic grid (`2^(z+1) × 2^z`) matching `quantized-mesh-1.0`. |
-| `imagery.min_zoom` | `--min-zoom <Z>` | `0` | Coarsest zoom level generated (`0` recommended for full globe zoom-out). |
-| `imagery.max_zoom` | `--max-zoom <Z>` | `0` (auto) | Finest zoom level (`0` = computed automatically from source pixel resolution). **Major implication:** each `+1` zoom multiplies tile count and disk size by **~4×** (`z=15` ≈ 4.8 m/px; `z=17` ≈ 1.2 m/px; `z=18` ≈ 0.6 m/px; `z=19` ≈ 0.3 m/px). |
-| `imagery.tile_size` | `--tile-size <256\|512>` | `256` | Tile edge size in pixels (`256` standard; `512` hi-DPI reduces request count 4× with 4× larger tiles). |
-| `imagery.nodata_black` | `--nodata-black` / `--no-nodata-black` | `false` | Treats exact pure-black RGB `(0, 0, 0)` pixels as transparent NoData collars (useful for legacy ortho tiles without an alpha/mask band). |
-
-> **Note utilisateur — JPEG 2000 / IGN BD ORTHO® : fiabilité avant vitesse.**
->
-> `build-imagery` lit les `.jp2` sur GPU via **NVIDIA `nvJPEG2000`** (`libnvjpeg2k.so.0` + `libcudart.so` chargées dynamiquement via `dlopen` lorsque disponibles, pour les fenêtres `≤ 4096×4096`), et bascule sinon sur le driver GDAL `JP2OpenJPEG` (`libopenjp2`) en lecture directe sans VRT global : chaque thread garde au plus 12 datasets ouverts et lit à résolution 1:1 pour utiliser les overviews wavelet intégrées. Côté encodage, `--tile-format webp` appelle directement `libwebp` via `dlopen` (`method = 1`, import `RGBX`/`RGBA` sans `/vsimem/`), avec repli automatique sur GDAL. Le parallélisme vient des threads Rust, **jamais** des pools internes du codec.
->
-> - **Gardez `OPJ_NUM_THREADS=0`** (`0` = désactive le pool OpenJPEG ; `1` = pool d’un thread, donc risque de corruption heap sous charge). Le binaire pose déjà `OPJ_NUM_THREADS=0`, `GDAL_NUM_THREADS=1`, `VRT_NUM_THREADS=1` et `JP2OPENJPEG_USE_THREADED_IO=NO` si vous ne les définissez pas ; ne les surchargez pas avec `ALL_CPUS`.
-> - **Sans GPU NVIDIA / `nvJPEG2000`**, tous les `.jp2` passent par le driver GDAL `JP2OpenJPEG` (`gdalinfo --formats`). Vérifiez la présence de `libnvjpeg2k.so.0` + `libcudart.so` si vous attendez un décodage GPU.
-> - **Dimensionnement** : `--gdal-readers 4..8` pour saturer le NVMe, avec `--workers` réduit en conséquence (par exemple 16/8 sur 24 cœurs). `GDAL_CACHEMAX=1024..2048` suffit ; 8192 n’accélère pas le décodage. Si OpenJPEG continue de planter, **descendre jusqu’à `--gdal-readers 1`** : `script/relaunch_imagery.sh` le fait automatiquement (8 → 4 → 2 → 1 après 3/6/9 crashes).
-> - **`--resume` est O(1)** depuis l’ajout du checkpoint `<work_dir>/.imagery_checkpoint.bin` : le FIFO Morton est restauré directement, sans redécoder toutes les tuiles z=14. Sans ce fichier (run démarré avant la mise à jour, ou paramètres modifiés), le tiler retombe sur l’ancienne détection O(N) par scan MBTiles — compatibilité conservée. Ne supprimez pas ce fichier pendant un build.
-> - **Pour un run sans surveillance**, lancez `./script/relaunch_imagery.sh` : il vérifie que le schéma MBTiles est lisible avant chaque reprise (l’ouverture SQLite récupère le WAL ; un `quick_check` complet prendre >15 min sur un archive de 150 Gio et est laissé à une vérification manuelle), détecte l’absence de progrès, dégrade automatiquement le nombre de lecteurs et ne s’arrête que sur une fin propre (code 0 + ligne `Imagery pyramid complete` + metadata MBTiles).
-
----
-
-### Mapbox-Style Vector Pyramids (`cesium-tiler build-vector`)
-
-Converts any OGR-readable vector datasets (`.shp`, `.gpkg`, `.fgb`, `.geojson`, `.parquet`) or native `.osm.pbf` extracts ([`cesium-osm`](crates/cesium-osm/)) into a **styled transparent 256×256 RGBA WebP/PNG pyramid** (`--tile-format webp` [default] / `png`) or a **Mapbox-style MVT pyramid** (`--tile-format mvt` `.pbf`) ready for `cesium-viewer --imagery` or `cesium-export`.
-
-| CLI Flag | Default | Implications & Tuning Guidance |
-|---|---|---|
-| `-i, --input <PATH>...` | optional with `--style` | One or more vector files (`.shp`, `.gpkg`, `.fgb`, `.geojson`, `.parquet`, `.osm.pbf`) or directories, searched recursively and reprojected to `EPSG:4326` / WebMercator on the fly. |
-| `--style <STYLE.json>` | none | Mapbox/MapLibre GL Style v8 JSON (`version`, `name`, `sources`, `layers` with `type`: `fill`/`line`/`circle`, `source-layer`, `minzoom`/`maxzoom`, `filter`, and `paint`). |
-| `-o, --output <PATH>` | `[paths].output_dir/vector.*` | `.mbtiles`/`.sqlite` for `--format sqlite` (default); a directory for `--format dir`. |
-| `--format <sqlite\|dir>` | auto | `sqlite` writes an MBTiles container (`tiles` + `metadata` including `vector_layers` TileJSON and embedded `style`); `dir` writes `{z}/{x}/{y}.{pbf\|png}`. |
-| `--tile-format <webp\|png\|mvt>` | `webp` | `webp` (smallest footprint) and `png` pre-render transparent 256×256 RGBA tiles from the Mapbox `paint`/`layout` rules; `mvt` encodes Mapbox Vector Tiles v2.1 (points, lines, polygons). |
-| `--quality <1..=100>` | `55` | WebP encoding quality for `--tile-format webp` (55 gives ~2× smaller tiles than 85 on flat vector overlays). |
-| `--layer <NAME>` | `"features"` | Default `source-layer` name when `--style` is not provided. |
-| `--bbox <W,S,E,N>` | full extent | Geographic clip in EPSG:4326 degrees, e.g. `--bbox 2.25,48.80,2.40,48.95`. |
-| `--min-zoom <Z>` / `--max-zoom <Z>` | `8` / `14` | Pyramid zoom range. |
-| `--simplification <F>` | `1.0` | Tile-space vertex deduplication/simplification threshold in `0..=4096` MVT units. |
-| `--max-tile-size <BYTES>` | `2000000` | Encoded MVT tile size cap in bytes. |
-| `--gzip` / `--no-gzip` | `true` | Gzip-compresses `.pbf` MVT tiles via `libdeflate` (`Content-Encoding: gzip`). |
-| `--attributes <A,B,...>` | all (max 16) | Comma-separated attribute allowlist to include in MVT tiles. |
-| `--workers <N>` | config `workers` | Rayon worker threads for parallel clipping, encoding/rendering, and compression. |
-
-Example `style.json` (Mapbox GL Style v8 subset):
-```json
-{
-  "version": 8,
-  "name": "France Vector Layers",
-  "sources": {
-    "bdtopo": { "type": "vector", "tiles": ["./data/routes.fgb", "./data/hydro.shp"] }
-  },
-  "layers": [
-    {
-      "id": "major-roads",
-      "type": "line",
-      "source": "bdtopo",
-      "source-layer": "routes",
-      "minzoom": 8,
-      "maxzoom": 14,
-      "filter": ["in", "nature", "Autoroute", "Nationale"],
-      "paint": { "line-color": "#f59e0b", "line-width": 2.0, "line-opacity": 0.9 }
-    }
-  ]
-}
-```
-
----
-
-### Section `[server]` — Standalone Test & Visualization Server (`cesium-viewer`)
-
-*(Dedicated standalone executable with zero GDAL and zero system SQLite dependencies — auto-loads `[server]` from `./cesium-tiler.toml` unless `--no-config` is passed.)*
-
-| `cesium-tiler.toml` Key | CLI Override Flag(s) | Default | Implications & Tuning Guidance |
-|---|---|---|---|
-| *(CLI only)* | `<PATH>` | *(required)* | Terrain directory or `.sqlite` / `.mbtiles` archive to serve at `/tiles/`. |
-| `server.tiles3d` (repeatable line) | `--tiles3d NAME=PATH` (repeatable) | none | Optional OGC 3D Tiles 1.1 directory or `.sqlite` archive served simultaneously at `/tiles3d/{name}/tileset.json`. The CLI accepts a plain `PATH` (name = file/directory stem) or an explicit `NAME=PATH`; names must be unique. Multiple sources (e.g. buildings + other 3D Tiles) get independent viewer toggles. |
-| `server.imagery` | `--imagery <PATH>` | `""` | Optional local offline orthoimagery MBTiles/SQLite archive or TMS directory served at `/imagery/` and automatically selected as the default CesiumJS basemap. |
-| *(CLI only)* | `--geocoder <PATH>` | none | Optional offline address SQLite DB (`format=cesium-geocoder`, built by [`script/geocoder`](script/README.md)). Enables the viewer search bar (`/api/geocode`) and click-to-address reverse lookup (`/api/reverse`). |
-| *(CLI only)* | `-c, --config <PATH>` / `--no-config` | `./cesium-tiler.toml` (auto) | Load a specific `cesium-tiler.toml` or ignore `./cesium-tiler.toml`. |
-| `server.host` | `--host <ADDR>` | `"127.0.0.1"` | Bind address (`"127.0.0.1"` = local machine only; `"0.0.0.0"` = accessible on your LAN). |
-| `server.port` | `-p, --port <PORT>` | `8080` | TCP listening port for both the tile API and the embedded CesiumJS viewer (`http://<host>:<port>/`). |
-| `server.wms_url` | `--wms-url <URL>` | `""` | Custom WMS base imagery endpoint added to the embedded CesiumJS viewer (default viewer provides global EOX Sentinel-2, Esri World Imagery, and OpenStreetMap). |
-| `server.wms_layer` | `--wms-layer <LAYER>` | `""` | WMS layer name paired with `wms_url`. |
-
-The browser reads `/viewer-config.json` (`terrain`, `tilesets3d`, imagery/WMS settings, `hasGeocoder`). `window.cesiumViewer` is exposed for automation/debugging.
-
----
-
-### Standalone Exporter (`cesium-export`) — Zero GDAL / Zero System SQLite
-
-`cesium-export` unpacks any terrain (`quantized-mesh-1.0`), OGC 3D Tiles 1.1, orthoimagery MBTiles 1.3, or offline geocoder `.sqlite`/`.mbtiles` archive into physical static files on any bare machine (no GDAL, no SQLite, no GPU required):
-
-| CLI Flag | Default | Implications & Tuning Guidance |
-|---|---|---|
-| `-i, --input <SQLITE>` | *(required)* | Input `.sqlite` / `.mbtiles` archive (auto-detects terrain, 3D Tiles 1.1, WebP/JPEG/PNG imagery, or `format=cesium-geocoder`). |
-| `-o, --output <DIR>` | *(required)* | Destination folder for `{z}/{x}/{y}.{terrain\|glb\|webp\|jpg\|png}` + `layer.json` / `tileset.json` / `tilemapresource.xml` / `WMTSCapabilities.xml` / `tilejson.json` / `geocoder.json`. |
-| `--min-zoom <Z>` / `--max-zoom <Z>` | all | Optional zoom range filter (e.g. export only `z = 0..14` for a preview server). |
-| `--gunzip` | `false` | Decompress gzipped terrain/3D Tiles during export (ignored for imagery; increases terrain disk usage ~3×). |
-| `--service tms\|wmts\|xyz` | `tms` | Imagery only. **TMS** keeps the MBTiles bottom-up rows and writes a complete `tilemapresource.xml` (`global-mercator`/`global-geodetic`, `Origin`, `TileSets`) — the Cesium-ready default. **WMTS** flips to top-down rows and writes `WMTSCapabilities.xml` with RESTful `ResourceURL` templates. **XYZ** flips to top-down rows and writes `tilejson.json` for `UrlTemplateImageryProvider`. |
-| `--wmts-base-url <URL>` | `.` | Public base URL written into the WMTS `GetCapabilities` / `ResourceURL` (use the final HTTPS URL behind your reverse proxy). |
-| `--to-postgis <FILE.sql>` | — | For `cesium-geocoder` archives: write a standalone PostGIS dump (`geometry(Point,4326)` + GiST + `tsvector`/GIN + `COPY ... FROM STDIN`). |
-| `--to-mysql <FILE.sql[.gz]>` | — | For `cesium-geocoder` archives: write a MySQL 8+ / MariaDB 10.6+ SQL dump (`POINT` SRID 4326 + `SPATIAL` + `FULLTEXT`), auto-gzipped if ending in `.gz`. |
-| `--web-config` | `false` | Writes ready-to-use Apache (`.htaccess`) and Nginx (`nginx_terrain.conf` / `nginx_3dtiles.conf` / `nginx_imagery.conf` / `nginx_geocoder.conf`) configs in the output directory. |
-| `--workers <N>` | `cores - 2` | Parallel filesystem writer threads (~40,000 tiles/s on NVMe). |
-| `--resume` | `false` | Skips tiles that already exist on disk (safe resume after `Ctrl-C`). |
-| `--no-db-copy` | `false` | For geocoder: skip copying `addresses.sqlite` next to `geocoder.json`. |
-
-Imagery is **never transcoded**: the MIME type and file extension always come from `metadata.format`, so a WebP pyramid stays WebP in `tilemapresource.xml`, `WMTSCapabilities.xml`, and `tilejson.json`. To obtain JPEG, build the pyramid with `build-imagery --tile-format jpeg`.
-
-For geocoder archives the exporter writes `geocoder.json` (count, bounds, source metadata), copies `addresses.sqlite` unless `--no-db-copy`, and can emit a PostGIS SQL dump with `--to-postgis` or MySQL/MariaDB SQL with `--to-mysql`. The PostGIS table uses WGS84 points (`SRID=4326`), a GiST spatial index and a French `tsvector` GIN index equivalent to the SQLite FTS5 index.
-
----
-
-### Additional `cesium-tiler` Utility Subcommands
-
-| Subcommand | Key Flags | Purpose |
-|---|---|---|
-| **`cesium-tiler init`** | `-o <PATH>`, `--profile <workstation\|balanced\|dedicated>`, `-y/--non-interactive` | Inspects host hardware (CPU, RAM, GPUs, disk, geoids) and interactively generates a didactic `cesium-tiler.toml`. |
-| **`cesium-tiler build-vector`** | `-i <SHP\|GPKG\|FGB...>`, `--style <STYLE.json>`, `-o <MBTILES>`, `--tile-format <webp\|png\|mvt>`, `--quality <1..=100>`, `--layer`, `--bbox`, `--min-zoom/--max-zoom`, `--simplification`, `--attributes`, `--format`, `--gzip/--no-gzip` | Builds a Mapbox-style WebP/PNG raster or MVT vector pyramid (see dedicated section above; `--quality` defaults to `55` for vector overlays, independent of `build-imagery` ortho `--quality`). |
-| **`cesium-tiler inspect`** | `<FILE \| SQLITE>`, `--tile z/x/y` | Decodes a `.terrain` file (or SQLite entry) and prints ECEF header, height range, Horizon Occlusion Point, vertex/triangle counts, normals, watermask, and Extension 4 metadata. |
-| **`cesium-tiler repair-roots`** | `<SQLITE>` | Repairs low-zoom (`z <= 5`) root tiles in-place (< 1 s) for legacy archives so CesiumJS 3D mode renders the globe immediately. |
-| **`cesium-tiler generate-test-dem`** | `-o <TIF>`, `--west/--south/--east/--north`, `--width/--height` | Generates a synthetic alpine GeoTIFF DEM for zero-download testing and benchmarking. |
-| **`cesium-tiler info`** | *(none)* | Prints the full hardware & environment report (CPU, RAM, detected `wgpu` GPUs, GDAL version, free disk space, local geoids). |
+- **Compute & I/O (`[hardware]`, `[paths]`):** `cpu_only`, `gpu_adapter`, `workers`, `gdal_readers`, `batch_size`, `geoid_grid`.
+- **Terrain (`cesium-tiler build`):** `min_zoom`/`max_zoom`, `max_error`, `error_mode`, `adaptive_borders`, `include_normals`, `watermask_below`/`watermask_vector`, `flatten_polygon`/`flatten_blend`/`flatten_datum`, `metadata_availability`, `--resume`.
+- **3D Tiles 1.1 (`build3dtiles` & `build-pointcloud`):** `leaf_zoom`, `lod_levels`, `skirt_depth`, `buildings_only`, `--dem`, `--bbox`, plus `.las`/`.laz`/`.copc.laz` point clouds (`classification`, `intensity`, `COLOR_0`).
+- **Orthoimagery (`cesium-tiler build-imagery`) & JPEG 2000 Note:** `tile_format` (`webp`/`jpeg`/`png`), `quality`, `scheme`, `nvJPEG2000` / `OPJ_NUM_THREADS=0`, `relaunch_imagery.sh`.
+- **Vector Pyramids (`cesium-tiler build-vector`):** Mapbox GL Style v8 JSON → WebP/PNG/MVT `.pbf`.
+- **Exporter (`cesium-export`) & Viewer (`cesium-viewer`):** `--archive`, `--to-pmtiles`, `--shards`/`--max-shard-size`, `--to-mysql`/`--to-postgis`, `--tiles3d NAME=PATH`, `--tiles3d-style`, `--imagery`, `--geocoder`.
+- **Utilities:** `init`, `merge`, `build-mapsforge`, `build-pointcloud`, `inspect`, `repair-roots`, `generate-test-dem`, `info`, and `cesium-ign-downloader --pipeline`.
 
 ---
 
@@ -460,8 +263,12 @@ See **[script/README.md](script/README.md)** for compilation instructions, full 
 
 | Document | Audience | Contents |
 |---|---|---|
-| **[User Guide & API Reference](docs/USER_GUIDE.md)** | Users & Integrators | Step-by-step workflows, `cesium-tiler init` & `cesium-tiler.toml` guide, geoid setup, **Rust library API (`cesium-tiler-core`)**, **HTTP/REST API**, **CesiumJS integration snippet**, and **Apache/Nginx deployment** |
-| **[Developer & Algorithms Guide](docs/DEVELOPER_GUIDE.md)** | Contributors & Engineers | Deep-dive into every algorithm (2nd-order filter, RTIN/LEB, 4 WGSL shaders, VRAM ping-pong, Morton FIFO, WGS84/HOP, scanline watermask, 3D Tiles 1.1 earcut/roofs/glTF, multi-res VRT, Keep-Alive server) + full codebase map |
+| **[CLI & Parameter Reference](docs/CLI_REFERENCE.md)** | Users & DevOps | Complete `cesium-tiler.toml` + CLI flag reference (`[hardware]`, `[paths]`, `[terrain]`, `[tiles3d]`, `[imagery]`, `build-vector`, `cesium-export`, `cesium-viewer`, JPEG 2000 note, utilities) |
+| **[Benchmarks & Honest Methodology](docs/BENCHMARKS.md)** | Evaluators & Architects | National `RGE ALTI® 1 m`, `BD ALTI® 25 m`, `france-latest.osm.pbf`, comparative `ctb-tile`/`tin-terrain` results, and transparent test conditions |
+| **[User Guide & API Reference](docs/USER_GUIDE.md)** | Users & Integrators | Step-by-step workflows, recipes (`build_osm_example.sh`, `pipeline_rgealti_1m.toml`), geoid setup, **Rust library API**, **HTTP/REST API**, and **Apache/Nginx/PHP deployment** |
+| **[Developer & Algorithms Guide](docs/DEVELOPER_GUIDE.md)** | Contributors & Engineers | Beginner-friendly crate tour, algorithms (RTIN/LEB, 4 WGSL shaders, Morton FIFO, 3D Tiles 1.1, `cesium-osm`), and how to maintain/extend the codebase |
+| **[Architecture Diagrams](docs/ARCHITECTURE.md)** | Contributors & Engineers | Static class views, `.osm.pbf` multi-pass sequence, and end-to-end functional flowcharts |
+| **[IGN Streaming Pipeline](docs/IGN_PIPELINE.md)** & **[PMTiles Sharding](docs/PMTILES_SHARDING.md)** | Production Operators | Bounded-disk `--pipeline` orchestration and `.shards.json` + `_meta.sqlite` server integration |
 | **[Geospatial Data Catalog](docs/DATA_CATALOG.md)** | GIS / Data Engineers | Supported raster/vector formats, multi-resolution VRT stacking, external PROJ geoid grids, `VectorFieldMap` schema aliases, NoData sentinels, and SQLite archive schemas |
 | **[Optional Enrichment Scripts](script/README.md)** | Data Enrichment Users | Optional Rust utilities in `script/`: `build-geocoder`, `enrich-3dtiles-addresses`, `enrich-3dtiles-rnb`, `enrich-3dtiles-premium`, `audit-archives`, and `prep-parcellaire` |
 

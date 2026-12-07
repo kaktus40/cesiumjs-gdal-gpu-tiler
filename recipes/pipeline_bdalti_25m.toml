@@ -1,0 +1,45 @@
+# ==============================================================================
+# Pipeline complet : BD ALTI® 25 m (tous les départements de France)
+#   1. Télécharge et décompresse département par département (BDALTI 25m, FRA)
+#   2. Génère uniquement le niveau maximal de chaque département (z=13 pour 25m)
+#      et supprime immédiatement les bruts (keep_raw = false)
+#   3. Assemble tous les départements en une pyramide complète (z=0..13)
+#   4. Convertit en PMTiles v3 découpés à 45 Go max par shard (+ .shards.json)
+# ==============================================================================
+
+[tools]
+tiler  = "../target/release/cesium-tiler"
+export = "../target/release/cesium-export"
+viewer = "../target/release/cesium-viewer"
+
+[[jobs]]
+name = "bdalti_25m_france"
+resource = "BDALTI"
+format = "ASC"
+format_mnt = "ASC"
+resolution = "25m"
+zone = "all"
+work_dir = "../work/bdalti_25m"
+output_dir = "../deploy/bdalti_25m"
+keep_raw = false
+
+[jobs.hooks]
+on_start = [
+  "mkdir -p ../deploy/bdalti_25m"
+]
+on_department = [
+  "{tiler} build -i {dept_raw_dir} -o {parts_dir}/{dept}.sqlite --min-zoom 13 --max-zoom 13 --format sqlite"
+]
+on_department_error = [
+  "echo '[error] Département {dept} : {error}' >> {work_dir}/errors.log"
+]
+on_all_downloaded = [
+  "{tiler} merge -i {parts_dir} -o {work_dir}/france_bdalti_25m.sqlite --min-zoom 0 --delete-inputs"
+]
+on_complete = [
+  "{export} -i {work_dir}/france_bdalti_25m.sqlite -o ../deploy/bdalti_25m --to-pmtiles ../deploy/bdalti_25m/bdalti_25m.pmtiles --max-shard-size 45G --no-db-copy",
+  "rm -f {work_dir}/france_bdalti_25m.sqlite"
+]
+on_error = [
+  "echo '[abort] Job {job} échoué : {error}' >&2"
+]

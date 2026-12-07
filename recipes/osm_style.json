@@ -4,7 +4,7 @@
   "sources": {
     "osm": {
       "type": "vector",
-      "tiles": ["./input/france-latest.osm.pbf"],
+      "tiles": ["./input/corse-latest.osm.pbf"],
       "minzoom": 6,
       "maxzoom": 15,
       "attribution": "OpenStreetMap contributors"

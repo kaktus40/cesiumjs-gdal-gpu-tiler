@@ -10,6 +10,7 @@
 //!   for instant zero-recomputation `--resume`.
 
 use crate::checkpoint::{CheckpointPayload, CheckpointSlot, PyramidCheckpoint};
+use crate::flatten_poly::{FlattenDatum, SpatialFlattenIndex};
 use crate::gdal_io::{DemMetadata, MultiZoneDemReader, SuperTileGrid, VerticalDatumMode};
 use crate::geoid::GeoidModel;
 use crate::gpu::{GpuBatchPool, GpuContext, GpuReduceJob, GpuTileParams, HALO_STRIDE};
@@ -80,6 +81,13 @@ pub struct PyramidConfig {
     /// Optional OGR vector water polygon layer (`.parquet`, `.fgb`, `.gpkg`, `.shp`) such as
     /// OSM Water, Overture Base/Water, or national hydrography for lakes & rivers watermask.
     pub watermask_vector: Option<PathBuf>,
+    /// Optional OGR 3D polygon dataset (`.geojson`, `.gpkg`, `.fgb`, `.shp`) used to flatten or
+    /// grade terrain elevations before RTIN tessellation (each vertex carries its target `Z`).
+    pub flatten_polygon: Option<PathBuf>,
+    /// Smooth cosine transition width in meters outside `--flatten-polygon` edges (`0.0` = sharp).
+    pub flatten_blend_m: f64,
+    /// Vertical datum of `--flatten-polygon` `Z` coordinates (`Wgs84` ellipsoidal or `Ortho`).
+    pub flatten_datum: FlattenDatum,
     /// Optional Cesium `metadataAvailability` cadence (e.g. `Some(10)` embeds Extension 4
     /// subtree availability JSON into every tile at `z % 10 == 0` and keeps `layer.json` tiny).
     pub metadata_availability: Option<u8>,
@@ -129,6 +137,9 @@ impl Default for PyramidConfig {
             include_normals: true,
             watermask_below: None,
             watermask_vector: None,
+            flatten_polygon: None,
+            flatten_blend_m: 0.0,
+            flatten_datum: FlattenDatum::Wgs84,
             metadata_availability: None,
             gzip: true,
             gzip_level: DEFAULT_GZIP_LEVEL,
@@ -1029,6 +1040,15 @@ pub fn build_pyramid(cfg: &PyramidConfig) -> Result<PyramidStats> {
             None
         };
     let geoid_info = geoid_model.as_ref().map(|g| g.summary().to_string());
+    let flatten_index: Option<Arc<SpatialFlattenIndex>> = match &cfg.flatten_polygon {
+        Some(path) => Some(SpatialFlattenIndex::load(
+            path,
+            &prepared_vrt.active_bounds_4326,
+            cfg.flatten_blend_m,
+            cfg.flatten_datum,
+        )?),
+        None => None,
+    };
 
     let max_st_depth: usize = if cfg.batch_size >= 256 {
         4
@@ -1215,7 +1235,17 @@ pub fn build_pyramid(cfg: &PyramidConfig) -> Result<PyramidStats> {
         }
 
         while let Some((st_coord, grid_opt)) = reorder_buf.remove(&expected_idx) {
-            let root_payload = if let Some(grid) = grid_opt {
+            let root_payload = if let Some(mut grid) = grid_opt {
+                if let Some(ref fl) = flatten_index {
+                    fl.apply_to_grid(
+                        &mut grid.heights,
+                        Some(&mut grid.valid),
+                        grid.side_samples,
+                        &st_coord.bounds(),
+                        geoid_model.as_deref(),
+                        cfg.vertical_shift,
+                    );
+                }
                 engine.process_supertile(
                     cfg,
                     z_max,

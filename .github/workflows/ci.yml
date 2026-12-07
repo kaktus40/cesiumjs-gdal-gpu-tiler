@@ -78,14 +78,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Run unit tests (default + libdeflate)
-        run: cargo test --workspace --lib
+        run: cargo test --workspace --lib -- --test-threads=1
 
       - name: Run unit tests (pure-Rust flate2 fallback)
-        run: cargo test -p cesium-tiler-core --no-default-features --lib
+        run: cargo test -p cesium-tiler-core --no-default-features --lib -- --test-threads=1
 
       - name: Run CPU integration tests
         run: |
           cargo test --test phase0_validation -- \
+            --test-threads=1 \
             --skip gpu_vs_cpu_bit_exact_parity_and_vram_reduce \
             --skip wgs84_geoid_and_extension4_metadata_and_gpu_pingpong \
             --skip quantized_mesh_roundtrip_and_mini_pyramid_end_to_end \
@@ -149,7 +150,7 @@ jobs:
 
       - name: Run unit tests & build release binaries
         run: |
-          cargo test --workspace --lib
+          cargo test --workspace --lib -- --test-threads=1
           cargo build --release --workspace
           ./target/release/cesium-tiler.exe --version
           ./target/release/cesium-export.exe --version

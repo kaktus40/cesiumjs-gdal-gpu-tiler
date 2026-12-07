@@ -205,7 +205,7 @@ jobs:
           cp script/README.md "${STAGE}/script/"
           chmod +x "${STAGE}/cesium-tiler" "${STAGE}/cesium-viewer" "${STAGE}/cesium-export" "${STAGE}/cesium-ign-downloader" "${STAGE}/script/"*
           cp README.md "${STAGE}/"
-          cp docs/USER_GUIDE.md docs/DEVELOPER_GUIDE.md docs/DATA_CATALOG.md "${STAGE}/docs/"
+          cp docs/USER_GUIDE.md docs/DEVELOPER_GUIDE.md docs/DATA_CATALOG.md docs/CLI_REFERENCE.md docs/ARCHITECTURE.md docs/BENCHMARKS.md docs/IGN_PIPELINE.md docs/PMTILES_SHARDING.md "${STAGE}/docs/"
           cat > "${STAGE}/INSTALL.txt" <<'EOF'
           cesiumjs-gdal-gpu-tiler — Prebuilt Binaries
           ===========================================
@@ -242,7 +242,7 @@ jobs:
           Copy-Item "script\prep_parcellaire\target\${{ matrix.target }}\release\prep-parcellaire.exe" "$stage\script\"
           Copy-Item "script\README.md" "$stage\script\"
           Copy-Item "README.md" "$stage\"
-          Copy-Item "docs\USER_GUIDE.md", "docs\DEVELOPER_GUIDE.md", "docs\DATA_CATALOG.md" "$stage\docs\"
+          Copy-Item "docs\USER_GUIDE.md", "docs\DEVELOPER_GUIDE.md", "docs\DATA_CATALOG.md", "docs\CLI_REFERENCE.md", "docs\ARCHITECTURE.md", "docs\BENCHMARKS.md", "docs\IGN_PIPELINE.md", "docs\PMTILES_SHARDING.md" "$stage\docs\"
           # Bundle GDAL / PROJ / libdeflate runtime DLLs & data for cesium-tiler (cesium-export & cesium-viewer need none!)
           if (Test-Path "$env:BUNDLE_LIB_BIN") {
             Copy-Item "$env:BUNDLE_LIB_BIN\*.dll" "$stage\" -ErrorAction SilentlyContinue

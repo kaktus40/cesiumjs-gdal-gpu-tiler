@@ -4,6 +4,7 @@
 
 # Local private/external download scripts & raw datasets (never commit to GitHub)
 /chargeurIGN/
+/specifics/
 /bench/data/
 /bench/work/
 /bench/vendors/
@@ -15,6 +16,7 @@
 
 # Generated terrain, 3D Tiles, test outputs & local geoid caches
 /output/
+/work/
 /test_output/
 /geoids/
 /documentation/

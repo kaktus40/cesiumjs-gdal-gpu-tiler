@@ -41,6 +41,10 @@
 │    -> [ cesium-tiler build-imagery ] -> MBTiles 1.3 / TMS Dir  │
 │    (WebP / JPEG / PNG; EPSG:3857 or EPSG:4326)                 │
 │    + Online fallback: EOX Sentinel-2 · Esri · OSM · --wms-url  │
+├────────────────────────────────────────────────────────────────┤
+│ 6. LiDAR Point Clouds (.las / .laz / .copc.laz)                │
+│    -> [ cesium-tiler build-pointcloud ] -> OGC 3D Tiles 1.1    │
+│    (.glb POINTS + COLOR_0 + classification / intensity)        │
 └────────────────────────────────────────────────────────────────┘
 ```
 

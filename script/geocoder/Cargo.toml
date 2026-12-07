@@ -1,6 +1,6 @@
 [package]
 name = "build-geocoder"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler"
@@ -17,7 +17,7 @@ name = "build-geocoder"
 path = "src/main.rs"
 
 [dependencies]
-cesium-osm = { version = "0.2.0", path = "../../crates/cesium-osm" }
+cesium-osm = { version = "0.3.0", path = "../../crates/cesium-osm" }
 anyhow = "1"
 arrow = { version = "57", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

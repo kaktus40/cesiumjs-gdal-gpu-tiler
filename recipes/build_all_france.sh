@@ -2,15 +2,17 @@
 set -euo pipefail
 
 # =============================================================================
-# End-to-End National France Production Pipeline (IGN -> ./input -> ./output)
+# End-to-End Autonomous IGN Production Pipeline (IGN -> ./input -> ./output)
 # =============================================================================
-# Total disk space budget (France + DROM-COM):
-#   - ./geoids/          : ~404 KiB  (IGN vertical geoid grids)
-#   - ./input/           : ~140-250 GiB (downloaded & extracted IGN archives;
-#                                        can be deleted once ./output is built)
-#   - ./output/          : ~395 GiB  (all final autonomous SQLite/MBTiles DBs)
-#   - Recommended free NVMe space before starting: >= 700 GiB
+# Defaults to a single department (`ZONE=D075` Paris) so running all recipes
+# stays fast and compact (~1-2 GiB). Override `ZONE=all` for full France + DROM.
 # =============================================================================
+
+ZONE="${ZONE:-D075}"
+BDTOPO_ZONE="${BDTOPO_ZONE:-${ZONE}}"
+if [[ "${ZONE}" == "all" ]]; then
+  BDTOPO_ZONE="FRA"
+fi
 
 TILER="./target/release/cesium-tiler"
 DL="./target/release/cesium-ign-downloader"
@@ -18,6 +20,10 @@ VIEWER="./target/release/cesium-viewer"
 GEOCODER="./script/geocoder/target/release/build-geocoder"
 
 mkdir -p ./input ./output ./geoids
+
+if [[ ! -x "${TILER}" || ! -x "${DL}" || ! -x "${VIEWER}" ]]; then
+  cargo build --release --workspace
+fi
 
 # -----------------------------------------------------------------------------
 # 0. Initialize hardware config (./cesium-tiler.toml) & download IGN geoid grids
@@ -29,36 +35,28 @@ ${DL} --geoids --geoid-dir ./geoids
 # -----------------------------------------------------------------------------
 # 1. Download IGN datasets into ./input/
 # -----------------------------------------------------------------------------
-# 1a. RGE ALTI 1m DEM (France + DROM-COM)
-#     Disk: ~80-120 GiB in ./input/rgealti_1m/
-${DL} --resource RGEALTI --resolution 1m --format-mnt TIF --zone all \
+# 1a. RGE ALTI 1m DEM
+${DL} --resource RGEALTI --resolution 1m --format-mnt TIF --zone "${ZONE}" \
   --output-dir ./input/rgealti_1m --yes
 
 # 1b. BD ORTHO 50cm (RVB JP2)
-#     Disk: ~120-160 GiB in ./input/bdortho_50cm/
-${DL} --resource BDORTHO --resolution 50cm --channel RVB --zone all \
+${DL} --resource BDORTHO --resolution 50cm --channel RVB --zone "${ZONE}" \
   --output-dir ./input/bdortho_50cm --yes
 
-# 1c. BD TOPO (All themes: buildings, vegetation, pylons, power lines,
-#     reservoirs, sports fields, linear/point/surface structures, BAN addresses,
-#     toponymy / lieux-dits, hydrography watermask)
-#     Disk: ~45 GiB extracted in ./input/bdtopo/
-${DL} --resource BDTOPO --theme TOUSTHEMES --format FlatGeoBuf --zone FRA --layers all \
+# 1c. BD TOPO (All themes)
+${DL} --resource BDTOPO --theme TOUSTHEMES --format FlatGeoBuf --zone "${BDTOPO_ZONE}" --layers all \
   --output-dir ./input/bdtopo --yes
 
 # 1d. ADMIN-EXPRESS (Regions, Departements, EPCI, Communes)
-#     Disk: ~1-2 GiB in ./input/admin_express/
 ${DL} --resource ADMIN-EXPRESS --format GPKG --zone FRA --layers all \
   --output-dir ./input/admin_express --yes
 
 # 1e. PARCELLAIRE-EXPRESS (FEUILLE sections & PARCELLE cadastral parcels)
-#     Disk: ~35 GiB extracted in ./input/parcellaire_express/
-${DL} --resource PARCELLAIRE-EXPRESS --format SHP --zone all --layers FEUILLE,PARCELLE \
+${DL} --resource PARCELLAIRE-EXPRESS --format SHP --zone "${ZONE}" --layers FEUILLE,PARCELLE \
   --output-dir ./input/parcellaire_express --yes
 
 # 1f. BAN-PLUS (Lien_Adresse-Parcelle ID_ADR <-> IDU for parcel polygons on postal addresses)
-#     Disk: ~5 GiB extracted in ./input/donnees_BAN-PLUS/
-${DL} --resource BAN-PLUS --format SHP --zone all --layers Lien_Adresse-Parcelle \
+${DL} --resource BAN-PLUS --format SHP --zone "${ZONE}" --layers Lien_Adresse-Parcelle \
   --output-dir ./input/donnees_BAN-PLUS --yes
 
 # -----------------------------------------------------------------------------
@@ -135,7 +133,7 @@ done
 #    Rendered as an imagery pyramid (60 FPS WebGL draping) using --style.
 # -----------------------------------------------------------------------------
 ${TILER} build-vector \
-  --style ./examples/cadastre_admin_style.json \
+  --style ./recipes/cadastre_admin_style.json \
   -o ./output/france_cadastre_admin.mbtiles \
   --format sqlite \
   --tile-format webp \

@@ -16,4 +16,5 @@ libdeflate = []
 [dependencies]
 anyhow.workspace = true
 flate2.workspace = true
+log.workspace = true
 rayon.workspace = true

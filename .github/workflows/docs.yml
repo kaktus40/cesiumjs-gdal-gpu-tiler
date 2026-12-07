@@ -30,29 +30,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
-      - name: Generate workspace Rustdoc (Javadoc equivalent)
+      - name: Build GitHub Pages site + Rustdoc API
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: |
           cargo doc --workspace --no-deps
-          cat > target/doc/index.html <<'EOF'
-          <!DOCTYPE html>
-          <html lang="en">
-          <head>
-            <meta charset="utf-8" />
-            <meta http-equiv="refresh" content="0; url=cesium_tiler_core/index.html" />
-            <title>cesiumjs-gdal-gpu-tiler — API Documentation</title>
-          </head>
-          <body>
-            <p>Redirecting to <a href="cesium_tiler_core/index.html">cesium_tiler_core API documentation</a>...</p>
-          </body>
-          </html>
-          EOF
+          rm -rf _site
+          mkdir -p _site/api _site/images
+          cp docs/site/index.html _site/index.html
+          cp docs/images/*.png _site/images/
+          cp -r target/doc/* _site/api/
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: target/doc
+          path: _site
 
   deploy-docs:
     name: Deploy to GitHub Pages

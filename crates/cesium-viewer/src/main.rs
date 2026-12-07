@@ -1,5 +1,16 @@
+//! Standalone CesiumJS 3D visualization & tile HTTP/1.1 server (`cesium-viewer`).
+//!
+//! Module layout:
+//! - `main`: CLI argument parsing and source flag validation.
+//! - `server`: TCP Keep-Alive listener and HTTP response framing.
+//! - `routes`: HTTP endpoint routing (Terrain, 3D Tiles 1.1, Imagery, Geocoder API).
+//! - `sources`: SQLite connection pool and directory/MBTiles source loaders.
+//! - `geocoder`: FTS5 + R*Tree offline address search and reverse geocoding.
+
 mod geocoder;
+mod routes;
 mod server;
+mod sources;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -19,6 +30,10 @@ struct Cli {
     /// (name defaults to the file/directory stem) and is served at /tiles3d/{name}/tileset.json
     #[arg(long = "tiles3d", value_name = "NAME=PATH")]
     tiles3d: Vec<String>,
+
+    /// Optional Cesium3DTileStyle JSON file applied to loaded 3D Tilesets in the viewer
+    #[arg(long = "tiles3d-style", value_name = "FILE.json")]
+    tiles3d_style: Option<PathBuf>,
 
     /// Optional local offline imagery MBTiles/SQLite archive(s) or TMS directory, repeatable.
     /// Each value is `PATH` or `NAME=PATH`; the first is the base layer and any additional
@@ -202,6 +217,7 @@ fn main() -> Result<()> {
         &tiles3d_paths,
         &imagery_paths,
         geocoder.as_deref(),
+        cli.tiles3d_style.as_deref(),
         wms_url.as_deref(),
         wms_layer.as_deref(),
         &host,

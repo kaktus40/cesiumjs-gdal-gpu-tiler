@@ -1,0 +1,11 @@
+{
+  "color": {
+    "conditions": [
+      ["${height} >= 40", "color('#ef4444')"],
+      ["${height} >= 20", "color('#f59e0b')"],
+      ["${height} >= 10", "color('#38bdf8')"],
+      ["true", "color('#cbd5e1')"]
+    ]
+  },
+  "show": "${height} >= 2"
+}

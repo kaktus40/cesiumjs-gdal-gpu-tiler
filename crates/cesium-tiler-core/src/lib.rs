@@ -12,27 +12,40 @@
 //!   transparent gap skipping, 32×32 virtual-alpha pre-probing, premultiplied-alpha 2×2 box
 //!   downsampling, and constant-memory Morton streaming.
 //!
+//! ## Beginner's Mental Model (No GIS Background Required)
+//!
+//! If you are new to 3D mapping, here is what each pipeline turns into what:
+//! - **Terrain (`pyramid`)**: Takes a regular grid of terrain elevations (GeoTIFF DEM) and simplifies flat areas into large triangles while keeping cliffs/ridges dense (**RTIN**), then packs them into Cesium's binary `quantized-mesh-1.0` format.
+//! - **3D Buildings (`tiles3d`)**: Takes 2D building footprints + heights (from `.osm.pbf`, GeoParquet, etc.), extrudes walls and roofs into binary **glTF 2.0 (`.glb`)** meshes, and groups them into a zoomable quadtree (**OGC 3D Tiles 1.1**).
+//! - **Imagery & Vector Overlays (`imagery`, `vector_pyramid`, `mvt`)**: Cuts aerial photos or Mapbox-styled vector maps into 256×256 WebP/PNG/MVT tiles stored in a single **MBTiles / SQLite** file.
+//! - **Mobile Offline Maps (`mapsforge`)**: Packs OSM vectors into a compact **MapsForge v3 (`.map`)** file for Android apps such as Locus Map.
+//!
 //! ## Quick API Organization
 //! - [`prelude`] — Most commonly used types and entry points (`build_pyramid`,
 //!   `build_3dtiles_pyramid`, `build_imagery_pyramid`, `export_sqlite_to_dir`, `GeoidModel`,
 //!   `SqliteTileReader`, ...).
-//! - **Terrain pipeline**: [`pyramid`], [`quantized_mesh`], [`rtin_cpu`], [`gpu`], [`watermask_vec`].
+//! - **Terrain pipeline**: [`pyramid`], [`quantized_mesh`], [`rtin_cpu`], [`gpu`], [`watermask_vec`], [`merge`].
 //! - **3D Tiles pipeline**: [`tiles3d`].
-//! - **Orthoimagery pipeline**: [`imagery`].
+//! - **Orthoimagery pipeline**: [`imagery`], [`nvjpeg2k`].
+//! - **Vector & Mobile Maps**: [`vector_pyramid`], [`mvt`], [`mapsforge`], [`osm_pbf`].
 //! - **Geodesy & Tiling**: [`tiling`], [`ellipsoid`], [`geoid`].
 //! - **I/O & Storage**: [`vrt`], [`gdal_io`], [`storage`], [`checkpoint`], [`gzip_fast`], [`progress`].
 
 pub mod checkpoint;
 pub mod ellipsoid;
+pub mod flatten_poly;
 pub mod gdal_io;
 pub mod geoid;
 pub mod gpu;
 pub mod gzip_fast;
 pub mod imagery;
 mod imagery_checkpoint;
+pub mod mapsforge;
+pub mod merge;
 pub mod mvt;
 pub mod nvjpeg2k;
 pub use cesium_osm as osm_pbf;
+pub mod pointcloud;
 pub mod progress;
 pub mod pyramid;
 pub mod quantized_mesh;

@@ -1,0 +1,166 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tag-mapping xmlns="http://mapsforge.org/tag-mapping"
+             xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+             default-zoom-appear="16"
+             profile-name="locus-france-osm">
+
+    <!-- ===================== POIs (Nodes) ===================== -->
+    <pois>
+        <!-- Places -->
+        <osm-tag key="place" value="country" zoom-appear="0" />
+        <osm-tag key="place" value="state" zoom-appear="4" />
+        <osm-tag key="place" value="region" zoom-appear="5" />
+        <osm-tag key="place" value="city" zoom-appear="6" />
+        <osm-tag key="place" value="town" zoom-appear="9" />
+        <osm-tag key="place" value="village" zoom-appear="11" />
+        <osm-tag key="place" value="hamlet" zoom-appear="13" />
+        <osm-tag key="place" value="suburb" zoom-appear="12" />
+        <osm-tag key="place" value="locality" zoom-appear="14" />
+
+        <!-- Relief & Nature -->
+        <osm-tag key="natural" value="peak" zoom-appear="11" />
+        <osm-tag key="natural" value="saddle" zoom-appear="13" />
+        <osm-tag key="natural" value="spring" zoom-appear="14" />
+        <osm-tag key="natural" value="cave_entrance" zoom-appear="14" />
+        <osm-tag key="natural" value="tree" zoom-appear="16" />
+
+        <!-- Outdoor / Tourism / Hiking (Locus Map / Elevate) -->
+        <osm-tag key="tourism" value="viewpoint" zoom-appear="13" />
+        <osm-tag key="tourism" value="alpine_hut" zoom-appear="12" />
+        <osm-tag key="tourism" value="wilderness_hut" zoom-appear="12" />
+        <osm-tag key="tourism" value="camp_site" zoom-appear="13" />
+        <osm-tag key="tourism" value="hotel" zoom-appear="14" />
+        <osm-tag key="tourism" value="hostel" zoom-appear="14" />
+        <osm-tag key="tourism" value="information" zoom-appear="14" />
+        <osm-tag key="tourism" value="attraction" zoom-appear="13" />
+        <osm-tag key="tourism" value="museum" zoom-appear="14" />
+        <osm-tag key="tourism" value="picnic_site" zoom-appear="14" />
+
+        <osm-tag key="historic" value="castle" zoom-appear="13" />
+        <osm-tag key="historic" value="monument" zoom-appear="14" />
+        <osm-tag key="historic" value="ruins" zoom-appear="14" />
+        <osm-tag key="historic" value="memorial" zoom-appear="15" />
+
+        <!-- Amenities & Services -->
+        <osm-tag key="amenity" value="hospital" zoom-appear="12" />
+        <osm-tag key="amenity" value="pharmacy" zoom-appear="14" />
+        <osm-tag key="amenity" value="drinking_water" zoom-appear="14" />
+        <osm-tag key="amenity" value="fountain" zoom-appear="15" />
+        <osm-tag key="amenity" value="shelter" zoom-appear="13" />
+        <osm-tag key="amenity" value="toilets" zoom-appear="15" />
+        <osm-tag key="amenity" value="fuel" zoom-appear="13" />
+        <osm-tag key="amenity" value="charging_station" zoom-appear="14" />
+        <osm-tag key="amenity" value="parking" zoom-appear="14" />
+        <osm-tag key="amenity" value="restaurant" zoom-appear="15" />
+        <osm-tag key="amenity" value="cafe" zoom-appear="15" />
+        <osm-tag key="amenity" value="fast_food" zoom-appear="15" />
+        <osm-tag key="amenity" value="atm" zoom-appear="15" />
+        <osm-tag key="amenity" value="bank" zoom-appear="15" />
+        <osm-tag key="amenity" value="post_office" zoom-appear="14" />
+        <osm-tag key="amenity" value="place_of_worship" zoom-appear="14" />
+        <osm-tag key="amenity" value="bicycle_rental" zoom-appear="15" />
+
+        <!-- Shops -->
+        <osm-tag key="shop" value="supermarket" zoom-appear="14" />
+        <osm-tag key="shop" value="bakery" zoom-appear="15" />
+        <osm-tag key="shop" value="convenience" zoom-appear="15" />
+        <osm-tag key="shop" value="bicycle" zoom-appear="14" />
+
+        <!-- Transport -->
+        <osm-tag key="railway" value="station" zoom-appear="11" />
+        <osm-tag key="railway" value="halt" zoom-appear="13" />
+        <osm-tag key="railway" value="tram_stop" zoom-appear="14" />
+        <osm-tag key="highway" value="bus_stop" zoom-appear="15" />
+        <osm-tag key="aeroway" value="aerodrome" zoom-appear="9" />
+    </pois>
+
+    <!-- ===================== WAYS (Lines & Polygons) ===================== -->
+    <ways>
+        <!-- Highways -->
+        <osm-tag key="highway" value="motorway" zoom-appear="6" />
+        <osm-tag key="highway" value="motorway_link" zoom-appear="10" />
+        <osm-tag key="highway" value="trunk" zoom-appear="7" />
+        <osm-tag key="highway" value="trunk_link" zoom-appear="10" />
+        <osm-tag key="highway" value="primary" zoom-appear="8" />
+        <osm-tag key="highway" value="primary_link" zoom-appear="11" />
+        <osm-tag key="highway" value="secondary" zoom-appear="9" />
+        <osm-tag key="highway" value="secondary_link" zoom-appear="12" />
+        <osm-tag key="highway" value="tertiary" zoom-appear="10" />
+        <osm-tag key="highway" value="tertiary_link" zoom-appear="12" />
+        <osm-tag key="highway" value="unclassified" zoom-appear="12" />
+        <osm-tag key="highway" value="residential" zoom-appear="13" />
+        <osm-tag key="highway" value="living_street" zoom-appear="14" />
+        <osm-tag key="highway" value="service" zoom-appear="14" />
+        <osm-tag key="highway" value="pedestrian" zoom-appear="13" />
+        <osm-tag key="highway" value="track" zoom-appear="12" />
+        <osm-tag key="highway" value="path" zoom-appear="13" />
+        <osm-tag key="highway" value="footway" zoom-appear="14" />
+        <osm-tag key="highway" value="cycleway" zoom-appear="12" />
+        <osm-tag key="highway" value="bridleway" zoom-appear="13" />
+        <osm-tag key="highway" value="steps" zoom-appear="15" />
+        <osm-tag key="tracktype" value="*" zoom-appear="13" />
+        <osm-tag key="sac_scale" value="*" zoom-appear="13" />
+        <osm-tag key="surface" value="*" zoom-appear="14" />
+        <osm-tag key="bridge" value="yes" zoom-appear="13" />
+        <osm-tag key="tunnel" value="yes" zoom-appear="13" />
+        <osm-tag key="oneway" value="yes" zoom-appear="14" />
+
+        <!-- Railways & Aerialways -->
+        <osm-tag key="railway" value="rail" zoom-appear="8" />
+        <osm-tag key="railway" value="light_rail" zoom-appear="12" />
+        <osm-tag key="railway" value="subway" zoom-appear="12" />
+        <osm-tag key="railway" value="tram" zoom-appear="13" />
+        <osm-tag key="aerialway" value="cable_car" zoom-appear="12" />
+        <osm-tag key="aerialway" value="gondola" zoom-appear="12" />
+        <osm-tag key="aerialway" value="chair_lift" zoom-appear="13" />
+
+        <!-- Waterways -->
+        <osm-tag key="waterway" value="river" zoom-appear="7" />
+        <osm-tag key="waterway" value="riverbank" zoom-appear="8" />
+        <osm-tag key="waterway" value="canal" zoom-appear="10" />
+        <osm-tag key="waterway" value="stream" zoom-appear="13" />
+        <osm-tag key="waterway" value="drain" zoom-appear="14" />
+
+        <!-- Natural & Landuse -->
+        <osm-tag key="natural" value="coastline" zoom-appear="0" />
+        <osm-tag key="natural" value="water" zoom-appear="6" />
+        <osm-tag key="natural" value="wood" zoom-appear="9" />
+        <osm-tag key="natural" value="scrub" zoom-appear="12" />
+        <osm-tag key="natural" value="heath" zoom-appear="12" />
+        <osm-tag key="natural" value="grassland" zoom-appear="12" />
+        <osm-tag key="natural" value="glacier" zoom-appear="8" />
+        <osm-tag key="natural" value="bare_rock" zoom-appear="12" />
+        <osm-tag key="natural" value="scree" zoom-appear="13" />
+        <osm-tag key="natural" value="beach" zoom-appear="12" />
+        <osm-tag key="natural" value="wetland" zoom-appear="12" />
+        <osm-tag key="natural" value="cliff" zoom-appear="13" />
+
+        <osm-tag key="landuse" value="forest" zoom-appear="9" />
+        <osm-tag key="landuse" value="residential" zoom-appear="10" />
+        <osm-tag key="landuse" value="commercial" zoom-appear="11" />
+        <osm-tag key="landuse" value="industrial" zoom-appear="11" />
+        <osm-tag key="landuse" value="farmland" zoom-appear="11" />
+        <osm-tag key="landuse" value="meadow" zoom-appear="11" />
+        <osm-tag key="landuse" value="vineyard" zoom-appear="12" />
+        <osm-tag key="landuse" value="orchard" zoom-appear="12" />
+        <osm-tag key="landuse" value="cemetery" zoom-appear="13" />
+        <osm-tag key="landuse" value="quarry" zoom-appear="12" />
+        <osm-tag key="landuse" value="reservoir" zoom-appear="9" />
+
+        <!-- Leisure & Tourism -->
+        <osm-tag key="leisure" value="park" zoom-appear="11" />
+        <osm-tag key="leisure" value="nature_reserve" zoom-appear="10" />
+        <osm-tag key="leisure" value="pitch" zoom-appear="14" />
+        <osm-tag key="leisure" value="stadium" zoom-appear="13" />
+        <osm-tag key="leisure" value="golf_course" zoom-appear="12" />
+
+        <!-- Buildings & Boundaries -->
+        <osm-tag key="building" value="*" zoom-appear="13" />
+        <osm-tag key="boundary" value="administrative" zoom-appear="4" />
+        <osm-tag key="admin_level" value="*" zoom-appear="4" />
+        <osm-tag key="power" value="line" zoom-appear="13" />
+        <osm-tag key="aeroway" value="runway" zoom-appear="11" />
+        <osm-tag key="aeroway" value="taxiway" zoom-appear="13" />
+    </ways>
+
+</tag-mapping>

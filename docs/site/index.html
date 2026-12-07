@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>cesiumjs-gdal-gpu-tiler — GPGPU Terrain, 3D Tiles 1.1 &amp; Point Cloud Engine</title>
+  <meta name="description" content="Rust &amp; WebGPU (wgpu) tiling engine for CesiumJS: quantized-mesh-1.0 terrain, OGC 3D Tiles 1.1 buildings &amp; LiDAR point clouds, WebP imagery, OSM &amp; IGN pipelines." />
+  <style>
+    :root {
+      --bg: #0b1120;
+      --surface: #111827;
+      --surface-2: #1e293b;
+      --border: #263248;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #22c55e;
+      --code-bg: #070c17;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+    header {
+      border-bottom: 1px solid var(--border);
+      background: rgba(11, 17, 32, 0.9);
+      position: sticky;
+      top: 0;
+      backdrop-filter: blur(8px);
+      z-index: 10;
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+      gap: 16px;
+    }
+    .brand { font-weight: 700; font-size: 1.05rem; color: #fff; letter-spacing: -0.01em; }
+    .badge {
+      display: inline-block;
+      font-size: 0.75rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      margin-left: 8px;
+      vertical-align: middle;
+    }
+    .nav-links { display: flex; gap: 20px; font-size: 0.92rem; flex-wrap: wrap; }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: #fff; text-decoration: none; }
+
+    .hero { padding: 64px 0 40px; text-align: center; }
+    .hero h1 {
+      font-size: clamp(2rem, 4vw, 3.1rem);
+      line-height: 1.15;
+      margin: 0 0 16px;
+      color: #fff;
+      letter-spacing: -0.02em;
+    }
+    .hero p {
+      max-width: 760px;
+      margin: 0 auto 28px;
+      color: var(--muted);
+      font-size: 1.12rem;
+    }
+    .cta-row { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-bottom: 40px; }
+    .btn {
+      display: inline-block;
+      padding: 11px 20px;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: #fff;
+    }
+    .btn:hover { text-decoration: none; border-color: var(--accent); }
+    .btn-primary { background: var(--accent); color: #06121f; border-color: var(--accent); }
+    .btn-primary:hover { background: #7dd3fc; }
+
+    .showcase {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 20px;
+      margin-bottom: 56px;
+    }
+    .shot {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .shot img { width: 100%; height: 280px; object-fit: cover; display: block; }
+    .shot figcaption { padding: 14px 16px; font-size: 0.9rem; color: var(--muted); }
+    .shot figcaption strong { color: #fff; display: block; margin-bottom: 4px; }
+
+    section { padding: 36px 0; border-top: 1px solid var(--border); }
+    h2 { font-size: 1.6rem; color: #fff; margin: 0 0 20px; letter-spacing: -0.01em; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 1.05rem; color: #fff; }
+    .card p { margin: 0; color: var(--muted); font-size: 0.92rem; }
+
+    .arch-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 16px;
+    }
+    .arch-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+    }
+    .arch-card img { width: 100%; border-radius: 6px; background: #fff; display: block; margin-bottom: 10px; }
+    .arch-card span { font-size: 0.88rem; color: var(--muted); }
+
+    pre {
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      overflow-x: auto;
+      font-size: 0.88rem;
+      color: #cbd5e1;
+    }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+    .crates-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .crate-pill {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 0.9rem;
+    }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 28px 0;
+      color: var(--muted);
+      font-size: 0.88rem;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <div class="brand">
+        cesiumjs-gdal-gpu-tiler <span class="badge">v0.3.0</span>
+      </div>
+      <nav class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#quickstart">Quickstart</a>
+        <a href="#architecture">Architecture</a>
+        <a href="./api/cesium_tiler_core/index.html">Rustdoc API</a>
+        <a href="https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero" style="border-top: none;">
+      <h1>High-Throughput GPGPU Tiling for CesiumJS</h1>
+      <p>
+        Build <strong>quantized-mesh-1.0</strong> terrain pyramids, <strong>OGC 3D Tiles 1.1</strong>
+        buildings &amp; pure-Rust <strong>LiDAR (.las/.laz)</strong> point clouds, <strong>WebP</strong> orthoimagery,
+        and offline <strong>MapsForge / Geocoder</strong> databases from GDAL rasters, OSM &amp; IGN datasets.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="./api/cesium_tiler_core/index.html">Browse Rustdoc API</a>
+        <a class="btn" href="https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/blob/main/docs/USER_GUIDE.md">User Guide</a>
+        <a class="btn" href="https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/blob/main/docs/BENCHMARKS.md">Benchmarks</a>
+        <a class="btn" href="https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/releases">Download Binaries</a>
+      </div>
+
+      <div class="showcase">
+        <figure class="shot">
+          <img src="./images/viewer_alpine_terrain.png" alt="CesiumJS 3D quantized-mesh alpine terrain rendered by cesium-viewer" />
+          <figcaption>
+            <strong>Quantized-Mesh 1.0 Terrain (GPGPU wgpu)</strong>
+            Adaptive RTIN / Delaunay simplification with 3D polygon grading (<code>--flatten-polygon</code>) &amp; WGS84 geoid support.
+          </figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="./images/viewer_3d_buildings_paris.png" alt="CesiumJS OGC 3D Tiles 1.1 Paris buildings rendered by cesium-viewer" />
+          <figcaption>
+            <strong>OGC 3D Tiles 1.1 &amp; Point Clouds</strong>
+            <code>.glb</code> meshes &amp; <code>POINTS</code> with <code>EXT_structural_metadata</code> and <code>Cesium3DTileStyle</code> support.
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="features">
+      <h2>Core Capabilities</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>GPGPU Terrain Pyramids</h3>
+          <p>Vulkan / Metal / DX12 compute shaders via <code>wgpu</code> with bounded-RAM Morton FIFO streaming and exact border continuity.</p>
+        </div>
+        <div class="card">
+          <h3>3D Grading &amp; Watermasks</h3>
+          <p><code>--flatten-polygon</code> grades pads &amp; slopes in 3D with cosine edge blending; vector hydrography masks clamp ocean/lake vertices.</p>
+        </div>
+        <div class="card">
+          <h3>Pure-Rust LAZ Point Clouds</h3>
+          <p><code>build-pointcloud</code> streams <code>.las</code> / <code>.laz</code> / <code>.copc.laz</code> via 64 out-of-core shards into additive OGC 3D Tiles 1.1.</p>
+        </div>
+        <div class="card">
+          <h3>OSM &amp; IGN End-to-End</h3>
+          <p>Shared <code>cesium-osm</code> reader + <code>cesium-ign-downloader</code> power vector overlays, 3D buildings, geocoders, and MapsForge maps.</p>
+        </div>
+        <div class="card">
+          <h3>Zero-Dependency Server &amp; Export</h3>
+          <p><code>cesium-viewer</code> and <code>cesium-export</code> require no GDAL or external SQLite and support sharded PMTiles v3 &amp; MariaDB.</p>
+        </div>
+        <div class="card">
+          <h3>Autonomous Recipes</h3>
+          <p>Ready-to-run scripts in <code>recipes/</code> auto-fetch compact department/sample datasets for rapid testing and reproducible builds.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart">
+      <h2>Quickstart</h2>
+      <pre><code># Build release binaries (or download from GitHub Releases)
+cargo build --release --workspace
+
+# 1. Generate a quantized-mesh terrain pyramid with 3D polygon grading
+./recipes/build_flatten_example.sh
+
+# 2. Build OGC 3D Tiles 1.1 from a LiDAR .laz point cloud (pure Rust, auto-downloaded)
+./recipes/build_pointcloud_example.sh
+
+# 3. Preview terrain + 3D Tiles + style in CesiumJS
+./target/release/cesium-viewer ./output/flatten_demo_terrain.sqlite \
+  --tiles3d lidar=./output/pointcloud.sqlite \
+  --tiles3d-style ./output/pointcloud_style.json</code></pre>
+    </section>
+
+    <section id="architecture">
+      <h2>Architecture &amp; Pipelines</h2>
+      <div class="arch-grid">
+        <div class="arch-card">
+          <img src="./images/04_webgpu_architecture.png" alt="WebGPU GPGPU terrain pipeline" />
+          <span>WebGPU GPGPU tile error reduction &amp; adaptive mesh extraction</span>
+        </div>
+        <div class="arch-card">
+          <img src="./images/05_morton_fifo_pyramide.png" alt="Morton Z-order FIFO pyramid builder" />
+          <span>Bounded-RAM Morton Z-order FIFO bottom-up pyramid assembly</span>
+        </div>
+        <div class="arch-card">
+          <img src="./images/07_3dtiles_pipeline.png" alt="OGC 3D Tiles 1.1 pipeline" />
+          <span>OGC 3D Tiles 1.1 glTF/GLB extrusion &amp; structural metadata</span>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Workspace Crates &amp; API Docs</h2>
+      <div class="crates-list">
+        <a class="crate-pill" href="./api/cesium_tiler_core/index.html"><code>cesium-tiler-core</code></a>
+        <a class="crate-pill" href="./api/cesium_tiler/index.html"><code>cesium-tiler</code></a>
+        <a class="crate-pill" href="./api/cesium_export/index.html"><code>cesium-export</code></a>
+        <a class="crate-pill" href="./api/cesium_viewer/index.html"><code>cesium-viewer</code></a>
+        <a class="crate-pill" href="./api/cesium_osm/index.html"><code>cesium-osm</code></a>
+        <a class="crate-pill" href="./api/cesium_ign_downloader/index.html"><code>cesium-ign-downloader</code></a>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      Dual-licensed MIT OR Apache-2.0 ·
+      <a href="https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler">github.com/kaktus40/cesiumjs-gdal-gpu-tiler</a>
+    </div>
+  </footer>
+</body>
+</html>

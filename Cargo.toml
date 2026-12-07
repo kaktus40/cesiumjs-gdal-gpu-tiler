@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler"
@@ -27,6 +27,7 @@ env_logger = "0.11"
 flate2 = "1"
 flatgeobuf = { version = "7", default-features = false }
 gdal-sys = { version = "0.12", features = ["bindgen"] }
+laz = "0.14"
 libc = "0.2"
 log = "0.4"
 parquet = { version = "57", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2", "flate2-rust_backened", "brotli"] }

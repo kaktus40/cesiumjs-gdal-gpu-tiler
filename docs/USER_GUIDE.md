@@ -199,6 +199,9 @@ fn main() -> anyhow::Result<()> {
         geoid_grid: Some(PathBuf::from("geoids")), // auto-discovered if None
         watermask_below: Some(0.5),
         watermask_vector: Some(PathBuf::from("./data/water_polygons.parquet")),
+        flatten_polygon: Some(PathBuf::from("./data/pad3d.geojson")),
+        flatten_blend_m: 25.0,
+        flatten_datum: cesium_tiler_core::flatten_poly::FlattenDatum::Wgs84,
         metadata_availability: Some(10),
         ..PyramidConfig::default()
     };
@@ -273,7 +276,31 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-### 5.4 Query Geoid Undulation, Decode a Tile, or Export SQLite to Static Files
+### 5.4 Build an OGC 3D Tiles 1.1 Point Cloud Pyramid (`.las` / `.laz`)
+```rust
+use std::path::PathBuf;
+use cesium_tiler_core::pointcloud::{build_pointcloud_pyramid, PointCloudConfig};
+use cesium_tiler_core::prelude::*;
+
+fn main() -> anyhow::Result<()> {
+    let cfg = PointCloudConfig {
+        inputs: vec![PathBuf::from("./input/lidar")],
+        output: PathBuf::from("./output/pointcloud.sqlite"),
+        output_format: OutputFormat::Sqlite,
+        source_srs: Some("EPSG:2154".to_string()),
+        leaf_zoom: 16,
+        lod_levels: 4,
+        vertical_datum: VerticalDatumMode::Wgs84,
+        ..PointCloudConfig::default()
+    };
+
+    let stats = build_pointcloud_pyramid(&cfg)?;
+    println!("{} points -> {} .glb tiles in {:.2} s", stats.points_total, stats.tiles_written, stats.elapsed_secs);
+    Ok(())
+}
+```
+
+### 5.5 Query Geoid Undulation, Decode a Tile, or Export SQLite to Static Files
 ```rust
 use std::path::{Path, PathBuf};
 use cesium_tiler_core::prelude::*;
@@ -321,9 +348,10 @@ fn main() -> anyhow::Result<()> {
 | `/` | `GET` | `text/html; charset=utf-8` | `Connection: keep-alive` | Embedded CesiumJS 3D viewer + WMS + picking card |
 | `/tiles/layer.json` | `GET`/`HEAD` | `application/json` | `Access-Control-Allow-Origin: *` | Cesium `quantized-mesh-1.0` descriptor |
 | `/tiles/{z}/{x}/{y}.terrain` | `GET`/`HEAD` | `application/vnd.quantized-mesh` | `Content-Encoding: gzip` | Binary TIN tile (ext 1 + 2 + 4) |
-| `/tiles3d/tileset.json` | `GET`/`HEAD` | `application/json` | `Access-Control-Allow-Origin: *` | OGC 3D Tiles 1.1 root (when `--tiles3d` is set) |
-| `/tiles3d/sub/{z}_{x}_{y}.json` | `GET`/`HEAD` | `application/json` | `Content-Encoding: gzip` | External `z = 10` sub-tileset |
-| `/tiles3d/{z}/{x}/{y}.glb` | `GET`/`HEAD` | `model/gltf-binary` | `Content-Encoding: gzip` | glTF 2.0 tile + `EXT_structural_metadata` |
+| `/viewer-config.json` | `GET` | `application/json` | `Access-Control-Allow-Origin: *` | Viewer metadata (`terrain`, `tilesets3d`, `tiles3dStyle`, `localImageries`, `hasGeocoder`) — **custom `cesium-viewer` API** |
+| `/tiles3d/{name}/tileset.json` | `GET`/`HEAD` | `application/json` | `Access-Control-Allow-Origin: *` | OGC 3D Tiles 1.1 root for named source `{name}` (when `--tiles3d` is set) |
+| `/tiles3d/{name}/sub/{z}_{x}_{y}.json` | `GET`/`HEAD` | `application/json` | `Content-Encoding: gzip` | External `z = 10` sub-tileset |
+| `/tiles3d/{name}/{z}/{x}/{y}.glb` | `GET`/`HEAD` | `model/gltf-binary` | `Content-Encoding: gzip` | glTF 2.0 tile + `EXT_mesh_features` + `EXT_structural_metadata` |
 | `/imagery/tilemapresource.xml` | `GET`/`HEAD` | `application/xml` | `Access-Control-Allow-Origin: *` | OSGeo TMS descriptor (when `--imagery` is set) |
 | `/imagery/{z}/{x}/{y}.{ext}` | `GET`/`HEAD` | `image/webp` / `jpeg` / `png` | `Access-Control-Allow-Origin: *` | Offline orthoimagery TMS tile (`y=0` South) |
 | `/api/geocode?q=...&limit=8` | `GET` | `application/json` | `Access-Control-Allow-Origin: *` | Offline FTS5 address search (when `--geocoder` is set) |
@@ -332,8 +360,33 @@ fn main() -> anyhow::Result<()> {
 ```bash
 curl -s  http://127.0.0.1:8080/tiles/layer.json | jq .
 curl -sI http://127.0.0.1:8080/tiles/0/1/0.terrain
-curl -s  http://127.0.0.1:8080/tiles3d/tileset.json | jq '.asset, .geometricError'
+curl -s  http://127.0.0.1:8080/viewer-config.json | jq .
+curl -s  http://127.0.0.1:8080/tiles3d/batiments/tileset.json | jq '.asset, .geometricError'
 ```
+
+### 6.1 How OGC 3D Tiles 1.1 Work & Standard CesiumJS vs. Project-Specific APIs
+
+1. **Archive & Mesh Structure (`build3dtiles` & `build-pointcloud`):**
+   - Both pipelines generate standard **OGC 3D Tiles 1.1** (`tileset.json` + `.glb` binary glTF 2.0 tiles) using **additive multi-LOD (`refine: "ADD"`)** so every building or LiDAR point is stored in **exactly one** `.glb` tile (zero geometry duplication across zoom levels).
+   - For large vector builds (`build3dtiles`), `tileset.json` stays compact (~150 KiB nationally) by delegating leaf regions to external `sub/{z}_{x}_{y}.json` sub-tilesets.
+   - Each `.glb` embeds **`EXT_mesh_features` + `EXT_structural_metadata`**:
+     - `build3dtiles`: `category`, `usage`, `nature`, `height`, `levels`, `wall_material`, `roof_material`, `year`, `id_bat`, `address`.
+     - `build-pointcloud` (`mode: 0` `POINTS`): `POSITION`, `COLOR_0`, `classification` (`UINT8`), `intensity` (`UINT16`).
+2. **Standard CesiumJS API (Client-Side):**
+   - Loading: `await Cesium.Cesium3DTileset.fromUrl(url, { maximumScreenSpaceError: 16 })`
+   - Styling: `tileset.style = new Cesium.Cesium3DTileStyle({ color: ..., show: ... })`
+   - Picking: `viewer.scene.pick(pos)` → `feature.getProperty("height")` / `"classification"`
+3. **Project-Specific APIs (NOT Part of CesiumJS):**
+   - **`cesium-viewer` Multi-Source & Style Config API:** `--tiles3d NAME=PATH`, `--tiles3d-style <FILE.json>`, `/viewer-config.json` (`tilesets3d`, `tiles3dStyle`), and `/tiles3d/{name}/...` routes are provided by `cesium-viewer`, not CesiumJS itself.
+   - **Sharded PMTiles v3 3D Tiles Serving:** CesiumJS cannot natively read `.pmtiles` or `*_meta.sqlite` (`sub/*.json`). When exporting with `cesium-export --to-pmtiles`, your HTTP/PHP server (such as [`specifics/server/php/index.php`](../specifics/server/php/index.php), see [`docs/PMTILES_SHARDING.md`](PMTILES_SHARDING.md)) serves standard `/tiles3d/{name}/tileset.json`, `sub/*.json`, and `{z}/{x}/{y}.glb` URLs backed by SQLite + HTTP `Range` reads.
+   - **Pure-Rust Builder API:** `cesium_tiler_core::tiles3d::build_3dtiles_pyramid` and `cesium_tiler_core::pointcloud::build_pointcloud_pyramid`.
+
+### 6.2 Style Sheets (`Cesium3DTileStyle` & Mapbox GL Style v8)
+
+| Style Type | Used By | Standard CesiumJS? | How It Works |
+|---|---|---|---|
+| **3D Tiles Style (`--tiles3d-style`)** | `cesium-viewer` / CesiumJS client | **Yes** (`Cesium.Cesium3DTileStyle`) — *CLI `--tiles3d-style` & `/viewer-config.json` `tiles3dStyle` are `cesium-viewer` helpers* | Declarative JSON (`color`, `show`, `pointSize`, `conditions` over `${height}`, `${wall_material}`, `${classification}`, etc.) evaluated at runtime on the GPU/client without rebuilding `.glb` tiles. See [`recipes/tiles3d_style_example.json`](../recipes/tiles3d_style_example.json). |
+| **2D Vector Style (`build-vector --style`)** | `cesium-tiler build-vector` | **No** — CesiumJS does **not** natively parse Mapbox GL Style v8 JSON | `cesium-tiler build-vector` parses a Mapbox/MapLibre GL Style v8 subset (`sources`, `layers` `fill`/`line`/`circle`, `filter` ops `==`/`!=`/`in`/`all`/`any`/`has`, `paint` & `text-field` labels) and either **pre-renders** 256×256 transparent RGBA **WebP/PNG** tiles (natively draped by CesiumJS `ImageryProvider`, zero plugins needed) or encodes **MVT v2.1 (`.pbf`)** while embedding `style` + `vector_layers` in MBTiles `metadata`. See [`recipes/osm_style.json`](../recipes/osm_style.json) & [`recipes/cadastre_admin_style.json`](../recipes/cadastre_admin_style.json). |
 
 ---
 
@@ -430,17 +483,32 @@ curl -s  http://127.0.0.1:8080/tiles3d/tileset.json | jq '.asset, .geometricErro
 ./cesium-export -i output/ortho_webp.mbtiles -o /var/www/imagery_xyz \
   --service xyz --web-config
 
-# Draped cadastral MVT + searchable SQLite copy.
-./cesium-export -i output/cadastre.sqlite -o /var/www/cadastre --web-config --resume
+# Styled vector overlay (WebP/PNG or MVT .pbf):
+./cesium-export -i output/osm_overlay.mbtiles -o /var/www/osm_overlay --web-config --resume
 
-# Offline geocoder: copy addresses.sqlite, write geocoder.json and a PostGIS SQL dump.
+# Offline geocoder: write geocoder.json and a PostGIS or MariaDB SQL dump.
 ./cesium-export -i output/addresses.sqlite -o /var/www/geocoder \
   --to-postgis /var/www/geocoder/addresses_postgis.sql --web-config
+
+# Sharded PMTiles v3 export (zero tile-file inodes, bounded shard size for shared hosting):
+./cesium-export -i output/terrain.sqlite -o /var/www/shards \
+  --to-pmtiles /var/www/shards/rgealti.pmtiles --max-shard-size 45G --no-db-copy
+
+# 3D Tiles 1.1 PMTiles v3 export (emits batiments.pmtiles + batiments_meta.sqlite + batiments.shards.json):
+./cesium-export -i output/buildings_3dtiles.sqlite -o /var/www/shards \
+  --to-pmtiles /var/www/shards/batiments.pmtiles --no-db-copy
+
+# Merge per-department terrain pyramids and rebuild bottom-up overviews (z=0..17):
+./cesium-tiler merge -i work/rgealti/parts -o work/rgealti/full.sqlite --min-zoom 0 --delete-inputs
+
+# Automated bounded-disk IGN download + per-department tiling + merge + PMTiles export:
+./cesium-ign-downloader --pipeline ./pipeline.toml -j 3 -x 6
 ```
 
 `--service tms|wmts|xyz` never transcodes imagery: `metadata.format` supplies both the
 file extension and the advertised MIME type, so WebP remains `image/webp` in every
-manifest. `--no_db_copy` skips the SQLite copy for cadastral and geocoder archives.
+manifest. `--no-db-copy` skips the SQLite copy (and disk tile unpacking when combined with `--to-mysql` or `--to-pmtiles`).
+See [`PMTILES_SHARDING.md`](PMTILES_SHARDING.md) for the `.shards.json` / `_meta.sqlite` server specification and [`IGN_PIPELINE.md`](IGN_PIPELINE.md) for the full `pipeline.toml` hook reference.
 
 ### Combined Nginx Snippet (Gzipped Terrain + 3D Tiles + WebP Imagery)
 ```nginx
@@ -482,3 +550,24 @@ location /tiles3d/ {
     }
 }
 ```
+
+---
+
+## 8. Updated Production Recipes (`recipes/`) & PHP Sharded Server
+
+The [`recipes/`](../recipes/) directory ships ready-to-run national pipelines:
+
+- **End-to-End France OpenStreetMap ([`recipes/build_osm_example.sh`](../recipes/build_osm_example.sh)):**
+  - Automatically downloads `france-latest.osm.pbf` (`4.8 GiB`) via `aria2c -c -x 4 -s 4` (with `curl -C -` fallback).
+  - Runs all 4 pure-Rust `cesium-osm` pipelines without `osmium` or PostGIS:
+    1. `build-vector` → `./output/osm_overlay.mbtiles` (`z = 6..15`, WebP q=55)
+    2. `build3dtiles` (standalone, no DEM required) → `./output/osm_buildings_3dtiles.sqlite`
+    3. `build-geocoder` → `./output/osm_addresses.sqlite`
+    4. `build-mapsforge` → `./output/france.map` (Locus Map offline vector map using [`recipes/mapsforge_tag_mapping.xml`](../recipes/mapsforge_tag_mapping.xml))
+  - Uses atomic `.tmp` outputs + step-level resume (`Skipping ...` if the final file already exists) and prints per-stage timing and disk-size metrics.
+- **Bounded-Disk National RGE ALTI® 1 m ([`recipes/run_rgealti_1m_pipeline.sh`](../recipes/run_rgealti_1m_pipeline.sh) + [`recipes/pipeline_rgealti_1m.toml`](../recipes/pipeline_rgealti_1m.toml)):**
+  - Streams 104 IGN Geoplateforme deliveries (`keep_raw = false`, `max_in_flight_departments = 2`), merges border tiles (`cesium-tiler merge`), and exports 4 sharded PMTiles v3 archives (`rgealti_1m_p0..p3.pmtiles` + `rgealti_1m.shards.json`, `100.51 GiB` total).
+- **Zero-Dependency PHP Shared-Hosting Server ([`specifics/server/php/`](../specifics/server/php/README.md)):**
+  - [`specifics/server/php/config.php`](../specifics/server/php/config.php) auto-detects `shards/rgealti_1m.shards.json` (4 shards `< 50 GiB` each) alongside `batiments.pmtiles` / `batiments_meta.sqlite` and serves HTTP `Range` requests directly on standard PHP hosting (e.g. o2switch).
+- **3D Styling, Terrain Flattening & Point Clouds:**
+  - [`recipes/tiles3d_style_example.json`](../recipes/tiles3d_style_example.json) (`cesium-viewer --tiles3d-style`), [`recipes/build_flatten_example.sh`](../recipes/build_flatten_example.sh) (`--flatten-polygon` 3D grading), and [`recipes/build_pointcloud_example.sh`](../recipes/build_pointcloud_example.sh) (`build-pointcloud` `.las`/`.laz` → OGC 3D Tiles 1.1).

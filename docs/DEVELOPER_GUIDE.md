@@ -16,39 +16,39 @@ flowchart TD
         DEM["DEM Rasters (GDAL)\n25 m / 5 m / 1 m LiDAR"]
         GEOID["Geoid Grids (PROJ / GDAL)\nRAF20, RAC23, EGM2008"]
         HYDRO["Water Polygons (OGR)\nGeoParquet / GPKG / FGB"]
-        VEC["3D Vectors (OGR)\nBuildings, Towers, Bridges"]
+        VEC["3D Vectors (OGR / .osm.pbf)\nBuildings, Towers, Bridges"]
         ORTHO["Orthoimagery (GDAL)\nGeoTIFF / COG / JP2"]
-        CAD["2D Parcels (OGR)\nPARCELLE.SHP / GPKG / FGB"]
+        STYLE["Styled Vectors / OSM\nMapbox Style v8 / .osm.pbf"]
     end
 
     subgraph Engine["cesium-tiler (uses cesium-tiler-core + GDAL + wgpu)"]
         T["build: GPGPU Terrain\n4 WGSL Shaders + libdeflate"]
         B["build3dtiles: OGC 3D Tiles 1.1\nRayon Earcut + Roofs + glTF 2.0"]
-        I["build-imagery: Orthoimagery\nDirectZoneMosaic + SIMD WebP/JPEG/PNG"]
-        C["build-cadastre: Draped MVT\nFTS5 + R*Tree + WKB (OGR C API -> temp FGB)"]
+        I["build-imagery: Orthoimagery\nDirectZoneMosaic + nvJPEG2000 / WebP"]
+        V["build-vector & build-mapsforge\nWebP/PNG/MVT + MapsForge .map"]
     end
 
-    subgraph Archives["Self-Contained SQLite / MBTiles Containers"]
+    subgraph Archives["Self-Contained SQLite / MBTiles / .map Containers"]
         DB_T["terrain.sqlite\nquantized-mesh-1.0 (16 KiB WAL)"]
         DB_3D["buildings_3dtiles.sqlite\n.glb + sub/*.json (16 KiB WAL)"]
         DB_I["imagery.mbtiles\nMBTiles 1.3 WebP (4 KiB ROWID)"]
-        DB_C["cadastre.sqlite\nMBTiles MVT + FTS5/R*Tree WKB"]
+        DB_V["vector.mbtiles / france.map\nWebP/MVT or Locus Map"]
     end
 
     subgraph ZeroDep["Standalone Zero-Dependency Binaries (NO GDAL / NO system SQLite / NO GPU)"]
-        EXP["cesium-export\nStatic files + Apache/Nginx configs"]
-        VWR["cesium-viewer\nHTTP/1.1 Keep-Alive + CesiumJS 1.145 MVT"]
+        EXP["cesium-export\nStatic files, TAR, SQL & Sharded PMTiles v3"]
+        VWR["cesium-viewer\nHTTP/1.1 Keep-Alive + CesiumJS + Geocoder"]
     end
 
     DEM & GEOID & HYDRO --> T --> DB_T
     VEC & GEOID --> B --> DB_3D
     ORTHO --> I --> DB_I
-    CAD --> C --> DB_C
-    DB_T & DB_3D & DB_I & DB_C --> EXP
-    DB_T & DB_3D & DB_I & DB_C --> VWR
+    STYLE --> V --> DB_V
+    DB_T & DB_3D & DB_I & DB_V --> EXP
+    DB_T & DB_3D & DB_I & DB_V --> VWR
 ```
 
-The **cadastral pipeline** is intentionally separate from `build3dtiles`: cadastral polygons are 2D (no altitude), so they are not extruded into `.glb`. Instead, `cadastre.rs` reads the parcel layer through the OGR C API, maps the attribute aliases (`IDU`, `NUMERO`, `SECTION`, `FEUILLE`, `CODE_DEP`, `CODE_COM`, `NOM_COM`), writes WGS84 WKB geometries into `parcelles` with FTS5 + R*Tree indexes, and emits boundaries as a temporary `MULTILINESTRING` FlatGeobuf that GDAL's MVT driver converts to gzipped `.pbf` tiles. GDAL's in-dialect SQLite/Spatialite path is deliberately avoided because mixing bundled `rusqlite` with `libspatialite` in the same process can segfault. `cesium-viewer` drapes the MVT layer with `heightReference: CLAMP_TO_TERRAIN` and joins features to the search DB on `idu`.
+Vector overlays (`build-vector`), 3D buildings (`build3dtiles`), mobile MapsForge maps (`build-mapsforge`), and offline address geocoding (`build-geocoder`) all share the pure-Rust streaming reader in [`cesium-osm`](../crates/cesium-osm/), avoiding `osmium` or PostGIS dependencies while processing country-scale `.osm.pbf` extracts in bounded RAM.
 
 ![From regular DEM to adaptive TIN and Cesium pyramid](images/01_dem_vers_tin.png)
 
@@ -316,9 +316,9 @@ flowchart TD
 ## 8. Decoupled Executables (`cesium-tiler`, `cesium-export`, `cesium-viewer`, `cesium-ign-downloader`) & CI/CD
 
 To keep the production tiling binary clean and allow zero-dependency deployment on bare web servers, the workspace builds **four independent binaries** (3 worldwide provider-agnostic core tools + 1 optional France/IGN downloader):
-- **`cesium-tiler` (`crates/cesium-tiler`)**: core production CLI (`init`, `build`, `build3dtiles`, `build-imagery`, `build-cadastre`, `inspect`, `repair-roots`, `generate-test-dem`, `info`) + hardware inspector & didactic `cesium-tiler.toml` generator ([config.rs](../crates/cesium-tiler/src/config.rs)). Zero HTTP/HTML code.
-- **`cesium-export` (`crates/cesium-export`)**: standalone SQLite/MBTiles → static `{z}/{x}/{y}.{terrain|glb|webp|jpg|png|pbf}` exporter with statically bundled SQLite (`rusqlite/bundled`) and pure-Rust `flate2` — **zero GDAL, zero system SQLite, zero `wgpu`, zero `libdeflate`**. Imagery supports `--service tms|wmts|xyz`: TMS keeps MBTiles bottom-up rows and emits a complete OSGeo `tilemapresource.xml` (`global-mercator`/`global-geodetic`), WMTS/XYZ flip to top-down rows and emit `WMTSCapabilities.xml` / `tilejson.json`; the declared image format/MIME is never transcoded. For cadastral archives it flips TMS→XYZ, writes `cadastre.json` + web configs and copies the search DB (`--no_db_copy` to skip). Geocoder archives (`format=cesium-geocoder`) export `geocoder.json` + `addresses.sqlite` and optionally a PostGIS SQL dump via `--to-postgis` (`geometry(Point,4326)`, GiST, `tsvector`/GIN, `COPY ... FROM STDIN`).
-- **`cesium-viewer` (`crates/cesium-viewer`)**: standalone HTTP/1.1 Keep-Alive + `SqlitePool` test & CesiumJS 1.145 visualization server ([server.rs](../crates/cesium-viewer/src/server.rs), **7,280 req/s**) serving terrain, multiple named 3D Tiles sources, draped cadastral MVT, and offline orthoimagery simultaneously with statically bundled SQLite — **zero GDAL, zero system SQLite, zero `wgpu`**. Parcel search/reverse/highlight logic lives in [cadastre.rs](../crates/cesium-viewer/src/cadastre.rs); the embedded UI is [viewer.html](../crates/cesium-viewer/src/viewer.html) (included via `include_str!`).
+- **`cesium-tiler` (`crates/cesium-tiler`)**: core production CLI (`init`, `build`, `build3dtiles`, `build-imagery`, `build-vector`, `build-mapsforge`, `merge`, `inspect`, `repair-roots`, `generate-test-dem`, `info`) + hardware inspector & didactic `cesium-tiler.toml` generator ([config.rs](../crates/cesium-tiler/src/config.rs)). Zero HTTP/HTML code.
+- **`cesium-export` (`crates/cesium-export`)**: standalone SQLite/MBTiles/TAR/SQL → static `{z}/{x}/{y}.{terrain|glb|webp|jpg|png|pbf}`, POSIX `.tar[.gz]`, MariaDB/PostGIS SQL dumps, or sharded **PMTiles v3** exporter with statically bundled SQLite (`rusqlite/bundled`) and pure-Rust `flate2` — **zero GDAL, zero system SQLite, zero `wgpu`, zero `libdeflate`**. Imagery supports `--service tms|wmts|xyz` and never transcodes the declared format. Geocoder archives (`format=cesium-geocoder`) export `geocoder.json` + `addresses.sqlite` and optionally PostGIS/MySQL dumps.
+- **`cesium-viewer` (`crates/cesium-viewer`)**: standalone HTTP/1.1 Keep-Alive + `SqlitePool` test & CesiumJS visualization server ([server.rs](../crates/cesium-viewer/src/server.rs), **7,280 req/s**) serving terrain, multiple named 3D Tiles sources (`--tiles3d NAME=PATH`), multiple offline imagery/vector overlays (`--imagery NAME=PATH`), and offline address search/reverse geocoding (`--geocoder`) simultaneously with statically bundled SQLite — **zero GDAL, zero system SQLite, zero `wgpu`**. The embedded UI is [viewer.html](../crates/cesium-viewer/src/viewer.html) (included via `include_str!`).
 - **`cesium-ign-downloader` (`crates/cesium-ign-downloader`)**: optional **France / IGN Geoplateforme** companion downloader (`xml.rs`, `api.rs`, `pipeline.rs`, `interactive.rs`, `main.rs`) using the official Atom `gpf_dl` API, 7-day volume cache, anti-429 `aria2c` / `curl` downloads, async `7z` extraction + `--flatten`, parallel ASCII DEM → GeoTIFF conversion, and atomic `.download-session.json` resume — **zero external shared libraries beyond libc**.
 - **CI/CD ([`.github/workflows/`](../.github/workflows/))**: `ci.yml` runs `fmt`, `clippy -D warnings`, and default + `--no-default-features` tests across Linux x86_64/ARM64, macOS ARM64, and Windows x86_64; `docs.yml` publishes `cargo doc` HTML API docs to GitHub Pages; `release.yml` packages all 3 binaries across 6 platforms + `SHA256SUMS.txt` on every `v*` tag.
 
@@ -352,6 +352,7 @@ cesiumjs-gdal-gpu-tiler/
     │   │   ├── lib.rs                 # Public API + cesium_tiler_core::prelude::*
     │   │   ├── tiling.rs              # Geodetic TMS (2×1), GeoBounds, z_max
     │   │   ├── ellipsoid.rs           # WGS84 ECEF, ENU->ECEF, oct-encoding, bounding sphere, HOP
+    │   │   ├── flatten_poly.rs        # 3D polygon terrain flattening / grading + cosine blend
     │   │   ├── geoid.rs               # 3-tier WGS84 geoid (external GDAL/PROJ + offline fallback)
     │   │   ├── vrt.rs                 # Multi-CRS, flat-dir, -addalpha & multi-res VRT builder
     │   │   ├── gdal_io.rs             # GDAL 3.8–3.13+ FFI, MultiZoneDemReader, 64x64 PROJ grid
@@ -363,26 +364,34 @@ cesiumjs-gdal-gpu-tiler/
     │   │   ├── quantized_mesh.rs      # .terrain binary encoder/decoder (ext 1, 2, 4)
     │   │   ├── tiles3d.rs             # OGC 3D Tiles 1.1 + VectorFieldMap + EXT_structural_metadata
     │   │   ├── imagery.rs             # Streaming WebP/JPEG/PNG orthoimagery MBTiles 1.3 / TMS builder
-    │   │   ├── cadastre.rs            # Parcel DB (WKB + FTS5 + R*Tree) + MVT boundaries via temp FGB / OGR C API
+    │   │   ├── nvjpeg2k.rs            # Optional runtime dlopen NVIDIA nvJPEG2000 GPU decoder
+    │   │   ├── pointcloud.rs          # .las/.laz/.copc.laz -> OGC 3D Tiles 1.1 (.glb POINTS + metadata)
+    │   │   ├── vector_pyramid/        # Mapbox GL Style v8 -> WebP/PNG/MVT pyramid builder
+    │   │   ├── mvt.rs                 # Pure-Rust Mapbox Vector Tile v2.1 encoder
+    │   │   ├── mapsforge.rs           # Native parallel MapsForge v3 (.map) writer for Locus Map
+    │   │   ├── merge.rs               # Multi-delivery border tile merger + overview rebuilder
     │   │   ├── imagery_checkpoint.rs  # Atomic .imagery_checkpoint.bin (O(1) Morton FIFO resume)
     │   │   ├── storage.rs             # Dir/SQLite (16 KiB WAL batched sorted), AvailableTracker, repair
     │   │   ├── checkpoint.rs          # Atomic .tin_checkpoint.bin serialization
     │   │   └── pyramid.rs             # Morton orchestrator + MultiZone reader pool + Ctrl-C handler
     │   └── tests/
     │       └── phase0_validation.rs   # GPU/CPU parity, micro-noise guard, WGS84, Ext 4, SQLite, resume
+    ├── cesium-osm/                    # Pure-Rust multi-pass streaming .osm.pbf reader (shared)
     ├── cesium-tiler/                  # Production CLI binary (NO HTTP server)
     │   └── src/
-    │       ├── main.rs                # init, build, build3dtiles, build-imagery, build-cadastre, inspect, repair-roots, info
+    │       ├── main.rs                # init, build, build3dtiles, build-imagery, build-vector, build-mapsforge, merge, inspect, info
     │       └── config.rs              # Hardware inspector, interactive wizard, didactic cesium-tiler.toml
-    ├── cesium-export/                 # Standalone zero-dep SQLite/MBTiles -> static files exporter
-    │   └── src/main.rs                # Terrain/3D Tiles/imagery/cadastre detection, TMS->XYZ, cadastre.json + web configs
+    ├── cesium-export/                 # Standalone zero-dep static / TAR / SQL / PMTiles v3 exporter
+    │   └── src/
+    │       ├── main.rs                # CLI & container detection
+    │       ├── pmtiles.rs             # PMTiles v3 Hilbert writer
+    │       └── sharding.rs            # tile_column % N sharding + .shards.json manifest
     ├── cesium-viewer/                 # Standalone zero-dep HTTP/1.1 test & CesiumJS viewer
     │   └── src/
-    │       ├── main.rs                # CLI (--tiles3d NAME=PATH, --cadastre) + cesium-tiler.toml [server] loader
-    │       ├── server.rs              # Keep-Alive server + SqlitePool + multi-/tiles3d/{name}/ + /cadastre/tiles + parcel API
-    │       ├── cadastre.rs            # Parcel search (IDU/FTS5), reverse WKB point-in-polygon, detail GeoJSON, MVT tile proxy
-    │       └── viewer.html            # Embedded CesiumJS 1.145 UI (include_str!): toggles, MVT drape, search, highlight
-    └── cesium-ign-downloader/         # Optional France/IGN Geoplateforme Atom downloader (zero non-libc deps)
+    │       ├── main.rs                # CLI (--tiles3d NAME=PATH, --imagery, --geocoder) + [server] loader
+    │       ├── server.rs              # Keep-Alive server + SqlitePool + /tiles, /tiles3d, /imagery, /api/geocode
+    │       └── viewer.html            # Embedded CesiumJS UI (include_str!)
+    └── cesium-ign-downloader/         # Optional France/IGN Geoplateforme Atom downloader & --pipeline orchestrator
         └── src/
             ├── main.rs                # CLI + interactive/batch orchestration + async post-processing
             ├── xml.rs                 # Zero-dependency RFC 4287 Atom / gpf_dl XML parser
@@ -414,3 +423,19 @@ cargo doc --workspace --no-deps --document-private-items --open
 - **Changing any GPU algorithm**: update the CPU reference in [rtin_cpu.rs](../crates/cesium-tiler-core/src/rtin_cpu.rs) first, port identically to `.wgsl`, and verify bit-exact parity via `gpu_vs_cpu_bit_exact_parity_and_vram_reduce`.
 - **Adding a new storage backend (e.g. PMTiles, S3)**: implement the 4-method `TileSink` trait in [storage.rs](../crates/cesium-tiler-core/src/storage.rs).
 - **Debugging a tile**: `cesium-tiler inspect archive.sqlite --tile 14/16597/12639` or `RUST_LOG=cesium_tiler_core=debug`.
+
+### Beginner's Maintenance Cheatsheet ("Where Do I Edit?")
+
+| If you want to change… | Open this file |
+|---|---|
+| A CLI flag or subcommand | `crates/cesium-tiler/src/main.rs` (or `crates/cesium-export/src/main.rs`, `crates/cesium-viewer/src/main.rs`) |
+| `cesium-tiler.toml` defaults or `init` wizard | `crates/cesium-tiler/src/config.rs` |
+| Terrain mesh error, borders, or `.terrain` binary bytes | `crates/cesium-tiler-core/src/rtin_cpu.rs`, `shaders/*.wgsl`, `quantized_mesh.rs` |
+| 3D polygon terrain flattening (`--flatten-polygon`) | `crates/cesium-tiler-core/src/flatten_poly.rs` |
+| LiDAR point cloud 3D Tiles (`build-pointcloud`) | `crates/cesium-tiler-core/src/pointcloud.rs` |
+| 3D building extrusion, roofs, or `.glb` metadata | `crates/cesium-tiler-core/src/tiles3d/` |
+| Orthoimagery WebP/JPEG/JP2 decoding | `crates/cesium-tiler-core/src/imagery.rs`, `nvjpeg2k.rs` |
+| `.osm.pbf` parsing or tag filtering | `crates/cesium-osm/src/lib.rs`, `filter.rs`, `decode.rs` |
+| Locus Map `.map` (MapsForge v3) output | `crates/cesium-tiler-core/src/mapsforge.rs` |
+| PMTiles v3 export or `.shards.json` splitting | `crates/cesium-export/src/pmtiles.rs`, `sharding.rs` |
+| Embedded 3D CesiumJS web UI | `crates/cesium-viewer/src/viewer.html` + `server.rs` |

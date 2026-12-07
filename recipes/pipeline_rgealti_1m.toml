@@ -1,0 +1,47 @@
+# ==============================================================================
+# Pipeline complet : RGE ALTI® 1 m (tous les départements de France, z=0..17)
+#   1. Télécharge et décompresse département par département (RGEALTI 1m, all)
+#   2. Génère uniquement le niveau maximal de chaque département (z=17)
+#      et supprime immédiatement les bruts (keep_raw = false)
+#   3. Assemble tous les départements en une pyramide complète (z=0..17)
+#   4. Convertit en PMTiles v3 découpés à 45 Go max par shard (+ rgealti_1m.shards.json)
+# ==============================================================================
+
+[tools]
+tiler  = "../target/release/cesium-tiler"
+export = "../target/release/cesium-export"
+viewer = "../target/release/cesium-viewer"
+
+[[jobs]]
+name = "rgealti_1m_france"
+resource = "RGEALTI"
+format = "TIFF"
+format_mnt = "TIF"
+resolution = "1m"
+zone = "all"
+work_dir = "../work/rgealti_1m"
+output_dir = "../deploy/rgealti_1m"
+keep_raw = false
+max_in_flight_departments = 2
+
+[jobs.hooks]
+on_start = [
+  "mkdir -p ../deploy/rgealti_1m",
+  "../target/release/cesium-ign-downloader --hydro --output-dir {work_dir}"
+]
+on_department = [
+  "{tiler} build -i {dept_raw_dir} -o {parts_dir}/{dept}.sqlite --min-zoom 17 --max-zoom 17 --format sqlite --watermask-vector {work_dir}/donnees_BDTOPO_HYDRO/surface_hydrographique.parquet --watermask-below 0.5"
+]
+on_department_error = [
+  "echo '[error] Département {dept} : {error}' >> {work_dir}/errors.log"
+]
+on_all_downloaded = [
+  "{tiler} merge -i {parts_dir} -o {work_dir}/france_rgealti_1m.sqlite --min-zoom 0 --delete-inputs"
+]
+on_complete = [
+  "{export} -i {work_dir}/france_rgealti_1m.sqlite -o ../deploy/rgealti_1m --to-pmtiles ../deploy/rgealti_1m/rgealti_1m.pmtiles --max-shard-size 45G --no-db-copy",
+  "rm -rf {work_dir}/france_rgealti_1m.sqlite {work_dir}/donnees_BDTOPO_HYDRO"
+]
+on_error = [
+  "echo '[abort] Job {job} échoué : {error}' >&2"
+]

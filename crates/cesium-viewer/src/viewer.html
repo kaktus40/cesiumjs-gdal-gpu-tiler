@@ -287,6 +287,9 @@
                 maximumCacheOverflowBytes: 32 * 1024 * 1024,
                 preloadWhenHidden: false,
               });
+              if (cfg.tiles3dStyle) {
+                loadedTileset.style = new Cesium.Cesium3DTileStyle(cfg.tiles3dStyle);
+              }
               viewer.scene.primitives.add(loadedTileset);
             } catch (err) {
               console.warn(`3D Tiles [${src.name}] failed`, err);

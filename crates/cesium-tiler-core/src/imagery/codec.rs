@@ -1,0 +1,487 @@
+//! Sub-tile RGBA extraction, 2x2 premultiplied-alpha box downsampling, and native
+//! `libwebp` / GDAL `/vsimem/` tile encoding & decoding (`encode_rgba_tile`).
+
+use super::{ImageryTileFormat, GDAL_TYPE_BYTE};
+use crate::gdal_io::ensure_gdal_registered;
+use anyhow::{anyhow, Result};
+use gdal_sys as sys;
+use std::ffi::{c_char, c_int, c_void, CString};
+use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static VSIMEM_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Extract one `tile_size × tile_size` RGBA sub-tile `(tx, ty)` (TMS `ty=0` South -> bottom of top-down buffer)
+/// from a `side_tiles × side_tiles` top-down RGBA super-tile buffer.
+pub(super) fn extract_subtile_rgba(
+    st_rgba: &[u8],
+    side_tiles: usize,
+    tile_size: usize,
+    tx: usize,
+    ty_tms: usize,
+) -> Option<Vec<u8>> {
+    let side_px = side_tiles * tile_size;
+    let ox = tx * tile_size;
+    let oy = (side_tiles - 1 - ty_tms) * tile_size;
+    let mut tile = vec![0u8; tile_size * tile_size * 4];
+    let mut any_visible = false;
+    for row in 0..tile_size {
+        let src_off = ((oy + row) * side_px + ox) * 4;
+        let dst_off = row * tile_size * 4;
+        let slice = &st_rgba[src_off..src_off + tile_size * 4];
+        if !any_visible && (3..slice.len()).step_by(4).any(|i| slice[i] > 0) {
+            any_visible = true;
+        }
+        tile[dst_off..dst_off + tile_size * 4].copy_from_slice(slice);
+    }
+    if any_visible {
+        Some(tile)
+    } else {
+        None
+    }
+}
+
+/// Premultiplied-alpha 2×2 box downsampling of 4 TMS child tiles `[SW, SE, NW, NE]` into 1 parent tile.
+pub(super) fn downsample_quad_rgba(
+    quads: [&Option<Vec<u8>>; 4],
+    tile_size: usize,
+) -> Option<Vec<u8>> {
+    if quads.iter().all(|q| q.is_none()) {
+        return None;
+    }
+    let half = tile_size / 2;
+    let mut out = vec![0u8; tile_size * tile_size * 4];
+    let mut any_visible = false;
+
+    // Top-down output: top half = [NW (2), NE (3)], bottom half = [SW (0), SE (1)]
+    let placements = [
+        (2usize, 0usize, 0usize),
+        (3, half, 0),
+        (0, 0, half),
+        (1, half, half),
+    ];
+    for (qi, dx, dy) in placements {
+        let Some(ref src) = quads[qi] else {
+            continue;
+        };
+        for py in 0..half {
+            let sy = py * 2;
+            let row0 = sy * tile_size * 4;
+            let row1 = (sy + 1) * tile_size * 4;
+            let dst_row = (dy + py) * tile_size * 4;
+            for px in 0..half {
+                let sx = px * 2 * 4;
+                let a0 = src[row0 + sx + 3] as u32;
+                let a1 = src[row0 + sx + 7] as u32;
+                let a2 = src[row1 + sx + 3] as u32;
+                let a3 = src[row1 + sx + 7] as u32;
+                let a_sum = a0 + a1 + a2 + a3;
+                if a_sum == 0 {
+                    continue;
+                }
+                any_visible = true;
+                let d = dst_row + (dx + px) * 4;
+                if a_sum == 1020 {
+                    // Fast integer shift path when all 4 source pixels are fully opaque (255)
+                    out[d] = ((src[row0 + sx] as u32
+                        + src[row0 + sx + 4] as u32
+                        + src[row1 + sx] as u32
+                        + src[row1 + sx + 4] as u32
+                        + 2)
+                        >> 2) as u8;
+                    out[d + 1] = ((src[row0 + sx + 1] as u32
+                        + src[row0 + sx + 5] as u32
+                        + src[row1 + sx + 1] as u32
+                        + src[row1 + sx + 5] as u32
+                        + 2)
+                        >> 2) as u8;
+                    out[d + 2] = ((src[row0 + sx + 2] as u32
+                        + src[row0 + sx + 6] as u32
+                        + src[row1 + sx + 2] as u32
+                        + src[row1 + sx + 6] as u32
+                        + 2)
+                        >> 2) as u8;
+                    out[d + 3] = 255;
+                    continue;
+                }
+                let r_sum = src[row0 + sx] as u32 * a0
+                    + src[row0 + sx + 4] as u32 * a1
+                    + src[row1 + sx] as u32 * a2
+                    + src[row1 + sx + 4] as u32 * a3;
+                let g_sum = src[row0 + sx + 1] as u32 * a0
+                    + src[row0 + sx + 5] as u32 * a1
+                    + src[row1 + sx + 1] as u32 * a2
+                    + src[row1 + sx + 5] as u32 * a3;
+                let b_sum = src[row0 + sx + 2] as u32 * a0
+                    + src[row0 + sx + 6] as u32 * a1
+                    + src[row1 + sx + 2] as u32 * a2
+                    + src[row1 + sx + 6] as u32 * a3;
+
+                out[d] = ((r_sum + a_sum / 2) / a_sum).min(255) as u8;
+                out[d + 1] = ((g_sum + a_sum / 2) / a_sum).min(255) as u8;
+                out[d + 2] = ((b_sum + a_sum / 2) / a_sum).min(255) as u8;
+                out[d + 3] = ((a_sum + 2) / 4).min(255) as u8;
+            }
+        }
+    }
+
+    if any_visible {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+#[cfg(unix)]
+const WEBP_ENCODER_ABI_VERSION: c_int = 0x0210;
+
+#[cfg(unix)]
+#[repr(C)]
+struct WebPConfig {
+    lossless: c_int,
+    quality: f32,
+    method: c_int,
+    image_hint: c_int,
+    target_size: c_int,
+    target_psnr: f32,
+    segments: c_int,
+    sns_strength: c_int,
+    filter_strength: c_int,
+    filter_sharpness: c_int,
+    filter_type: c_int,
+    autofilter: c_int,
+    alpha_compression: c_int,
+    alpha_filtering: c_int,
+    alpha_quality: c_int,
+    pass: c_int,
+    show_compressed: c_int,
+    preprocessing: c_int,
+    partitions: c_int,
+    partition_limit: c_int,
+    emulate_jpeg_size: c_int,
+    thread_level: c_int,
+    low_memory: c_int,
+    near_lossless: c_int,
+    exact: c_int,
+    use_delta_palette: c_int,
+    use_sharp_yuv: c_int,
+    qmin: c_int,
+    qmax: c_int,
+}
+
+#[cfg(unix)]
+#[repr(C)]
+struct WebPPicture {
+    use_argb: c_int,
+    colorspace: c_int,
+    width: c_int,
+    height: c_int,
+    y: *mut u8,
+    u: *mut u8,
+    v: *mut u8,
+    y_stride: c_int,
+    uv_stride: c_int,
+    a: *mut u8,
+    a_stride: c_int,
+    pad1: [u32; 2],
+    argb: *mut u32,
+    argb_stride: c_int,
+    pad2: [u32; 3],
+    writer: Option<unsafe extern "C" fn(*const u8, usize, *const WebPPicture) -> c_int>,
+    custom_ptr: *mut c_void,
+    extra_info_type: c_int,
+    extra_info: *mut u8,
+    stats: *mut c_void,
+    error_code: c_int,
+    progress_hook: *mut c_void,
+    user_data: *mut c_void,
+    pad3: [u32; 3],
+    pad4: *mut u8,
+    pad5: *mut u8,
+    pad6: [u32; 8],
+    memory_: *mut c_void,
+    memory_argb_: *mut c_void,
+    pad7: [*mut c_void; 2],
+}
+
+#[cfg(unix)]
+unsafe extern "C" fn webp_vec_writer(
+    data: *const u8,
+    data_size: usize,
+    picture: *const WebPPicture,
+) -> c_int {
+    if data_size == 0 {
+        return 1;
+    }
+    if data.is_null() || picture.is_null() || (*picture).custom_ptr.is_null() {
+        return 0;
+    }
+    let out = &mut *((*picture).custom_ptr as *mut Vec<u8>);
+    out.extend_from_slice(std::slice::from_raw_parts(data, data_size));
+    1
+}
+
+#[cfg(unix)]
+struct LibWebpApi {
+    config_init: unsafe extern "C" fn(*mut WebPConfig, c_int, f32, c_int) -> c_int,
+    picture_init: unsafe extern "C" fn(*mut WebPPicture, c_int) -> c_int,
+    picture_free: unsafe extern "C" fn(*mut WebPPicture),
+    import_rgbx: unsafe extern "C" fn(*mut WebPPicture, *const u8, c_int) -> c_int,
+    import_rgba: unsafe extern "C" fn(*mut WebPPicture, *const u8, c_int) -> c_int,
+    encode: unsafe extern "C" fn(*const WebPConfig, *mut WebPPicture) -> c_int,
+}
+
+#[cfg(unix)]
+fn libwebp_api() -> Option<&'static LibWebpApi> {
+    static API: std::sync::OnceLock<Option<LibWebpApi>> = std::sync::OnceLock::new();
+    API.get_or_init(|| unsafe {
+        #[cfg(target_os = "macos")]
+        let lib_names = [c"libwebp.7.dylib", c"libwebp.dylib"];
+        #[cfg(not(target_os = "macos"))]
+        let lib_names = [c"libwebp.so.7", c"libwebp.so"];
+        let mut h = std::ptr::null_mut();
+        for name in lib_names {
+            h = libc::dlopen(name.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+            if !h.is_null() {
+                break;
+            }
+        }
+        if h.is_null() {
+            return None;
+        }
+        let config_init = libc::dlsym(h, c"WebPConfigInitInternal".as_ptr());
+        let picture_init = libc::dlsym(h, c"WebPPictureInitInternal".as_ptr());
+        let picture_free = libc::dlsym(h, c"WebPPictureFree".as_ptr());
+        let import_rgbx = libc::dlsym(h, c"WebPPictureImportRGBX".as_ptr());
+        let import_rgba = libc::dlsym(h, c"WebPPictureImportRGBA".as_ptr());
+        let encode = libc::dlsym(h, c"WebPEncode".as_ptr());
+        if config_init.is_null()
+            || picture_init.is_null()
+            || picture_free.is_null()
+            || import_rgbx.is_null()
+            || import_rgba.is_null()
+            || encode.is_null()
+        {
+            return None;
+        }
+        Some(LibWebpApi {
+            config_init: std::mem::transmute_copy(&config_init),
+            picture_init: std::mem::transmute_copy(&picture_init),
+            picture_free: std::mem::transmute_copy(&picture_free),
+            import_rgbx: std::mem::transmute_copy(&import_rgbx),
+            import_rgba: std::mem::transmute_copy(&import_rgba),
+            encode: std::mem::transmute_copy(&encode),
+        })
+    })
+    .as_ref()
+}
+
+/// Encode an `N×N` RGBA tile buffer into `WebP` / `JPEG` / `PNG` bytes.
+/// Uses `libwebp` directly via `dlopen` (`method = 1`, zero `/vsimem/` overhead) when available,
+/// otherwise falls back to GDAL's native `MEM` + `/vsimem/` drivers.
+pub fn encode_rgba_tile(
+    rgba: &[u8],
+    tile_size: usize,
+    format: ImageryTileFormat,
+    quality: u8,
+) -> Result<Vec<u8>> {
+    let is_opaque = (3..rgba.len()).step_by(4).all(|i| rgba[i] == 255);
+    #[cfg(unix)]
+    if format == ImageryTileFormat::Webp {
+        if let Some(wp) = libwebp_api() {
+            let mut cfg: WebPConfig = unsafe { std::mem::zeroed() };
+            let mut pic: WebPPicture = unsafe { std::mem::zeroed() };
+            if unsafe { (wp.config_init)(&mut cfg, 0, quality as f32, WEBP_ENCODER_ABI_VERSION) }
+                != 0
+                && unsafe { (wp.picture_init)(&mut pic, WEBP_ENCODER_ABI_VERSION) } != 0
+            {
+                // Fast speed/size trade-off (~2-4x faster than default method=4 for ~5% larger output).
+                cfg.method = 1;
+                pic.width = tile_size as c_int;
+                pic.height = tile_size as c_int;
+                let mut out: Vec<u8> = Vec::with_capacity(16 * 1024);
+                pic.writer = Some(webp_vec_writer);
+                pic.custom_ptr = (&mut out as *mut Vec<u8>) as *mut c_void;
+                let stride = (tile_size * 4) as c_int;
+                let imported = if is_opaque {
+                    unsafe { (wp.import_rgbx)(&mut pic, rgba.as_ptr(), stride) }
+                } else {
+                    unsafe { (wp.import_rgba)(&mut pic, rgba.as_ptr(), stride) }
+                };
+                let ok = imported != 0 && unsafe { (wp.encode)(&cfg, &mut pic) } != 0;
+                unsafe { (wp.picture_free)(&mut pic) };
+                if ok && !out.is_empty() {
+                    return Ok(out);
+                }
+            }
+        }
+    }
+
+    ensure_gdal_registered();
+    let out_bands: usize = match format {
+        ImageryTileFormat::Jpeg => 3,
+        ImageryTileFormat::Webp | ImageryTileFormat::Png => {
+            if is_opaque {
+                3
+            } else {
+                4
+            }
+        }
+    };
+
+    let mem_drv_name = c"MEM";
+    let dst_drv_name = match format {
+        ImageryTileFormat::Webp => c"WEBP",
+        ImageryTileFormat::Jpeg => c"JPEG",
+        ImageryTileFormat::Png => c"PNG",
+    };
+    let seq = VSIMEM_SEQ.fetch_add(1, Ordering::Relaxed);
+    let vsimem_path = CString::new(format!("/vsimem/ct_img_{seq}.{}", format.ext()))?;
+    let empty_name = c"";
+
+    unsafe {
+        let mem_drv = sys::GDALGetDriverByName(mem_drv_name.as_ptr());
+        let dst_drv = sys::GDALGetDriverByName(dst_drv_name.as_ptr());
+        if mem_drv.is_null() || dst_drv.is_null() {
+            return Err(anyhow!(
+                "GDAL driver '{}' or 'MEM' is unavailable",
+                format.gdal_driver()
+            ));
+        }
+
+        let mem_ds = sys::GDALCreate(
+            mem_drv,
+            empty_name.as_ptr(),
+            tile_size as c_int,
+            tile_size as c_int,
+            out_bands as c_int,
+            GDAL_TYPE_BYTE,
+            ptr::null_mut(),
+        );
+        if mem_ds.is_null() {
+            return Err(anyhow!("GDALCreate(MEM) returned null"));
+        }
+
+        let band_map: [c_int; 4] = [1, 2, 3, 4];
+        let io_err = sys::GDALDatasetRasterIO(
+            mem_ds,
+            sys::GDALRWFlag::GF_Write,
+            0,
+            0,
+            tile_size as c_int,
+            tile_size as c_int,
+            rgba.as_ptr() as *mut c_void,
+            tile_size as c_int,
+            tile_size as c_int,
+            GDAL_TYPE_BYTE,
+            out_bands as c_int,
+            band_map.as_ptr() as *mut c_int,
+            4,
+            (tile_size * 4) as c_int,
+            1,
+        );
+        if io_err != sys::CPLErr::CE_None {
+            sys::GDALClose(mem_ds);
+            return Err(anyhow!("GDALDatasetRasterIO(MEM write) failed"));
+        }
+
+        let q = quality.clamp(1, 100);
+        let opt_cstr = match format {
+            ImageryTileFormat::Webp | ImageryTileFormat::Jpeg => {
+                CString::new(format!("QUALITY={q}"))?
+            }
+            ImageryTileFormat::Png => CString::new("ZLEVEL=6")?,
+        };
+        let mut opt_ptrs: [*mut c_char; 2] = [opt_cstr.as_ptr() as *mut c_char, ptr::null_mut()];
+
+        let out_ds = sys::GDALCreateCopy(
+            dst_drv,
+            vsimem_path.as_ptr(),
+            mem_ds,
+            0,
+            opt_ptrs.as_mut_ptr(),
+            None,
+            ptr::null_mut(),
+        );
+        sys::GDALClose(mem_ds);
+        if out_ds.is_null() {
+            sys::VSIUnlink(vsimem_path.as_ptr());
+            return Err(anyhow!("GDALCreateCopy({}) failed", format.gdal_driver()));
+        }
+        sys::GDALClose(out_ds);
+
+        let mut len: sys::vsi_l_offset = 0;
+        let ptr = sys::VSIGetMemFileBuffer(vsimem_path.as_ptr(), &mut len, 0);
+        let bytes = if !ptr.is_null() && len > 0 {
+            std::slice::from_raw_parts(ptr, len as usize).to_vec()
+        } else {
+            Vec::new()
+        };
+        sys::VSIUnlink(vsimem_path.as_ptr());
+
+        if bytes.is_empty() {
+            return Err(anyhow!("Encoded imagery buffer was empty"));
+        }
+        Ok(bytes)
+    }
+}
+
+/// Decode an encoded WebP/JPEG/PNG tile back into an RGBA buffer (`tile_size × tile_size × 4`)
+/// via GDAL `/vsimem/` (used to replay already-committed `z_st` tiles into the parent FIFO on `--resume`).
+pub(super) fn decode_rgba_tile(encoded: &[u8], ext: &str, tile_size: usize) -> Result<Vec<u8>> {
+    ensure_gdal_registered();
+    let seq = VSIMEM_SEQ.fetch_add(1, Ordering::Relaxed);
+    let vsimem_path = CString::new(format!("/vsimem/ct_dec_{seq}.{ext}"))?;
+    unsafe {
+        let fp = sys::VSIFileFromMemBuffer(
+            vsimem_path.as_ptr(),
+            encoded.as_ptr() as *mut u8,
+            encoded.len() as sys::vsi_l_offset,
+            0,
+        );
+        if fp.is_null() {
+            return Err(anyhow!("VSIFileFromMemBuffer failed during resume decode"));
+        }
+        sys::VSIFCloseL(fp);
+
+        let ds = sys::GDALOpen(vsimem_path.as_ptr(), sys::GDALAccess::GA_ReadOnly);
+        if ds.is_null() {
+            sys::VSIUnlink(vsimem_path.as_ptr());
+            return Err(anyhow!("GDALOpen(/vsimem/) failed during resume decode"));
+        }
+        let nb = (sys::GDALGetRasterCount(ds) as usize).clamp(1, 4);
+        let mut out = vec![255u8; tile_size * tile_size * 4];
+        let band_map: [c_int; 4] = match nb {
+            1 => [1, 1, 1, 0],
+            2 => [1, 1, 1, 2],
+            3 => [1, 2, 3, 0],
+            _ => [1, 2, 3, 4],
+        };
+        let req_bands: c_int = if nb == 1 || nb == 3 { 3 } else { 4 };
+        let io_err = sys::GDALDatasetRasterIO(
+            ds,
+            sys::GDALRWFlag::GF_Read,
+            0,
+            0,
+            sys::GDALGetRasterXSize(ds),
+            sys::GDALGetRasterYSize(ds),
+            out.as_mut_ptr() as *mut c_void,
+            tile_size as c_int,
+            tile_size as c_int,
+            GDAL_TYPE_BYTE,
+            req_bands,
+            band_map.as_ptr() as *mut c_int,
+            4,
+            (tile_size * 4) as c_int,
+            1,
+        );
+        sys::GDALClose(ds);
+        sys::VSIUnlink(vsimem_path.as_ptr());
+        if io_err != sys::CPLErr::CE_None {
+            return Err(anyhow!("GDALDatasetRasterIO(resume decode) failed"));
+        }
+        Ok(out)
+    }
+}
+
+// --- Async MBTiles 1.3 SQLite / Directory sink for imagery ---

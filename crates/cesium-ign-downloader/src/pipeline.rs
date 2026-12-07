@@ -734,6 +734,21 @@ pub fn extract_archive(
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n.to_ascii_lowercase().ends_with(".7z.001"))
         })
+        .or_else(|| {
+            archives.iter().find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.to_ascii_lowercase().ends_with(".7z"))
+            })
+        })
+        .or_else(|| {
+            archives.iter().find(|p| {
+                p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                    let l = n.to_ascii_lowercase();
+                    !l.ends_with(".md5") && !l.ends_with(".sha256") && !l.ends_with(".txt")
+                })
+            })
+        })
         .or_else(|| archives.first())
         .ok_or_else(|| anyhow!("No archive volumes to extract for {title}"))?;
 
