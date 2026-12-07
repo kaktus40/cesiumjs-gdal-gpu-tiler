@@ -19,6 +19,7 @@ This directory contains reproducible end-to-end recipes for generating all layer
 - [`tiles3d_style_example.json`](./tiles3d_style_example.json): Sample `Cesium3DTileStyle` JSON coloring 3D buildings by height for `cesium-viewer --tiles3d-style`.
 - [`build_flatten_example.sh`](./build_flatten_example.sh): Zero-download example generating a synthetic alpine DEM + 3D sloped runway GeoJSON (`PointZ`) and running `cesium-tiler build --flatten-polygon ... --flatten-blend 25`.
 - [`build_pointcloud_example.sh`](./build_pointcloud_example.sh): Autonomous LiDAR `.las` / `.laz` / `.copc.laz` → OGC 3D Tiles 1.1 (`cesium-tiler build-pointcloud`) + classification-based `Cesium3DTileStyle` preview. Auto-downloads the tiny `point-color.laz` sample (~13 KiB, 1,065 points) by default; override `LIDAR_URL` / `SOURCE_SRS=EPSG:2154` / `VERTICAL_DATUM=wgs84` for IGN LiDAR HD.
+- [`build_pmtiles_dept_demo.sh`](./build_pmtiles_dept_demo.sh): Autonomous department-scale PMTiles v3 demo (`ZONE=D075` Paris by default, `z=0..13` ~25 m) generating sharded `terrain_25m_z13`, `imagery_25m_z13`, and `buildings_3dtiles` archives (`>= 2` shards each, capped at `<= 90M` per shard for GitHub Pages) for the `cesium-pmtiles` browser plugin.
 
 ## Required IGN Layers for Administrative/Cadastre Styling + Combined Geocoder
 

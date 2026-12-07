@@ -10,8 +10,10 @@ set -euo pipefail
 
 ZONE="${ZONE:-D075}"
 BDTOPO_ZONE="${BDTOPO_ZONE:-${ZONE}}"
+BDTOPO_FORMAT="${BDTOPO_FORMAT:-GPKG}"
 if [[ "${ZONE}" == "all" ]]; then
   BDTOPO_ZONE="FRA"
+  BDTOPO_FORMAT="FlatGeoBuf"
 fi
 
 TILER="./target/release/cesium-tiler"
@@ -44,7 +46,7 @@ ${DL} --resource BDORTHO --resolution 50cm --channel RVB --zone "${ZONE}" \
   --output-dir ./input/bdortho_50cm --yes
 
 # 1c. BD TOPO (All themes)
-${DL} --resource BDTOPO --theme TOUSTHEMES --format FlatGeoBuf --zone "${BDTOPO_ZONE}" --layers all \
+${DL} --resource BDTOPO --theme TOUSTHEMES --format "${BDTOPO_FORMAT}" --zone "${BDTOPO_ZONE}" --layers all \
   --output-dir ./input/bdtopo --yes
 
 # 1d. ADMIN-EXPRESS (Regions, Departements, EPCI, Communes)
