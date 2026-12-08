@@ -51,6 +51,7 @@ pub mod progress;
 pub mod pyramid;
 pub mod quantized_mesh;
 pub mod rtin_cpu;
+pub mod splats;
 pub mod storage;
 pub mod tiles3d;
 mod tiles3d_fast_io;
@@ -77,6 +78,9 @@ pub mod prelude {
         DecodedQuantizedMesh, QuantizedMeshHeader, WatermaskPayload,
     };
     pub use crate::rtin_cpu::ErrorMode;
+    pub use crate::splats::{
+        build_splats_pyramid, SplatConfig, SplatRefineMode, SplatStats, UpAxis,
+    };
     pub use crate::storage::{
         export_sqlite_to_dir, repair_low_zoom_sqlite, DirectorySink, ExportConfig, ExportStats,
         OutputFormat, SqliteSink, SqliteTileReader, TileSink,

@@ -134,6 +134,39 @@ enum CliDrapeFormat {
     Ktx2,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliUpAxis {
+    /// Standard right-handed Y-up (Three.js / Nerfstudio / RealityScan)
+    Y,
+    /// Local ENU Z-up (X=east, Y=north, Z=up)
+    Z,
+    /// OpenCV / COLMAP Y-down (X=right, Y=down, Z=forward)
+    NegY,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliSplatRefine {
+    /// Hierarchical voxel-merged parent LODs with refine=REPLACE (recommended for translucent Gaussians)
+    Replace,
+    /// Additive importance-ranked LODs with refine=ADD
+    Add,
+}
+
+fn infer_cli_output_format(format: Option<CliOutputFormat>, output: &Path) -> OutputFormat {
+    match format {
+        Some(CliOutputFormat::Dir) => OutputFormat::Dir,
+        Some(CliOutputFormat::Sqlite) => OutputFormat::Sqlite,
+        None => {
+            let s = output.to_string_lossy().to_ascii_lowercase();
+            if s.ends_with(".sqlite") || s.ends_with(".db") || s.ends_with(".mbtiles") {
+                OutputFormat::Sqlite
+            } else {
+                OutputFormat::Dir
+            }
+        }
+    }
+}
+
 fn resolve_mesh_compression(
     compression: Option<CliMeshCompression>,
     meshopt: bool,
@@ -580,6 +613,60 @@ enum Commands {
         #[arg(long)]
         workers: Option<usize>,
     },
+    /// Build an OGC 3D Tiles 1.1 3D Gaussian Splatting pyramid (`.ply` / `.splat` -> `.glb` `KHR_gaussian_splatting`).
+    BuildSplats {
+        /// Input 3DGS `.ply` (binary/ASCII) or `.splat` files or directories
+        #[arg(short, long, required = true, num_args = 1..)]
+        input: Vec<PathBuf>,
+        /// Output directory or `.sqlite` / `.mbtiles` archive
+        #[arg(short, long, default_value = "./output/splats.sqlite")]
+        output: PathBuf,
+        /// Output container format (`sqlite` or `dir`, auto-detected if omitted)
+        #[arg(long, value_enum)]
+        format: Option<CliOutputFormat>,
+        /// Local placement origin `LON,LAT,ALT` (WGS84 degrees & meters) for un-georeferenced scenes
+        #[arg(long, value_name = "LON,LAT,ALT")]
+        origin: Option<String>,
+        /// Scene up-axis convention when placing with `--origin` (default: y)
+        #[arg(long, value_enum, default_value_t = CliUpAxis::Y)]
+        up_axis: CliUpAxis,
+        /// Source CRS override (e.g. "EPSG:2154") when coordinates are already projected without `--origin`
+        #[arg(long)]
+        source_srs: Option<String>,
+        /// Vertical datum conversion: wgs84 (default) or preserve
+        #[arg(long, default_value = "wgs84")]
+        vertical_datum: String,
+        /// Optional geoid raster file or directory
+        #[arg(long)]
+        geoid_grid: Option<PathBuf>,
+        /// Constant vertical offset in meters added after geoid conversion (default: 0.0)
+        #[arg(long, default_value_t = 0.0)]
+        vertical_shift: f64,
+        /// Finest leaf zoom level (default: 18)
+        #[arg(long, default_value_t = 18)]
+        leaf_zoom: u8,
+        /// Number of hierarchical LOD levels (default: 4)
+        #[arg(long, default_value_t = 4)]
+        lod_levels: u8,
+        /// Maximum Gaussians per tile after clustering/ranking (default: 65536)
+        #[arg(long, default_value_t = 65_536)]
+        max_splats_per_tile: usize,
+        /// Output spherical harmonics degree (0..=3, default: 0)
+        #[arg(long, default_value_t = 0)]
+        sh_degree: u8,
+        /// 3D Tiles refinement mode: replace (voxel-clustered LODs, default) or add
+        #[arg(long, value_enum, default_value_t = CliSplatRefine::Replace)]
+        refine: CliSplatRefine,
+        /// Discard splats below this linear opacity (0.0..=1.0, default: 0.01)
+        #[arg(long, default_value_t = 0.01)]
+        min_opacity: f32,
+        /// Disable gzip compression on `.glb` tiles and `tileset.json`
+        #[arg(long)]
+        no_gzip: bool,
+        /// Parallel worker threads
+        #[arg(long)]
+        workers: Option<usize>,
+    },
     /// Repair low-zoom (z <= 5) root tiles in an existing terrain SQLite archive for CesiumJS 3D mode.
     RepairRoots {
         /// Path to a terrain .sqlite/.mbtiles archive
@@ -804,18 +891,7 @@ fn main() -> Result<()> {
             workers,
         } => {
             let eff_compression = resolve_mesh_compression(compression, meshopt, no_quantize);
-            let output_format = match format {
-                Some(CliOutputFormat::Dir) => OutputFormat::Dir,
-                Some(CliOutputFormat::Sqlite) => OutputFormat::Sqlite,
-                None => {
-                    let s = output.to_string_lossy().to_ascii_lowercase();
-                    if s.ends_with(".sqlite") || s.ends_with(".db") || s.ends_with(".mbtiles") {
-                        OutputFormat::Sqlite
-                    } else {
-                        OutputFormat::Dir
-                    }
-                }
-            };
+            let output_format = infer_cli_output_format(format, &output);
             let vdatum = match vertical_datum.to_ascii_lowercase().as_str() {
                 "preserve" | "raw" => VerticalDatumMode::Preserve,
                 _ => VerticalDatumMode::Wgs84,
@@ -842,6 +918,86 @@ fn main() -> Result<()> {
                 stats.points_total,
                 stats.files_processed,
                 stats.tiles_written,
+                stats.total_bytes as f64 / (1024.0 * 1024.0),
+                output.display()
+            );
+        }
+        Commands::BuildSplats {
+            input,
+            output,
+            format,
+            origin,
+            up_axis,
+            source_srs,
+            vertical_datum,
+            geoid_grid,
+            vertical_shift,
+            leaf_zoom,
+            lod_levels,
+            max_splats_per_tile,
+            sh_degree,
+            refine,
+            min_opacity,
+            no_gzip,
+            workers,
+        } => {
+            let output_format = infer_cli_output_format(format, &output);
+            let parsed_origin = if let Some(s) = origin {
+                let nums: Vec<f64> = s
+                    .split(',')
+                    .map(|p| p.trim().parse::<f64>())
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                if nums.len() != 3 {
+                    return Err(anyhow!(
+                        "--origin expects 3 comma-separated floats: lon,lat,alt"
+                    ));
+                }
+                Some([nums[0], nums[1], nums[2]])
+            } else {
+                None
+            };
+            let vdatum = match vertical_datum.to_ascii_lowercase().as_str() {
+                "preserve" | "raw" => VerticalDatumMode::Preserve,
+                _ => VerticalDatumMode::Wgs84,
+            };
+            let eff_up = match up_axis {
+                CliUpAxis::Y => cesium_tiler_core::UpAxis::Y,
+                CliUpAxis::Z => cesium_tiler_core::UpAxis::Z,
+                CliUpAxis::NegY => cesium_tiler_core::UpAxis::NegY,
+            };
+            let eff_refine = match refine {
+                CliSplatRefine::Replace => cesium_tiler_core::SplatRefineMode::Replace,
+                CliSplatRefine::Add => cesium_tiler_core::SplatRefineMode::Add,
+            };
+            let stats = cesium_tiler_core::splats::build_splats_pyramid(
+                &cesium_tiler_core::splats::SplatConfig {
+                    inputs: input,
+                    output: output.clone(),
+                    output_format,
+                    origin: parsed_origin,
+                    up_axis: eff_up,
+                    source_srs,
+                    vertical_datum: vdatum,
+                    geoid_grid,
+                    vertical_shift,
+                    leaf_zoom,
+                    lod_levels,
+                    max_splats_per_tile,
+                    sh_degree,
+                    refine: eff_refine,
+                    min_opacity,
+                    gzip: !no_gzip,
+                    workers,
+                },
+            )?;
+            println!(
+                "Gaussian splatting 3D Tiles 1.1 complete in {:.2}s: {} splats from {} file(s) -> {} .glb tiles (z={}..{}, {:.2} MiB) -> '{}'",
+                stats.elapsed_secs,
+                stats.splats_total,
+                stats.files_processed,
+                stats.tiles_written,
+                stats.min_zoom,
+                stats.max_zoom,
                 stats.total_bytes as f64 / (1024.0 * 1024.0),
                 output.display()
             );

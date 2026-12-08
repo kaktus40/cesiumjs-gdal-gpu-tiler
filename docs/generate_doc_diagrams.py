@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Generate 8 high-resolution English pedagogical diagrams for docs/DEVELOPER_GUIDE.md and README.md."""
+"""Generate 10 high-resolution English pedagogical diagrams for docs/DEVELOPER_GUIDE.md, USER_GUIDE.md, and README.md."""
 import os
 os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib_tin_docs")
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.patches import FancyBboxPatch, Polygon, Rectangle, Circle
+from matplotlib.patches import FancyBboxPatch, Polygon, Rectangle, Circle, Ellipse
 import numpy as np
 
 OUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "images")
@@ -437,6 +437,183 @@ def fig8_imagery_pipeline():
     plt.close()
 
 
+def fig9_glb_compression_and_drape():
+    fig, axes = plt.subplots(1, 3, figsize=(15.5, 5.4), gridspec_kw={"width_ratios": [1.05, 1.15, 1.05]})
+    fig.patch.set_facecolor("white")
+
+    # Panel 1: Paris D075 footprint bars + per-vertex bytes
+    ax = axes[0]
+    ax.set_title("1. Paris D075 Footprint (564k Buildings)\nf32 -> KHR_mesh_quantization -> meshopt",
+                 fontsize=10.2, fontweight="bold", pad=10)
+    labels = ["meshopt\n(4.92 s)", "quantize\n(default)", "none\n(f32+u32)"]
+    vals = [141, 169, 274]
+    colors = ["#16a34a", "#0284c7", "#64748b"]
+    bars = ax.barh(labels, vals, color=colors, height=0.52, edgecolor="#1e293b", lw=1.0)
+    notes = ["141 MiB (-48.5%)", "169 MiB (-38.3%)", "274 MiB (baseline)"]
+    for b, n in zip(bars, notes):
+        ax.text(b.get_width() + 5, b.get_y() + b.get_height() / 2, n,
+                va="center", ha="left", fontsize=8.5, fontweight="bold", color="#0f172a")
+    ax.set_xlim(0, 395)
+    ax.set_xlabel("PMTiles v3 Output Size (MiB)", fontsize=8.8)
+    ax.grid(axis="x", linestyle="--", alpha=0.35)
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.text(0.5, -0.26, "Per-vertex attrs: f32 (24 B pos+nrm) -> u16+i8 (12 B) + delta entropy",
+            transform=ax.transAxes, ha="center", va="center", fontsize=7.9,
+            bbox=dict(boxstyle="round,pad=0.3", fc="#f1f5f9", ec="#475569"))
+
+    # Panel 2: EXT_meshopt_compression two-buffer layout
+    ax = axes[1]
+    ax.set_title("2. EXT_meshopt_compression GlTF Layout\nReal BIN vs Virtual Fallback Buffer",
+                 fontsize=10.2, fontweight="bold", pad=10)
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 10)
+    ax.add_patch(FancyBboxPatch((0.3, 5.2), 9.4, 4.1, boxstyle="round,pad=0.14", fc="#ecfdf5", ec="#16a34a", lw=1.6))
+    ax.text(5.0, 8.85, "buffers[0] (Actual Disk/Network .glb BIN Chunk)", ha="center", va="center",
+            fontsize=8.6, fontweight="bold", color="#14532d")
+    segs = [
+        (0.6, 2.7, "POSITION / NRM\nCOLOR / UV\n(Codec v0\nATTRIBUTES)", "#bbf7d0", "#15803d"),
+        (3.6, 2.6, "Indices\n(Codec v1\nTRIANGLES,\nno stride)", "#dbeafe", "#1d4ed8"),
+        (6.5, 2.9, "_FEATURE_ID_0\n+ Metadata\n(Uncompressed\nu16 stride=2)", "#fef3c7", "#b45309"),
+    ]
+    for sx, sw, txt, fc, ec in segs:
+        ax.add_patch(FancyBboxPatch((sx, 5.55), sw, 2.75, boxstyle="round,pad=0.08", fc=fc, ec=ec, lw=1.2))
+        ax.text(sx + sw / 2, 6.92, txt, ha="center", va="center", fontsize=7.4, color="#0f172a")
+
+    ax.add_patch(FancyBboxPatch((0.3, 1.0), 9.4, 2.6, boxstyle="round,pad=0.14", fc="#f8fafc", ec="#475569", lw=1.4, linestyle="--"))
+    ax.text(5.0, 2.8, "buffers[1] Virtual Fallback Descriptor (0 Bytes Stored!)",
+            ha="center", va="center", fontsize=8.4, fontweight="bold", color="#0f172a")
+    ax.text(5.0, 1.85,
+            "{\"byteLength\": uncompressed_bytes,\n \"extensions\": {\"EXT_meshopt_compression\": {\"fallback\": true}}}\n"
+            "CesiumJS allocates buffers[1] in RAM & decodes buffers[0] via WASM.",
+            ha="center", va="center", fontsize=7.1, color="#334155")
+    ax.annotate("", xy=(5.0, 3.75), xytext=(5.0, 5.05), arrowprops=dict(arrowstyle="->", lw=1.8, color="#15803d"))
+    ax.text(6.6, 4.4, "WASM decode\ninto buffers[1]", ha="center", va="center", fontsize=7.5, color="#15803d", fontweight="bold")
+    ax.axis("off")
+
+    # Panel 3: Roof draping JPEG vs WebP vs KTX2 + unpack-meta-json
+    ax = axes[2]
+    ax.set_title("3. Roof Draping & Static PMTiles Meta\nDownload Size vs GPU VRAM Footprint",
+                 fontsize=10.2, fontweight="bold", pad=10)
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 10)
+    rows = [
+        (7.4, "--drape-format jpeg", "Core glTF baseline | Decompresses to 16 MiB RGBA8 in GPU VRAM", "#eff6ff", "#2563eb"),
+        (5.1, "--drape-format webp", "EXT_texture_webp (~30% smaller HTTP) | 16 MiB RGBA8 in VRAM", "#ecfdf5", "#16a34a"),
+        (2.8, "--drape-format ktx2", "KHR_texture_basisu (toktx/basisu) | 2-4 MiB INSIDE GPU VRAM!", "#fae8ff", "#9333ea"),
+    ]
+    for ry, title, desc, fc, ec in rows:
+        ax.add_patch(FancyBboxPatch((0.3, ry), 9.4, 1.75, boxstyle="round,pad=0.1", fc=fc, ec=ec, lw=1.4))
+        ax.text(5.0, ry + 1.25, title, ha="center", va="center", fontsize=8.6, fontweight="bold", color="#0f172a")
+        ax.text(5.0, ry + 0.55, desc, ha="center", va="center", fontsize=7.4, color="#334155")
+    ax.add_patch(FancyBboxPatch((0.3, 0.45), 9.4, 1.7, boxstyle="round,pad=0.1", fc="#fff7ed", ec="#ea580c", lw=1.4))
+    ax.text(5.0, 1.55, "cesium-export --to-pmtiles --unpack-meta-json", ha="center", va="center",
+            fontsize=8.2, fontweight="bold", color="#9a3412")
+    ax.text(5.0, 0.9, "Unpacks <stem>_meta/{tileset.json,sub/*.json} + .shards.json\nZero-backend static hosting (GitHub Pages / S3 / R2)",
+            ha="center", va="center", fontsize=7.3, color="#334155")
+    ax.axis("off")
+
+    plt.tight_layout()
+    plt.savefig(os.path.join(OUT_DIR, "09_glb_compression_meshopt_drape.png"), dpi=160, bbox_inches="tight")
+    plt.close()
+
+
+def fig10_gaussian_splatting_pipeline():
+    fig, axes = plt.subplots(1, 3, figsize=(15.5, 5.4))
+    fig.patch.set_facecolor("white")
+
+    # Panel 1: 3D Gaussian Splat anatomy + PLY conversions
+    ax = axes[0]
+    ax.set_title("1. Inside a 3D Gaussian Splat\n.ply Training Params -> KHR_gaussian_splatting",
+                 fontsize=10.2, fontweight="bold", pad=10)
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 10)
+    splats = [
+        (2.8, 6.6, 3.1, 1.25, 28, "#38bdf8", 0.55),
+        (5.2, 6.0, 2.6, 1.05, -18, "#f97316", 0.50),
+        (7.4, 6.6, 2.1, 1.65, 12, "#22c55e", 0.48),
+    ]
+    for sx, sy, w, h, ang, col, alp in splats:
+        ax.add_patch(Ellipse((sx, sy), w, h, angle=ang, fc=col, ec="#0f172a", lw=1.1, alpha=alp))
+        ax.plot(sx, sy, "o", color="#0f172a", ms=4)
+    ax.annotate("", xy=(4.1, 7.3), xytext=(2.8, 6.6), arrowprops=dict(arrowstyle="->", lw=1.6, color="#0369a1"))
+    ax.text(4.8, 8.65, "quat ROTATION [x,y,z,w]\n+ linear SCALE (sx,sy,sz)", ha="center", va="center",
+            fontsize=7.5, fontweight="bold", color="#0f172a")
+    ax.add_patch(FancyBboxPatch((0.3, 0.6), 9.4, 4.1, boxstyle="round,pad=0.12", fc="#f8fafc", ec="#475569", lw=1.4))
+    ax.text(5.0, 4.15, "Streaming Normalization (ply.rs / io.rs)", ha="center", va="center",
+            fontsize=8.6, fontweight="bold", color="#0f172a")
+    conv = (
+        "• log(scale_0..2)   -->  exp(s) linear positive SCALE\n"
+        "• logit(opacity)     -->  sigmoid(o) linear [0, 1] OPACITY\n"
+        "• rot (w, x, y, z)   -->  unit quaternion [x, y, z, w]\n"
+        "• planar f_rest_*   -->  SH_DEGREE_0..3 RGB + COLOR_0 fallback"
+    )
+    ax.text(0.7, 2.15, conv, ha="left", va="center", fontsize=7.4, color="#1e293b", linespacing=1.45)
+    ax.axis("off")
+
+    # Panel 2: Curved WGS84 Earth ENU -> glTF Y-up tangent transform
+    ax = axes[1]
+    ax.set_title("2. Earth-Curvature-Safe Tile Frame\nENU Tangent [East, Up, -North] Transform",
+                 fontsize=10.2, fontweight="bold", pad=10)
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 10)
+    arc_x = np.linspace(0.6, 9.4, 80)
+    arc_y = 2.6 + 2.0 * np.cos((arc_x - 5.0) * 0.28)
+    ax.plot(arc_x, arc_y, color="#0284c7", lw=2.8)
+    ax.fill_between(arc_x, 0.5, arc_y, color="#e0f2fe", alpha=0.55)
+    ax.text(5.0, 1.35, "Curved WGS84 Ellipsoid (ECEF)", ha="center", va="center",
+            fontsize=8.3, fontweight="bold", color="#0369a1")
+    # Tile tangent axes at center (5.0, 4.6)
+    cx, cy = 5.0, 4.6
+    ax.plot([2.2, 7.8], [cy, cy], "--", color="#475569", lw=1.2)
+    ax.annotate("", xy=(7.4, cy), xytext=(cx, cy), arrowprops=dict(arrowstyle="->", lw=2.2, color="#dc2626"))
+    ax.annotate("", xy=(cx, 7.6), xytext=(cx, cy), arrowprops=dict(arrowstyle="->", lw=2.2, color="#16a34a"))
+    ax.annotate("", xy=(6.5, 3.6), xytext=(cx, cy), arrowprops=dict(arrowstyle="->", lw=2.2, color="#2563eb"))
+    ax.text(7.6, cy + 0.15, "+X glTF = East", fontsize=7.8, fontweight="bold", color="#dc2626")
+    ax.text(cx + 0.2, 7.5, "+Y glTF = Local Up", fontsize=7.8, fontweight="bold", color="#16a34a")
+    ax.text(6.6, 2.95, "+Z glTF = -North", ha="center", fontsize=7.8, fontweight="bold", color="#1d4ed8")
+    ax.add_patch(FancyBboxPatch((0.4, 8.2), 9.2, 1.35, boxstyle="round,pad=0.1", fc="#fefce8", ec="#ca8a04", lw=1.3))
+    ax.text(5.0, 8.88, "Per-tile 4x4 transform + ecef_to_tile_yup_quat keeps ellipsoids\nand directional SH_DEGREE_1..3 lobes upright everywhere on Earth.",
+            ha="center", va="center", fontsize=7.4, color="#1e293b")
+    ax.axis("off")
+
+    # Panel 3: Hierarchical REPLACE Voxel Clustering LOD
+    ax = axes[2]
+    ax.set_title("3. Voxel-Clustered REPLACE LODs\nSolid Silhouettes at Any Distance",
+                 fontsize=10.2, fontweight="bold", pad=10)
+    ax.set_xlim(0, 10)
+    ax.set_ylim(0, 10)
+    ax.add_patch(FancyBboxPatch((0.4, 5.4), 4.0, 3.6, boxstyle="round,pad=0.1", fc="#fff7ed", ec="#ea580c", lw=1.4))
+    ax.text(2.4, 8.5, "Leaf Voxel (z = 18)", ha="center", va="center", fontsize=8.2, fontweight="bold")
+    pts = [(1.4, 7.3, "#f97316"), (2.1, 6.7, "#fb923c"), (2.9, 7.5, "#ea580c"), (3.2, 6.4, "#f97316"), (1.8, 6.2, "#fdba74")]
+    for px, py, pc in pts:
+        ax.add_patch(Ellipse((px, py), 0.75, 0.45, angle=20, fc=pc, ec="#0f172a", lw=0.7, alpha=0.6))
+    ax.text(2.4, 5.7, "5 fine child splats", ha="center", va="center", fontsize=7.3, color="#334155")
+
+    ax.annotate("", xy=(5.5, 7.2), xytext=(4.55, 7.2), arrowprops=dict(arrowstyle="->", lw=2.2, color="#15803d"))
+
+    ax.add_patch(FancyBboxPatch((5.6, 5.4), 4.0, 3.6, boxstyle="round,pad=0.1", fc="#ecfdf5", ec="#16a34a", lw=1.6))
+    ax.text(7.6, 8.5, "Parent Voxel (z = 17)", ha="center", va="center", fontsize=8.2, fontweight="bold")
+    ax.add_patch(Ellipse((7.6, 7.0), 2.5, 1.4, angle=15, fc="#22c55e", ec="#14532d", lw=1.3, alpha=0.8))
+    ax.text(7.6, 5.7, "1 merged splat", ha="center", va="center", fontsize=7.3, fontweight="bold", color="#14532d")
+
+    ax.add_patch(FancyBboxPatch((0.4, 0.6), 9.2, 4.1, boxstyle="round,pad=0.12", fc="#f1f5f9", ec="#475569", lw=1.4))
+    ax.text(5.0, 4.15, "Importance-Weighted Aggregation (lod.rs)", ha="center", va="center",
+            fontsize=8.4, fontweight="bold", color="#0f172a")
+    lod_txt = (
+        "• Weight w_i = opacity * cbrt(sx * sy * sz)\n"
+        "• Merged alpha = 1 - prod(1 - alpha_i)  (no ghostly holes!)\n"
+        "• Scale widens softly by cluster spread var_p\n"
+        "• Bounded RAM: 64 ancestor disk shards + geometricError"
+    )
+    ax.text(0.8, 2.2, lod_txt, ha="left", va="center", fontsize=7.35, color="#1e293b", linespacing=1.45)
+    ax.axis("off")
+
+    plt.tight_layout()
+    plt.savefig(os.path.join(OUT_DIR, "10_gaussian_splatting_pipeline.png"), dpi=160, bbox_inches="tight")
+    plt.close()
+
+
 if __name__ == "__main__":
     fig1_dem_vs_tin()
     fig2_derivatives()
@@ -446,4 +623,6 @@ if __name__ == "__main__":
     fig6_quantized_mesh_format()
     fig7_3dtiles_pipeline()
     fig8_imagery_pipeline()
-    print(f"Generated 8 English pedagogical diagrams in {OUT_DIR}")
+    fig9_glb_compression_and_drape()
+    fig10_gaussian_splatting_pipeline()
+    print(f"Generated 10 English pedagogical diagrams in {OUT_DIR}")

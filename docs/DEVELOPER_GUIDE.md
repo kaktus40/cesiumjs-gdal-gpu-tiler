@@ -291,6 +291,8 @@ flowchart LR
 
 ### 6.1 Beginner's Deep Dive: `.glb` Anatomy, Geometry Compression & Texture Extensions
 
+![GLB geometry compression, EXT_meshopt_compression, and roof texture formats](images/09_glb_compression_meshopt_drape.png)
+
 If you are new to 3D graphics or glTF 2.0, here is how `tiles3d/mesh.rs`, `pointcloud.rs`, `meshopt_codec.rs`, and `imagery/codec.rs` shrink city-scale 3D Tiles without sacrificing visual precision:
 
 1. **Inside a `.glb` file:** A `.glb` is a single binary container made of 3 parts back-to-back: a **12-byte header** (`"glTF"`, version `2`, total length), a **JSON chunk** (describing meshes, materials, accessors, and byte ranges), and a **BIN chunk** (all raw arrays: vertex positions, normals, colors, triangle indices, roof textures, and attribute tables).
@@ -310,6 +312,25 @@ If you are new to 3D graphics or glTF 2.0, here is how `tiles3d/mesh.rs`, `point
    - In glTF JSON, core JPEG sets `textures[0].source = 0`, while `WebP` and `KTX2` omit `source`, place `{"extensions": {"EXT_texture_webp" | "KHR_texture_basisu": {"source": 0}}}`, and add the extension to `extensionsRequired`.
 5. **Dual Metadata Output for Sharded PMTiles (`--unpack-meta-json`, [`cesium-export/src/pmtiles.rs`](../crates/cesium-export/src/pmtiles.rs)):**
    - Dynamic servers (`cesium-pmtiles` PHP/Node/Worker backend) can serve `sub/*.json` from `<stem>_meta.sqlite` using HTTP queries. Static file hosts (GitHub Pages, S3, R2, plain Nginx) cannot query SQLite directly; passing `--unpack-meta-json` extracts plain-JSON `<stem>_meta/tileset.json` + `<stem>_meta/sub/*.json` and records `"meta_dir"` + `"tileset_json"` in `<stem>.shards.json` so zero-backend web viewers can fetch tileset metadata directly alongside Range-requested `.pmtiles` shards.
+
+### 6.2 Beginner's Guide to 3D Gaussian Splatting ([`splats/`](../crates/cesium-tiler-core/src/splats/))
+
+![3D Gaussian Splatting KHR_gaussian_splatting pipeline](images/10_gaussian_splatting_pipeline.png)
+
+What is a **3D Gaussian Splat** (3DGS), and why does [`splats/`](../crates/cesium-tiler-core/src/splats/) convert `.ply` / `.splat` files the way it does?
+
+1. **Instead of triangles, fuzzy 3D glowing clouds:** Each splat is a tiny 3D ellipsoid described by a center `(x, y, z)`, 3 semi-axis radii (`SCALE`), a 3D rotation quaternion (`ROTATION`), a transparency (`OPACITY`), and directional color coefficients (`SH_DEGREE_0..3`, **Spherical Harmonics** so shiny surfaces change tint with camera angle).
+2. **Converting raw training `.ply` values to the ratified Khronos `KHR_gaussian_splatting` standard:**
+   - **Scales (`scale_0..2`):** INRIA / Nerfstudio `.ply` files store log-scales (`ln(r)`), whereas `KHR_gaussian_splatting:SCALE` requires strictly positive **linear** sizes. [`splats/io.rs`](../crates/cesium-tiler-core/src/splats/io.rs) applies `exp(s)`.
+   - **Opacities (`opacity`):** Raw `.ply` files store unbounded logits, whereas `KHR_gaussian_splatting:OPACITY` requires linear `[0.0, 1.0]`. We apply `sigmoid(x) = 1 / (1 + exp(-x))`.
+   - **Quaternions (`rot_0..3`):** Standard `.ply` and `.splat` put scalar `w` first `(w, x, y, z)`; glTF `VEC4` puts `w` last `[x, y, z, w]`, normalized to unit length.
+   - **Spherical Harmonics (`f_rest_0..44`):** `.ply` files store higher-order bands planarly (all R, then all G, then all B). We dynamically detect `K = f_rest.len() / 3` and interleave RGB triplets into `KHR_gaussian_splatting:SH_DEGREE_{d}_COEF_{m}`, plus emit a linear `COLOR_0` fallback so non-splat glTF viewers still render a point cloud cleanly.
+   - **GlTF primitive metadata:** Emits `mode: 0` (`POINTS`), `"extensionsUsed": ["KHR_gaussian_splatting"]`, `"kernel": "ellipse"`, `"colorSpace": "srgb_rec709_display"`, `"sortingMethod": "cameraDistance"`, `"projection": "perspective"` (supported natively in CesiumJS `1.139+`).
+3. **Why each tile uses an ENU-aligned glTF Y-up transform (`east, up, -north`) on Earth ([`splats/math.rs`](../crates/cesium-tiler-core/src/splats/math.rs)):**
+   - A local scan (`--origin lon,lat,alt`) uses local studio coordinates (e.g. `UpAxis::Y`, `Z`, or COLMAP `NegY`). If we rotated splats directly into raw ECEF axes, `SH_DEGREE_1..3` lobes (which live in tile-local coordinates) would point sideways at mid-latitudes!
+   - Instead, each tile sets its 3D Tiles `transform` to `[east, up, -north, center_ecef]` (`det = +1`) at the tile's WGS84 `(lon, lat)` center, and `encode_splats_glb()` conjugates the ellipsoid quaternion into that tangent frame (`ecef_to_tile_yup_quat`). Thus `UpAxis::Y` remains locally upright anywhere on Earth and curves smoothly over wide areas.
+4. **Why `REPLACE` LODs merge splats into 3D voxels instead of dropping points:**
+   - Gaussian splats are **semi-transparent**; simply keeping 1 in 4 splats when zooming out makes roofs and walls look ghostly/riddled with holes (`--refine add`). In default `--refine replace` mode, [`splats/mod.rs`](../crates/cesium-tiler-core/src/splats/mod.rs) clusters child splats into adaptive 3D voxels weighted by `opacity * cbrt(volume)`, averages center/SH, merges optical transmittance `1 - Π(1 - α_i)`, and expands scale smoothly across cluster spread so coarse tiles fill silhouettes seamlessly.
 
 ---
 
@@ -360,8 +381,8 @@ cesiumjs-gdal-gpu-tiler/
 │   ├── USER_GUIDE.md                  # User guide, cesium-tiler.toml, Rust/HTTP/CesiumJS APIs, Nginx/Apache
 │   ├── DEVELOPER_GUIDE.md             # This guide (algorithms, 4 WGSL shaders, Mermaid & PNG diagrams)
 │   ├── DATA_CATALOG.md                # Supported GIS formats, geoids, VectorFieldMap, SQLite/MBTiles schemas
-│   ├── generate_doc_diagrams.py       # Python generator for the 8 architecture PNGs
-│   └── images/                        # 8 high-resolution English pedagogical PNG diagrams
+│   ├── generate_doc_diagrams.py       # Python generator for the 10 architecture PNGs
+│   └── images/                        # 10 high-resolution English pedagogical PNG diagrams + viewer screenshots
 └── crates/
     ├── cesium-tiler-core/             # Provider-agnostic reusable core library
     │   ├── build.rs                   # Cross-platform libdeflate linker (Linux/macOS/Windows)
@@ -398,6 +419,16 @@ cesiumjs-gdal-gpu-tiler/
     │   │   │   └── sink.rs            # MBTiles 1.3 ROWID / Dir writer
     │   │   ├── nvjpeg2k.rs            # Optional runtime dlopen NVIDIA nvJPEG2000 GPU decoder
     │   │   ├── pointcloud.rs          # .las/.laz/.copc.laz -> OGC 3D Tiles 1.1 (.glb POINTS + meshopt)
+    │   │   ├── splats/                # 3D Gaussian Splatting (.ply/.splat -> KHR_gaussian_splatting)
+    │   │   │   ├── mod.rs             # Orchestrator, SplatConfig, SplatStats & Pass 1/Pass 2 flow
+    │   │   │   ├── math.rs            # UpAxis, sigmoid, Bowring ECEF, ENU<->glTF Y-up quaternions
+    │   │   │   ├── ply.rs             # Streaming binary/ASCII 3DGS .ply parser (SH 0..3)
+    │   │   │   ├── io.rs              # Format dispatch, file discovery & Antimatter15 .splat reader
+    │   │   │   ├── georef.rs          # --origin ENU placement & GDAL/PROJ georeferenced mapper
+    │   │   │   ├── spill.rs           # Bounded-RAM 64-shard binary out-of-core spill I/O
+    │   │   │   ├── lod.rs             # 3D voxel clustering (REPLACE) & tileset.json tree builder
+    │   │   │   ├── glb.rs             # Binary glTF 2.0 encoder (SCALE, ROTATION, OPACITY, SH_DEGREE_*)
+    │   │   │   └── tests.rs           # Quaternion roundtrip, PLY/.splat decoding & LOD integration tests
     │   │   ├── vector_pyramid/        # Mapbox GL Style v8 -> WebP/PNG/MVT pyramid builder
     │   │   ├── mvt.rs                 # Pure-Rust Mapbox Vector Tile v2.1 encoder
     │   │   ├── mapsforge.rs           # Native parallel MapsForge v3 (.map) writer for Locus Map
@@ -465,6 +496,7 @@ cargo doc --workspace --no-deps --document-private-items --open
 | Terrain mesh error, borders, or `.terrain` binary bytes | `crates/cesium-tiler-core/src/rtin_cpu.rs`, `shaders/*.wgsl`, `quantized_mesh.rs` |
 | 3D polygon terrain flattening (`--flatten-polygon`) | `crates/cesium-tiler-core/src/flatten_poly.rs` |
 | LiDAR point cloud 3D Tiles (`build-pointcloud`) & meshopt | `crates/cesium-tiler-core/src/pointcloud.rs`, `meshopt_codec.rs` |
+| 3D Gaussian Splatting (`build-splats`, `.ply`/`.splat`) | `crates/cesium-tiler-core/src/splats/{mod.rs, io.rs, glb.rs, math.rs}` |
 | 3D building extrusion, roofs, quantization & `meshopt` | `crates/cesium-tiler-core/src/tiles3d/{mod.rs, mesh.rs}`, `meshopt_codec.rs` |
 | Orthoimagery & 3D roof drape formats (`jpeg`/`webp`/`ktx2`) | `crates/cesium-tiler-core/src/imagery/{mod.rs, codec.rs}`, `nvjpeg2k.rs` |
 | `.osm.pbf` parsing or tag filtering | `crates/cesium-osm/src/lib.rs`, `filter.rs`, `decode.rs` |

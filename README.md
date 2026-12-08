@@ -6,14 +6,15 @@
 
 A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tiling suite that converts any GDAL-readable **Digital Elevation Model (DEM)**, any OGR-readable **3D vector dataset**, any GDAL-readable **aerial/satellite orthoimagery** (GeoTIFF, COG, JPEG2000, Sentinel-2, NAIP, national ortho), and any OGR-readable **2D/3D vector dataset** into CesiumJS-ready and Mapbox-compatible tile pyramids:
 
-1. **`cesium-tiler` — Core GPGPU Tiling Engine (`quantized-mesh-1.0`, OGC 3D Tiles 1.1 & Orthoimagery)** *(worldwide, provider-agnostic)*:
+1. **`cesium-tiler` — Core GPGPU Tiling Engine (`quantized-mesh-1.0`, OGC 3D Tiles 1.1, Gaussian Splatting & Orthoimagery)** *(worldwide, provider-agnostic)*:
    - **`build`**: Converts DEMs into **CesiumJS `quantized-mesh-1.0`** terrain pyramids (GPU RTIN/LEB, 1D adaptive borders, oct-encoded normals ext 1, coastal + vector watermask ext 2, subtree availability ext 4, multi-resolution VRT, WGS84 geoid undulation, Morton Z-order streaming, crash-safe `--resume`).
-   - **`build3dtiles`**: Converts 3D vector datasets (including native `.osm.pbf` via [`cesium-osm`](crates/cesium-osm/)) into **OGC 3D Tiles 1.1** pyramids (`.glb` + `tileset.json` + external `z = 10` sub-tilesets, earcut with courtyard holes, hipped/gabled roofs, 3D lattice towers, bridges/dams/sports fields, zero-duplication `refine: "ADD"` multi-LOD, `EXT_mesh_features` + `EXT_structural_metadata`).
+   - **`build3dtiles`**: Converts 3D vector datasets (including native `.osm.pbf` via [`cesium-osm`](crates/cesium-osm/)) into **OGC 3D Tiles 1.1** pyramids (`.glb` + `tileset.json` + external `z = 10` sub-tilesets, `KHR_mesh_quantization` default or `EXT_meshopt_compression` via `--compression meshopt`, optional roof draping via `--drape-format jpeg|webp|ktx2`, `EXT_mesh_features` + `EXT_structural_metadata`).
+   - **`build-pointcloud`**: Converts `.las` / `.laz` / `.copc.laz` LiDAR point clouds into OGC 3D Tiles 1.1 `.glb` `POINTS` pyramids (`COLOR_0`, `KHR_mesh_quantization` / `EXT_meshopt_compression`, `EXT_structural_metadata`).
+   - **`build-splats`**: Converts 3D Gaussian Splatting `.ply` (binary/ASCII, SH `0..=3`) and `.splat` scenes into OGC 3D Tiles 1.1 **`KHR_gaussian_splatting`** pyramids with ENU-aligned tangent transforms, `--origin`/`--up-axis` or `--source-srs` georeferencing, and hierarchical 3D voxel `REPLACE` LODs (native in CesiumJS `1.139+`).
    - **`build-imagery`**: Converts orthoimagery rasters into **MBTiles 1.3 (`.mbtiles` / `.sqlite`)** or static **TMS directories** (`WebP` / `JPEG` / `PNG`, `EPSG:3857` Web Mercator or `EPSG:4326` Geodetic, direct spatial tile mosaic with per-thread LRU handles — zero VRT proxy-pool contention, premultiplied-alpha 2×2 box downsampling, constant-memory Morton streaming, crash-safe `--resume`).
    - **`build-vector`**: Converts any OGR vector datasets (`.shp`, `.gpkg`, `.fgb`, `.geojson`, `.parquet`) or native `.osm.pbf` extracts ([`cesium-osm`](crates/cesium-osm/)) into a **Mapbox-style vector/raster pyramid** (`--tile-format webp` [default, smallest footprint] / `png` transparent 256×256 RGBA tiles for 60 FPS CesiumJS draping, or `--tile-format mvt` `.pbf`) driven by a Mapbox/MapLibre GL Style v8 JSON (`--style style.json` with `sources`, `layers`, `minzoom`/`maxzoom`, `filter`, `paint`, `layout`).
 2. **`cesium-export` — Standalone Zero-Dependency Static Pyramid Exporter** *(worldwide)*:
-   - Unpacks `.sqlite` / `.mbtiles` **terrain**, **3D Tiles 1.1**, **orthoimagery**, or **offline geocoder** archives into physical `{z}/{x}/{y}.terrain` / `.glb` / `.webp|.jpg|.png` files + `layer.json` / `tileset.json` / TMS `tilemapresource.xml` / WMTS `WMTSCapabilities.xml` / XYZ `tilejson.json` / `geocoder.json` + ready-to-use Apache (`.htaccess`) and Nginx configs (**~42,000 tiles/s**). Imagery is **never transcoded** (WebP stays WebP). Geocoders can also be exported to PostGIS SQL (`--to-postgis`) or MySQL/MariaDB SQL (`--to-mysql`).
-   - **Zero external runtime dependencies** (statically bundles SQLite & pure-Rust gzip — **no GDAL, no system SQLite, no GPU required**; drop the single binary onto any bare production web server).
+   - Unpacks `.sqlite` / `.mbtiles` **terrain**, **3D Tiles 1.1** (buildings, point clouds, splats), **orthoimagery**, or **offline geocoder** archives into physical `{z}/{x}/{y}.terrain` / `.glb` / `.webp|.jpg|.png` files, `.tar[.gz]`, MariaDB/PostGIS SQL dumps, or sharded **PMTiles v3** (`--to-pmtiles --unpack-meta-json` for zero-backend static hosts like GitHub Pages / S3 / R2) + Apache/Nginx configs (**~42,000–81,000 tiles/s**). Imagery is **never transcoded**.
 3. **`cesium-viewer` — Standalone Test & Visualization HTTP/1.1 Server** *(worldwide)*:
    - Dedicated testing & preview server with an embedded **CesiumJS 3D viewer** (`7,280 req/s`, HTTP/1.1 Keep-Alive + SQLite pool, simultaneous Terrain + repeatable named `--tiles3d NAME=PATH` sources + offline `--imagery` + `--geocoder` address search + custom `--wms-url` / `--wms-layer`).
    - Completely isolated from `cesium-tiler` with **zero GDAL and zero external SQLite dependencies**.
@@ -27,6 +28,8 @@ A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tilin
 | Adaptive RTIN Mesh (`cesium-viewer` Wireframe) | Paris OSM 3D Buildings (`build3dtiles` + Geocoder) |
 | :---: | :---: |
 | ![Adaptive RTIN quantized-mesh-1.0 wireframe in cesium-viewer](docs/images/viewer_alpine_terrain.png) | ![Paris OGC 3D Tiles 1.1 buildings and offline geocoder in cesium-viewer](docs/images/viewer_3d_buildings_paris.png) |
+| **3D Tiles Compression & WebP/KTX2 Draping** | **3D Gaussian Splatting (`KHR_gaussian_splatting`)** |
+| ![3D Tiles quantization, meshopt compression, and WebP/KTX2 draping](docs/images/09_glb_compression_meshopt_drape.png) | ![3D Gaussian Splatting KHR_gaussian_splatting pipeline](docs/images/10_gaussian_splatting_pipeline.png) |
 
 ---
 
@@ -35,8 +38,8 @@ A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tilin
 Built directly around the most common pain points on the CesiumJS community forums:
 
 - **Drop-in replacement for abandoned `cesium-terrain-builder` (`ctb-tile`) & `tin-terrain`:** Reads native projections (`EPSG:2154`, UTM, etc.) directly with **zero `gdalwarp` preprocessing**, stays at **~2.6 GiB RAM** (where C++ tools OOM at 44–52 GiB), and emits full `quantized-mesh-1.0` with **Ext 1** (`octvertexnormals`), **Ext 2** (coastal + vector watermasks), and **Ext 4** (`metadata` availability).
-- **100% Self-Hosted & Air-Gapped (Zero Cesium ion Dependency):** Produces your own Terrain, OGC 3D Tiles 1.1 (`EXT_mesh_features` + `EXT_structural_metadata`), Orthoimagery, Draped Vector Overlays, Offline Geocoder, and **MapsForge `.map`** (Locus Map) — all servable with `cesium-viewer` or unpacked/packaged via `cesium-export`.
-- **Shared-Hosting & Cloud-Friendly (`PMTiles v3` + Sharding):** `cesium-export --to-pmtiles --max-shard-size 45G` packs tens of millions of tiles into seekable single-file PMTiles archives (**1 inode per shard**, zero millions-of-files overhead) with a language-agnostic `.shards.json` manifest (and `_meta.sqlite` for 3D Tiles 1.1 sub-tilesets).
+- **100% Self-Hosted & Air-Gapped (Zero Cesium ion Dependency):** Produces your own Terrain, OGC 3D Tiles 1.1 (`KHR_mesh_quantization`, `EXT_meshopt_compression`, `EXT_texture_webp`/`KHR_texture_basisu`, `EXT_structural_metadata`), LiDAR Point Clouds, **3D Gaussian Splats (`KHR_gaussian_splatting`)**, Orthoimagery, Draped Vector Overlays, Offline Geocoder, and **MapsForge `.map`** — all servable with `cesium-viewer` or unpacked/packaged via `cesium-export`.
+- **Shared-Hosting & Cloud-Friendly (`PMTiles v3` + Sharding):** `cesium-export --to-pmtiles --max-shard-size 45G --unpack-meta-json` packs tens of millions of tiles into seekable single-file PMTiles archives (**1 inode per shard**, zero millions-of-files overhead) with a language-agnostic `.shards.json` manifest, `_meta.sqlite`, and optional plain-JSON `_meta/` directory for GitHub Pages / S3 / R2.
 - **Bounded-Disk National Pipelines (`--pipeline` + `merge`):** `cesium-ign-downloader` can act as a streaming orchestrator (`max_in_flight_departments = 2`, `keep_raw = false`) to minimize disk footprint by processing and purging raw data department-by-department (at the trade-off of slower overall throughput than staging all raw datasets upfront), then merge overlapping border tiles with `cesium-tiler merge` and package at **81,000+ tiles/s**.
 - **Full Open-Source Stack:** Pairs directly with **[`CesiumJs-open-sensor`](https://github.com/kaktus40/CesiumJs-open-sensor)** to visualize conic/rectangular radar & FOV sensor volumes over your self-hosted 1 m terrain and 3D buildings without needing the commercial Cesium ion SDK.
 
@@ -140,6 +143,13 @@ brew install gdal libdeflate
   --compression meshopt \
   -o ./output/buildings_3dtiles.sqlite
 
+# 2b. (Optional) 3D Gaussian Splatting (.ply / .splat -> OGC 3D Tiles 1.1 KHR_gaussian_splatting)
+./cesium-tiler build-splats \
+  -i ./scene.ply \
+  --origin 2.3522,48.8566,45.0 --up-axis y \
+  --sh-degree 1 --refine replace \
+  -o ./output/splats.sqlite
+
 # 3. Orthoimagery pyramid (GeoTIFF, COG, JPEG2000; multi-resolution VRT stacking supported)
 ./cesium-tiler build-imagery \
   -i ./data/ortho_5m \
@@ -207,11 +217,11 @@ All `cesium-tiler.toml` keys, CLI flags, tuning guidance, and utility subcommand
 
 - **Compute & I/O (`[hardware]`, `[paths]`):** `cpu_only`, `gpu_adapter`, `workers`, `gdal_readers`, `batch_size`, `geoid_grid`.
 - **Terrain (`cesium-tiler build`):** `min_zoom`/`max_zoom`, `max_error`, `error_mode`, `adaptive_borders`, `include_normals`, `watermask_below`/`watermask_vector`, `flatten_polygon`/`flatten_blend`/`flatten_datum`, `metadata_availability`, `--resume`.
-- **3D Tiles 1.1 (`build3dtiles` & `build-pointcloud`):** `leaf_zoom`, `lod_levels`, `skirt_depth`, `buildings_only`, `--dem`, `--bbox`, plus `.las`/`.laz`/`.copc.laz` point clouds (`classification`, `intensity`, `COLOR_0`).
+- **3D Tiles 1.1 (`build3dtiles`, `build-pointcloud`, `build-splats`):** `leaf_zoom`, `lod_levels`, `skirt_depth`, `buildings_only`, `--dem`, `--bbox`, `--compression none|quantize|meshopt`, `--drape-format jpeg|webp|ktx2`, point clouds (`.las`/`.laz`/`.copc.laz`), and 3D Gaussian Splatting (`.ply`/`.splat`, `--origin`, `--up-axis`, `--sh-degree 0..3`, `--refine replace|add`).
 - **Orthoimagery (`cesium-tiler build-imagery`) & JPEG 2000 Note:** `tile_format` (`webp`/`jpeg`/`png`), `quality`, `scheme`, `nvJPEG2000` / `OPJ_NUM_THREADS=0`, `relaunch_imagery.sh`.
 - **Vector Pyramids (`cesium-tiler build-vector`):** Mapbox GL Style v8 JSON → WebP/PNG/MVT `.pbf`.
-- **Exporter (`cesium-export`) & Viewer (`cesium-viewer`):** `--archive`, `--to-pmtiles`, `--shards`/`--max-shard-size`, `--to-mysql`/`--to-postgis`, `--tiles3d NAME=PATH`, `--tiles3d-style`, `--imagery`, `--geocoder`.
-- **Utilities:** `init`, `merge`, `build-mapsforge`, `build-pointcloud`, `inspect`, `repair-roots`, `generate-test-dem`, `info`, and `cesium-ign-downloader --pipeline`.
+- **Exporter (`cesium-export`) & Viewer (`cesium-viewer`):** `--archive`, `--to-pmtiles`, `--unpack-meta-json`, `--shards`/`--max-shard-size`, `--to-mysql`/`--to-postgis`, `--tiles3d NAME=PATH`, `--tiles3d-style`, `--imagery`, `--geocoder`.
+- **Utilities & Recipes:** `init`, `merge`, `build-mapsforge`, `build-pointcloud`, `build-splats`, `inspect`, `repair-roots`, `generate-test-dem`, `info`, `cesium-ign-downloader --pipeline`, plus zero-download comparison recipes in [`recipes/`](recipes/README.md).
 
 ---
 

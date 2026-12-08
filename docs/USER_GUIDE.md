@@ -150,6 +150,8 @@ curl -fSL -o geoids/fr_ign_RAC23.tif https://cdn.proj.org/fr_ign_RAC23.tif
 
 #### 4.3.1 Choosing 3D Tiles Compression & Roof Texture Formats (`none` / `quantize` / `meshopt` & `jpeg` / `webp` / `ktx2`)
 
+![3D Tiles quantization, meshopt compression, and roof texture formats](images/09_glb_compression_meshopt_drape.png)
+
 Every `.glb` tile stores coordinates (`POSITION`, `NORMAL`), optional roof UVs (`TEXCOORD_0`), and triangle indices. Pick the encoding that matches your hosting budget and target devices:
 
 - **Geometry compression (`--compression` on `build3dtiles` and `build-pointcloud`):**
@@ -161,7 +163,7 @@ Every `.glb` tile stores coordinates (`POSITION`, `NORMAL`), optional roof UVs (
   2. **`webp`** (`EXT_texture_webp`): **~25–35% smaller** downloads than JPEG with zero external dependencies (modern browsers & CesiumJS 1.100+).
   3. **`ktx2`** (`KHR_texture_basisu`): Encoded via `toktx` (KTX-Software) or `basisu` on `PATH`. Unlike JPEG/WebP (which expand back to full RGBA8 pixels on the GPU), KTX2 stays block-compressed **inside GPU VRAM** (`4–8×` lower GPU memory per roof texture).
 
-> **Try it without downloading anything:** Run [`recipes/compare_3dtiles_compression.sh`](../recipes/compare_3dtiles_compression.sh) and [`recipes/compare_pointcloud_compression.sh`](../recipes/compare_pointcloud_compression.sh) to see exact byte-for-byte before/after savings on your machine in seconds.
+> **Try it without downloading anything:** Run [`recipes/compare_3dtiles_compression.sh`](../recipes/compare_3dtiles_compression.sh), [`recipes/compare_pointcloud_compression.sh`](../recipes/compare_pointcloud_compression.sh), and [`recipes/build_splats_example.sh`](../recipes/build_splats_example.sh) to benchmark compression or build a Gaussian Splatting monument in seconds.
 
 ### 4.4 Orthoimagery Pyramid (`build-imagery`) + Full 3-Layer Offline Viewer
 ```bash
@@ -182,6 +184,39 @@ Every `.glb` tile stores coordinates (`POSITION`, `NORMAL`), optional roof UVs (
 ```
 
 > **JPEG 2000 tip:** for `.jp2` inputs (IGN BD ORTHO®), keep `OPJ_NUM_THREADS=0`, use `--gdal-readers 4..8` (down to `1` if OpenJPEG crashes) and rely on `--resume` + the automatic `.imagery_checkpoint.bin`. See the dedicated **Note utilisateur — JPEG 2000** in [README.md](../README.md#section-imagery--orthoimagery-pyramid-cesium-tiler-build-imagery).
+
+### 4.5 3D Gaussian Splatting (`build-splats`)
+
+![3D Gaussian Splatting conversion and hierarchical LOD pipeline](images/10_gaussian_splatting_pipeline.png)
+
+Instead of crisp polygon walls, a **3D Gaussian Splat (3DGS)** scene reconstructs real-world monuments, scans, or drone captures as thousands/millions of soft, oriented, semi-transparent 3D ellipsoids with view-dependent lighting. `build-splats` packages `.ply` or `.splat` files into standard **OGC 3D Tiles 1.1 (`KHR_gaussian_splatting`)** supported natively by CesiumJS `1.139+`:
+
+- **`--origin "LON,LAT,ALT"` & `--up-axis`:** Most photogrammetry/3DGS exports use local room coordinates rather than GPS coordinates. `--origin` places `(0, 0, 0)` onto the WGS84 Earth surface, and `--up-axis` matches your exporter's vertical axis:
+  - `y` *(default)*: Nerfstudio, Three.js, SuperSplat, RealityScan (Y points up).
+  - `neg-y`: raw COLMAP / OpenCV camera-world coordinates (Y points down).
+  - `z`: CAD / GIS local East-North-Up coordinates (Z points up).
+  *(If your `.ply` is already georeferenced in UTM/Lambert, omit `--origin` and pass `--source-srs EPSG:...` instead.)*
+- **`--sh-degree 0..3`:** Spherical Harmonics degree controlling view-dependent reflections/glint. `0` = smallest file size (flat matte color); `1`–`3` = richer specular highlights at larger `.glb` weight.
+- **`--refine replace|add`:** `replace` *(default)* merges splats into 3D voxels at coarser zoom levels so silhouettes stay solid when zoomed out; `add` streams additive detail slices.
+- **`--min-opacity`:** Drops nearly invisible floating "smoke" splats (default `0.01`) to slim tiles cleanly.
+
+```bash
+# Place an un-georeferenced Nerfstudio / Three.js Y-up scene on Paris WGS84
+./target/release/cesium-tiler build-splats \
+  -i ./scene.ply \
+  -o ./output/splats.sqlite \
+  --origin "2.3522,48.8566,45.0" \
+  --up-axis y \
+  --leaf-zoom 18 --lod-levels 4 \
+  --sh-degree 1 --refine replace
+
+# Export for static PMTiles hosting or preview live with CesiumJS 1.139+
+./target/release/cesium-export -i ./output/splats.sqlite -o ./www_splats \
+  --to-pmtiles ./www_splats/splats.pmtiles --unpack-meta-json --no-db-copy
+./target/release/cesium-viewer ./output/terrain.sqlite --tiles3d splats=./output/splats.sqlite --port 8080
+```
+
+> **Try it zero-download:** Run [`recipes/build_splats_example.sh`](../recipes/build_splats_example.sh) for a runnable monument + PMTiles export, or [`recipes/compare_splats_modes.sh`](../recipes/compare_splats_modes.sh) to compare `.ply` vs `.splat`, SH degree `0/1/3`, and `replace` vs `add` LODs side-by-side.
 
 For the exhaustive table of every `cesium-tiler.toml` key and CLI flag (with implications), see [README.md](../README.md#complete-parameter-reference-cesium-tilertoml--cli-flags).
 
@@ -314,6 +349,28 @@ fn main() -> anyhow::Result<()> {
 
     let stats = build_pointcloud_pyramid(&cfg)?;
     println!("{} points -> {} .glb tiles in {:.2} s", stats.points_total, stats.tiles_written, stats.elapsed_secs);
+    Ok(())
+}
+```
+
+### 5.4b Build an OGC 3D Tiles 1.1 Gaussian Splatting Pyramid (`build-splats`)
+```rust
+use std::path::PathBuf;
+use cesium_tiler_core::prelude::*;
+
+fn main() -> anyhow::Result<()> {
+    let cfg = SplatConfig {
+        inputs: vec![PathBuf::from("./scene.ply")],
+        output: PathBuf::from("./output/splats.sqlite"),
+        origin: Some([2.3522, 48.8566, 45.0]),
+        up_axis: UpAxis::Y,
+        sh_degree: 1,
+        refine: SplatRefineMode::Replace,
+        ..SplatConfig::default()
+    };
+
+    let stats = build_splats_pyramid(&cfg)?;
+    println!("{} splats -> {} .glb tiles in {:.2} s", stats.splats_total, stats.tiles_written, stats.elapsed_secs);
     Ok(())
 }
 ```

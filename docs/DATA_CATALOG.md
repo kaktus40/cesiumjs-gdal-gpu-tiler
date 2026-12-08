@@ -141,10 +141,17 @@ In addition to local offline pyramids (`cesium-viewer --imagery <PATH>`), the st
 - `metadata (name TEXT PRIMARY KEY, value TEXT)`: `layer.json`, `name`, `format`, `scheme`, `projection`, `bounds`, `minzoom`, `maxzoom`.
 - `tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB, PRIMARY KEY (zoom_level, tile_column, tile_row)) WITHOUT ROWID`: gzip-compressed `.terrain` blobs.
 
-### 6.2 OGC 3D Tiles 1.1 Archive
-- `metadata`: compact root `tileset.json` (~14 KiB for a county, ~537 KiB for 50M buildings nationwide), `bounds`, `minzoom`, `maxzoom`.
-- `subtilesets (uri TEXT PRIMARY KEY, data BLOB) WITHOUT ROWID`: gzip-compressed external `sub/10_{x}_{y}.json` sub-tilesets.
-- `tiles`: gzip-compressed `.glb` tiles across LOD levels (`z = 12, 13, 14`).
+### 6.2 OGC 3D Tiles 1.1 Archive (`build3dtiles`, `build-pointcloud`, `build-splats`)
+- `metadata`: compact root `tileset.json` (~14 KiB for a county, ~537 KiB for 50M buildings nationwide), `format = "3dtiles-1.1-glb"`, `bounds`, `minzoom`, `maxzoom`.
+- `subtilesets (uri TEXT PRIMARY KEY, data BLOB) WITHOUT ROWID`: gzip-compressed external `sub/10_{x}_{y}.json` sub-tilesets (unpacked to plain JSON into `<stem>_meta/` when exporting PMTiles with `--unpack-meta-json`).
+- `tiles`: gzip-compressed `.glb` tiles across LOD levels (`z = 12, 13, 14` for buildings; configurable `min_z..leaf_z` for point clouds and splats), supporting `KHR_mesh_quantization` (default), `EXT_meshopt_compression` (`--compression meshopt`), `EXT_texture_webp` / `KHR_texture_basisu` roof draping, and `KHR_gaussian_splatting` (`build-splats`).
+
+### 6.4 3D Gaussian Splatting Inputs (`cesium-tiler build-splats`)
+
+| Input Format | Encoding Details | Conversion Applied |
+|---|---|---|
+| **3DGS `.ply`** (`binary_little_endian 1.0` & `ascii 1.0`) | `x,y,z`, `f_dc_0..2` (or RGB fallback), planar `f_rest_0..44`, log `scale_0..2`, logit `opacity`, `(w,x,y,z)` `rot_0..3` | `exp(scale)`, `sigmoid(opacity)`, `[x,y,z,w]` unit quaternion, interleaved RGB `SH_DEGREE_0..3`, `--origin`/`--up-axis` or `--source-srs` -> `KHR_gaussian_splatting` `.glb` (`POINTS`) |
+| **Antimatter15 `.splat`** | 32 bytes/splat (`3×f32` pos, `3×f32` linear scale, `4×u8` RGBA, `4×u8` `(w,x,y,z)` `(b-128)/128`) | Normalized linear color/opacity/scale/rotation -> `KHR_gaussian_splatting` `.glb` (`POINTS` + `COLOR_0` fallback) |
 
 ### 6.3 Orthoimagery Archive (`MBTiles 1.3`, `page_size = 4096`, ROWID)
 - `metadata`: `name`, `format` (`webp` / `jpg` / `png`), `scheme` (`tms`), `projection` (`EPSG:3857` or `EPSG:4326`), `bounds`, `center`, `minzoom`, `maxzoom`, `tile_size`, `type` (`baselayer`), `version` (`1.3`), `tilemapresource.xml`.

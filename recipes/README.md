@@ -22,6 +22,8 @@ This directory contains reproducible end-to-end recipes for generating all layer
 - [`build_pmtiles_dept_demo.sh`](./build_pmtiles_dept_demo.sh): Autonomous department-scale PMTiles v3 demo (`ZONE=D075` Paris by default, `z=0..18`) generating sharded `terrain_1m_z18`, `imagery_15cm_z18`, and `buildings_3dtiles` (`--compression meshopt`, ~141 MiB) archives (`>= 2` shards each capped at `<= 90M`, with `--unpack-meta-json` for static hosts like GitHub Pages) for `cesium-pmtiles`.
 - [`compare_3dtiles_compression.sh`](./compare_3dtiles_compression.sh): Zero-download synthetic 400-building comparison comparing `--compression none` vs `quantize` vs `meshopt`, roof draping (`jpeg` vs `webp` vs `ktx2`), and `cesium-export --to-pmtiles` with vs without `--unpack-meta-json`.
 - [`compare_pointcloud_compression.sh`](./compare_pointcloud_compression.sh): Zero-download synthetic 25,000-point LAS comparison measuring `build-pointcloud` across `--compression none`, `quantize`, and `meshopt`.
+- [`build_splats_example.sh`](./build_splats_example.sh): Zero-download 3D Gaussian Splatting recipe generating a 12,000-splat binary `.ply` scene (SH degree 1), tiling with `cesium-tiler build-splats --refine replace`, and exporting sharded PMTiles v3 with `--unpack-meta-json`.
+- [`compare_splats_modes.sh`](./compare_splats_modes.sh): Zero-download side-by-side comparison generating paired 10,000-splat `.ply` (SH degree 3) and `.splat` datasets and benchmarking `--sh-degree 0|1|3`, `--refine replace|add`, and `.ply` vs `.splat`.
 
 ## Required IGN Layers for Administrative/Cadastre Styling + Combined Geocoder
 

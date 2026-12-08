@@ -79,7 +79,23 @@ classDiagram
             +Vec~PathBuf~ inputs
             +PathBuf output
             +u8 leaf_zoom
+            +MeshCompression compression
+            +DrapeTextureFormat drape_format
             +VectorFieldMap field_map
+        }
+        class SplatConfig {
+            +Vec~PathBuf~ inputs
+            +PathBuf output
+            +Option origin
+            +UpAxis up_axis
+            +u8 sh_degree
+            +SplatRefineMode refine
+        }
+        class MeshCompression {
+            <<enumeration>>
+            None
+            Quantize
+            Meshopt
         }
         class OutputFormat {
             <<enumeration>>
@@ -217,7 +233,7 @@ sequenceDiagram
         Exp->>Prod: POSIX USTAR stream (.tar / .tar.gz) with zero intermediate inodes
     else Sharded PMTiles v3 export (cesium-export --to-pmtiles --shards N / --max-shard-size)
         DB->>Exp: Streaming + Hilbert curve + x % N sharding
-        Exp->>Prod: *.pmtiles + *_meta.sqlite (3D Tiles) + *.shards.json
+        Exp->>Prod: *.pmtiles + *_meta.sqlite + *_meta/ (--unpack-meta-json) + *.shards.json
     else MariaDB / PostGIS SQL export (cesium-export --to-mysql / --to-postgis)
         DB->>Exp: Streaming pyramids or addresses table
         Exp->>Prod: SQL dump (.sql.gz) -> MariaDB / PostGIS import
@@ -238,6 +254,7 @@ flowchart LR
         S_IMG["Orthoimagery<br/>JP2, GeoTIFF, COG"]
         S_VEC["GIS Vector<br/>GeoParquet, GPKG, SHP, GeoJSON"]
         S_OSM["OpenStreetMap<br/>.osm.pbf (native cesium-osm)"]
+        S_3DGS["3D Gaussian Splats<br/>.ply / .splat (binary & ASCII)"]
         S_IGN["IGN Geoplateforme<br/>cesium-ign-downloader"]
     end
 
@@ -249,7 +266,8 @@ flowchart LR
         P_TER["cesium-tiler build<br/>quantized-mesh-1.0 Terrain"]
         P_IMG["cesium-tiler build-imagery<br/>WebP / JPEG / PNG Pyramid"]
         P_VEC["cesium-tiler build-vector<br/>Mapbox Style -> WebP / PNG / MVT"]
-        P_3D["cesium-tiler build3dtiles<br/>OGC 3D Tiles 1.1 (.glb + metadata)"]
+        P_3D["cesium-tiler build3dtiles<br/>OGC 3D Tiles 1.1 (Quantize/Meshopt + WebP/KTX2)"]
+        P_3DGS["cesium-tiler build-splats<br/>KHR_gaussian_splatting LOD Pyramid"]
         P_GEO["build-geocoder<br/>FTS5 + Trigram + R*Tree Index"]
     end
 
@@ -262,6 +280,7 @@ flowchart LR
     S_OSM --> P_VEC
     S_OSM --> P_3D
     S_OSM --> P_GEO
+    S_3DGS --> P_3DGS
 
     subgraph Containers["Self-Contained Archives (output/)"]
         A_TER["terrain.sqlite"]

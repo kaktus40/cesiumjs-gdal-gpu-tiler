@@ -1,10 +1,10 @@
-//! Pure-Rust wrapper over `meshopt` (`EXT_meshopt_compression` wire formats:
-//! vertex codec v0 and triangle index codec v1).
+//! Pure-Rust wrapper over `meshopt` implementing the wire formats mandated by
+//! glTF `EXT_meshopt_compression` (vertex codec v0 and triangle index codec v1).
 
 use anyhow::{bail, Result};
 use std::sync::Once;
 
-/// Geometry compression mode for OGC 3D Tiles 1.1 `.glb` output.
+/// Geometry compression mode for OGC 3D Tiles 1.1 `.glb` output (`build3dtiles` and `build-pointcloud`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MeshCompression {
     /// Raw IEEE-754 `f32` vertex attributes (with `u16` indices when <= 65,534 vertices).
@@ -16,8 +16,10 @@ pub enum MeshCompression {
     Meshopt,
 }
 
+/// One-time initializer configuring `meshopt`'s thread-global index codec version to v1.
 static MESHOPT_IDX_V1_INIT: Once = Once::new();
 
+/// Ensure `meshopt::encoding::encode_index_buffer` emits `EXT_meshopt_compression` index codec v1.
 #[inline]
 fn ensure_index_version_v1() {
     MESHOPT_IDX_V1_INIT.call_once(|| unsafe {
@@ -85,6 +87,8 @@ pub fn encode_meshopt_triangles(indices: &[u32], vertex_count: usize) -> Result<
 mod tests {
     use super::*;
 
+    /// Verify that vertex encoding emits codec v0 and index encoding emits codec v1
+    /// with intact winding order.
     #[test]
     fn meshopt_vertex_v0_and_triangle_v1_roundtrip() {
         let verts: Vec<[u16; 4]> = (0..120u16).map(|i| [i * 10, i * 20, i * 30, 0]).collect();
