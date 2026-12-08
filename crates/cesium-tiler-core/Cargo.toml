@@ -14,7 +14,7 @@ default = ["libdeflate"]
 libdeflate = ["cesium-osm/libdeflate"]
 
 [dependencies]
-cesium-osm = { version = "0.3.1", path = "../cesium-osm" }
+cesium-osm = { version = "0.3.2", path = "../cesium-osm" }
 anyhow.workspace = true
 arrow.workspace = true
 bytemuck.workspace = true
