@@ -30,6 +30,7 @@ gdal-sys = { version = "0.12", features = ["bindgen"] }
 laz = "0.14"
 libc = "0.2"
 log = "0.4"
+meshopt = "0.7"
 parquet = { version = "57", default-features = false, features = ["arrow", "snap", "zstd", "lz4", "flate2", "flate2-rust_backened", "brotli"] }
 pollster = "0.4"
 rayon = "1.10"

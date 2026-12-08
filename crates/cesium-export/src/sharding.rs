@@ -145,6 +145,8 @@ pub(crate) fn write_shards_manifest(
     base_path: &Path,
     format: &str,
     meta_sqlite: Option<&str>,
+    meta_dir: Option<&str>,
+    tileset_json: Option<&str>,
     records: &[ShardRecord],
 ) -> Result<PathBuf> {
     let manifest_path = shards_manifest_path(base_path);
@@ -163,6 +165,12 @@ pub(crate) fn write_shards_manifest(
     json.push_str("  \"metadata_shard\": 0,\n");
     if let Some(ms) = meta_sqlite {
         json.push_str(&format!("  \"meta_sqlite\": \"{}\",\n", json_escape(ms)));
+    }
+    if let Some(md) = meta_dir {
+        json.push_str(&format!("  \"meta_dir\": \"{}\",\n", json_escape(md)));
+    }
+    if let Some(tj) = tileset_json {
+        json.push_str(&format!("  \"tileset_json\": \"{}\",\n", json_escape(tj)));
     }
     json.push_str("  \"shards\": [\n");
     for (i, r) in records.iter().enumerate() {

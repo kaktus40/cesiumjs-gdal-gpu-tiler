@@ -8,12 +8,12 @@ set -euo pipefail
 # PMTiles v3 datasets at high precision:
 #   1. `./output/pmtiles_demo/terrain_1m_z18.pmtiles`        (single PMTiles <=90M: RGE ALTI 1m, quantized-mesh-1.0)
 #   2. `./output/pmtiles_demo/imagery_15cm_z18.shards.json`  (sharded <=90M: BD ORTHO 15cm WebP)
-#   3. `./output/pmtiles_demo/buildings_3dtiles.shards.json` (sharded <=90M: OGC 3D Tiles 1.1 .glb, ~272 MiB)
+#   3. `./output/pmtiles_demo/buildings_3dtiles.shards.json` (sharded <=90M: OGC 3D Tiles 1.1 .glb, ~141 MiB in meshopt)
 #
 # Volume estimates for Paris (`D075`, ~105 km2):
 #   - Terrain RGE ALTI 1m + watermask (z=0..18, ~0.79m/post): ~40k tiles  (~305-510 MiB)
 #   - Imagery BD ORTHO 15cm           (z=0..18, ~0.39m/px)  : ~15k tiles  (~225 MiB)
-#   - Buildings 3D Tiles 1.1                                :             (~272 MiB)
+#   - Buildings 3D Tiles 1.1 (--compression meshopt)        :             (~141 MiB)
 #
 # Sharding rule:
 #   - Uses at least `MIN_SHARDS=2` (`_p0.pmtiles`, `_p1.pmtiles`, `.shards.json`)
@@ -35,6 +35,7 @@ TERRAIN_MAX_ERROR="${TERRAIN_MAX_ERROR:-1.0}"
 #   - drape : leaf_zoom=16, lod_levels=2 with baked roof JPEG textures (--drape bdortho; ~1.35 GiB, for R2/S3/Nginx)
 #   - all   : builds all 3 variants into OUT_DIR for side-by-side comparison
 BUILDINGS_MODE="${BUILDINGS_MODE:-style}"
+BUILDINGS_COMPRESSION="${BUILDINGS_COMPRESSION:-meshopt}"
 BUILDINGS_FINE_ZOOM="${BUILDINGS_FINE_ZOOM:-17}"
 BUILDINGS_FINE_LODS="${BUILDINGS_FINE_LODS:-2}"
 BUILDINGS_DRAPE_ZOOM="${BUILDINGS_DRAPE_ZOOM:-16}"
@@ -69,10 +70,10 @@ export_pmtiles_sharded() {
   local min_shards="${3:-$MIN_SHARDS}"
   local stem="${out_pmtiles%.pmtiles}"
 
-  rm -f "${stem}.pmtiles" "${stem}"_p*.pmtiles "${stem}.shards.json" "${stem}_meta.sqlite"
+  rm -rf "${stem}.pmtiles" "${stem}"_p*.pmtiles "${stem}.shards.json" "${stem}_meta.sqlite" "${stem}_meta"
   ${EXPORT} -i "${src_db}" -o "${OUT_DIR}" \
     --to-pmtiles "${out_pmtiles}" \
-    --shards "${min_shards}" --no-db-copy
+    --shards "${min_shards}" --unpack-meta-json --no-db-copy
 
   local oversized=0
   for f in "${out_pmtiles}" "${stem}"_p*.pmtiles; do
@@ -87,10 +88,10 @@ export_pmtiles_sharded() {
 
   if (( oversized == 1 )); then
     echo "  -> Archive/shard(s) > ${MAX_SHARD_SIZE} detected, re-splitting with --max-shard-size ${MAX_SHARD_SIZE}..."
-    rm -f "${out_pmtiles}" "${stem}"_p*.pmtiles "${stem}.shards.json" "${stem}_meta.sqlite"
+    rm -rf "${out_pmtiles}" "${stem}"_p*.pmtiles "${stem}.shards.json" "${stem}_meta.sqlite" "${stem}_meta"
     ${EXPORT} -i "${src_db}" -o "${OUT_DIR}" \
       --to-pmtiles "${out_pmtiles}" \
-      --max-shard-size "${MAX_SHARD_SIZE}" --no-db-copy
+      --max-shard-size "${MAX_SHARD_SIZE}" --unpack-meta-json --no-db-copy
   fi
 }
 
@@ -188,62 +189,6 @@ if [[ "${BATI_SRC,,}" == *.gpkg ]]; then
   fi
   BATI_SRC="${BATI_FGB}"
 fi
-unpack_3dtiles_meta_json() {
-  local out_pmtiles="$1"
-  local stem="${out_pmtiles%.pmtiles}"
-  local meta_db="${stem}_meta.sqlite"
-  local shards_json="${stem}.shards.json"
-  local meta_dir_name
-  meta_dir_name="$(basename "${stem}")_meta"
-  local meta_dir
-  meta_dir="$(dirname "${stem}")/${meta_dir_name}"
-
-  [[ -f "${meta_db}" ]] || return 0
-
-  python3 - "${meta_db}" "${meta_dir}" "${shards_json}" "${meta_dir_name}" <<'PY'
-import gzip
-import json
-import os
-import sqlite3
-import sys
-
-def to_plain_json_bytes(val):
-    raw = val.encode("utf-8") if isinstance(val, str) else bytes(val)
-    if raw[:2] == b"\x1f\x8b":
-        raw = gzip.decompress(raw)
-    return raw
-
-meta_db, meta_dir, shards_json, meta_dir_name = sys.argv[1:5]
-os.makedirs(meta_dir, exist_ok=True)
-
-conn = sqlite3.connect(meta_db)
-cur = conn.cursor()
-
-row = cur.execute("SELECT value FROM metadata WHERE name = 'tileset.json'").fetchone()
-if row is not None:
-    tileset_path = os.path.join(meta_dir, "tileset.json")
-    with open(tileset_path, "wb") as f:
-        f.write(to_plain_json_bytes(row[0]))
-
-for uri, data in cur.execute("SELECT uri, data FROM subtilesets"):
-    rel = uri.lstrip("/")
-    dst = os.path.join(meta_dir, rel)
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    with open(dst, "wb") as f:
-        f.write(to_plain_json_bytes(data))
-
-conn.close()
-
-if os.path.isfile(shards_json):
-    with open(shards_json, "r", encoding="utf-8") as f:
-        manifest = json.load(f)
-    manifest["meta_dir"] = meta_dir_name
-    manifest["tileset_json"] = f"{meta_dir_name}/tileset.json"
-    with open(shards_json, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2)
-        f.write("\n")
-PY
-}
 
 build_and_export_buildings() {
   local label="$1"
@@ -257,10 +202,10 @@ build_and_export_buildings() {
     -o "${bati_db}" \
     --format sqlite \
     --buildings-only \
+    --compression "${BUILDINGS_COMPRESSION}" \
     --dem "${TERRAIN_DB}" \
     "$@"
   export_pmtiles_sharded "${bati_db}" "${OUT_DIR}/${out_name}"
-  unpack_3dtiles_meta_json "${OUT_DIR}/${out_name}"
 }
 
 case "${BUILDINGS_MODE}" in
@@ -303,5 +248,5 @@ esac
 
 # 5. Summary
 echo ""
-echo "=== PMTiles Demo Ready (${ZONE}, terrain_z=${TERRAIN_MAX_ZOOM}, imagery=${ORTHO_RES}_z${IMAGERY_MAX_ZOOM}, buildings=${BUILDINGS_MODE}, min_shards=${MIN_SHARDS}, max_shard_size=${MAX_SHARD_SIZE}) ==="
+echo "=== PMTiles Demo Ready (${ZONE}, terrain_z=${TERRAIN_MAX_ZOOM}, imagery=${ORTHO_RES}_z${IMAGERY_MAX_ZOOM}, buildings=${BUILDINGS_MODE}, compression=${BUILDINGS_COMPRESSION}, min_shards=${MIN_SHARDS}, max_shard_size=${MAX_SHARD_SIZE}) ==="
 ls -lh "${OUT_DIR}"

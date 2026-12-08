@@ -114,6 +114,41 @@ enum CliImageryScheme {
     Geodetic,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliMeshCompression {
+    /// Uncompressed IEEE-754 f32 vertex attributes
+    None,
+    /// KHR_mesh_quantization + u16 indices (default)
+    Quantize,
+    /// KHR_mesh_quantization + EXT_meshopt_compression (ATTRIBUTES v0 / TRIANGLES v1)
+    Meshopt,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliDrapeFormat {
+    /// Baseline glTF image/jpeg (default)
+    Jpeg,
+    /// EXT_texture_webp (smaller roof textures with zero external tools)
+    Webp,
+    /// KHR_texture_basisu (GPU-compressed KTX2 via toktx or basisu on PATH)
+    Ktx2,
+}
+
+fn resolve_mesh_compression(
+    compression: Option<CliMeshCompression>,
+    meshopt: bool,
+    no_quantize: bool,
+) -> cesium_tiler_core::MeshCompression {
+    match compression {
+        Some(CliMeshCompression::None) => cesium_tiler_core::MeshCompression::None,
+        Some(CliMeshCompression::Quantize) => cesium_tiler_core::MeshCompression::Quantize,
+        Some(CliMeshCompression::Meshopt) => cesium_tiler_core::MeshCompression::Meshopt,
+        None if meshopt => cesium_tiler_core::MeshCompression::Meshopt,
+        None if no_quantize => cesium_tiler_core::MeshCompression::None,
+        None => cesium_tiler_core::MeshCompression::Quantize,
+    }
+}
+
 #[derive(Subcommand, Debug)]
 enum Commands {
     /// Inspect host hardware (CPU, RAM, GPUs, disk, geoids) and interactively generate a didactic cesium-tiler.toml.
@@ -323,9 +358,24 @@ enum Commands {
         /// Maximum baked roof texture dimension (pixels) per .glb tile (default: 1024)
         #[arg(long, default_value_t = 1024)]
         drape_max_size: usize,
-        /// JPEG quality (1..=100) for baked roof textures (default: 78)
+        /// Roof drape texture image format: jpeg (default), webp (EXT_texture_webp), or ktx2 (KHR_texture_basisu, requires toktx/basisu)
+        #[arg(long, value_enum, default_value_t = CliDrapeFormat::Jpeg)]
+        drape_format: CliDrapeFormat,
+        /// Baked roof texture quality (1..=100, default: 78)
         #[arg(long, default_value_t = 78)]
         drape_quality: u8,
+        /// Geometry compression mode: none, quantize (default), or meshopt (EXT_meshopt_compression)
+        #[arg(long, value_enum, conflicts_with_all = ["no_quantize", "quantize", "meshopt"])]
+        compression: Option<CliMeshCompression>,
+        /// Enable EXT_meshopt_compression (shorthand for --compression meshopt)
+        #[arg(long, conflicts_with_all = ["no_quantize", "quantize", "compression"])]
+        meshopt: bool,
+        /// Disable KHR_mesh_quantization and u16 index packing (use raw f32 glTF attributes)
+        #[arg(long, conflicts_with_all = ["quantize", "compression", "meshopt"])]
+        no_quantize: bool,
+        /// Force-enable KHR_mesh_quantization and u16 index packing (default: enabled)
+        #[arg(long, conflicts_with_all = ["no_quantize", "compression", "meshopt"])]
+        quantize: bool,
         /// Parallel worker threads (default: nb_cores - 2)
         #[arg(long)]
         workers: Option<usize>,
@@ -514,6 +564,18 @@ enum Commands {
         /// Disable gzip compression on `.glb` tiles and `tileset.json`
         #[arg(long)]
         no_gzip: bool,
+        /// Geometry compression mode: none, quantize (default), or meshopt (EXT_meshopt_compression)
+        #[arg(long, value_enum, conflicts_with_all = ["no_quantize", "quantize", "meshopt"])]
+        compression: Option<CliMeshCompression>,
+        /// Enable EXT_meshopt_compression (shorthand for --compression meshopt)
+        #[arg(long, conflicts_with_all = ["no_quantize", "quantize", "compression"])]
+        meshopt: bool,
+        /// Disable KHR_mesh_quantization on point cloud `.glb` tiles (use raw f32 positions)
+        #[arg(long, conflicts_with_all = ["quantize", "compression", "meshopt"])]
+        no_quantize: bool,
+        /// Force-enable KHR_mesh_quantization on point cloud `.glb` tiles (default: enabled)
+        #[arg(long, conflicts_with_all = ["no_quantize", "compression", "meshopt"])]
+        quantize: bool,
         /// Parallel worker threads
         #[arg(long)]
         workers: Option<usize>,
@@ -735,8 +797,13 @@ fn main() -> Result<()> {
             vertical_datum,
             geoid_grid,
             no_gzip,
+            compression,
+            meshopt,
+            no_quantize,
+            quantize: _quantize,
             workers,
         } => {
+            let eff_compression = resolve_mesh_compression(compression, meshopt, no_quantize);
             let output_format = match format {
                 Some(CliOutputFormat::Dir) => OutputFormat::Dir,
                 Some(CliOutputFormat::Sqlite) => OutputFormat::Sqlite,
@@ -764,6 +831,7 @@ fn main() -> Result<()> {
                     vertical_datum: vdatum,
                     geoid_grid,
                     gzip: !no_gzip,
+                    compression: eff_compression,
                     workers,
                     ..Default::default()
                 },
@@ -807,9 +875,20 @@ fn main() -> Result<()> {
             dem,
             drape,
             drape_max_size,
+            drape_format,
             drape_quality,
+            compression,
+            meshopt,
+            no_quantize,
+            quantize: _quantize,
             workers,
         } => {
+            let eff_compression = resolve_mesh_compression(compression, meshopt, no_quantize);
+            let eff_drape_format = match drape_format {
+                CliDrapeFormat::Jpeg => cesium_tiler_core::DrapeTextureFormat::Jpeg,
+                CliDrapeFormat::Webp => cesium_tiler_core::DrapeTextureFormat::Webp,
+                CliDrapeFormat::Ktx2 => cesium_tiler_core::DrapeTextureFormat::Ktx2,
+            };
             let file_cfg = load_effective_config(cli.config.as_deref(), cli.no_config)?;
             let parsed_bbox = if let Some(s) = bbox {
                 let nums: Vec<f64> = s
@@ -852,9 +931,11 @@ fn main() -> Result<()> {
                 dem,
                 drape,
                 drape_max_size,
+                drape_format: eff_drape_format,
                 drape_quality,
                 vertical_shift: vertical_shift.unwrap_or(file_cfg.tiles3d_vertical_shift),
                 gzip: eff_gzip,
+                compression: eff_compression,
                 include_extra: !eff_buildings_only,
                 field_map: Default::default(),
                 workers: workers.or(file_cfg.workers),

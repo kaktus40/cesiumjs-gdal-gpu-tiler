@@ -276,7 +276,7 @@ impl ShardedSqlWriters {
         }
 
         if count > 1 {
-            write_shards_manifest(&self.base_path, "mariadb_sql", None, &records)?;
+            write_shards_manifest(&self.base_path, "mariadb_sql", None, None, None, &records)?;
         }
         Ok(total)
     }

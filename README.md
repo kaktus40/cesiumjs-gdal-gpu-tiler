@@ -83,6 +83,7 @@ brew install gdal libdeflate
 | **Streaming National `RGE ALTI® 1 m` France** | 104 deliveries (`z = 0..17`, `614.91 GiB` raw → `265.79 GiB` peak) | **100.51 GiB** (4 PMTiles v3 shards, `47.72M` tiles) | **19 h 19 m** *(incl. IGN download + shared GPU/OSM)* |
 | **Streaming National `BD ALTI® 25 m` France** | 104 deliveries (`z = 0..13`, `11.1 GiB` peak) | **4.02 GiB** (`bdalti_25m.pmtiles`, 1 inode) | **20 min 24 s** |
 | **National OSM France (`france-latest.osm.pbf`, 4.8 GiB)** | `build-vector` + `build3dtiles` (no DEM) + `build-geocoder` + `build-mapsforge` | `575M` + `20G` + `2.4G` + `3.4G` (`france.map`) | **24 min 22 s** total *(at `nice -n 19`)* |
+| **Paris `D075` 3D Tiles (`meshopt`)** | `564,633` buildings (`z = 12..14`, `15.7M` tris, `--compression meshopt`) | **141 MiB** (`2` PMTiles shards, **-48.5%** vs `f32`) | **4.92 s** build + **0.20 s** export |
 | **3 × 1 m Departments (`cesium-tiler` vs `ctb-tile` / `tin-terrain`)** | `40` Landes + `29` Finistère + `73` Savoie (`z = 0..17`) | **3 / 3** (`2.6 GiB` RAM) vs **0 / 3 OOM** (`44–52 GiB`) | **4 min 14 s** vs `>73 min` OOM |
 | **`cesium-viewer` / `cesium-export`** | HTTP/1.1 Keep-Alive · Static dir · PMTiles v3 | RAM `< 100 MiB` · Static `.terrain`/`.glb` · Sharded PMTiles | **7,280 req/s** · **42k tiles/s** · **81k tiles/s** |
 
@@ -132,8 +133,11 @@ brew install gdal libdeflate
   --resume
 
 # 2. OGC 3D Tiles 1.1 pyramid (Overture Maps, OSM, GeoPackage, GeoParquet, FlatGeobuf, GeoJSON...)
+#    Default KHR_mesh_quantization (~38% smaller) or --compression meshopt (~48.5% smaller, EXT_meshopt_compression)
+#    Optional roof draping: --drape ./data/ortho --drape-format webp|jpeg|ktx2
 ./cesium-tiler build3dtiles \
   -i ./data/buildings.parquet \
+  --compression meshopt \
   -o ./output/buildings_3dtiles.sqlite
 
 # 3. Orthoimagery pyramid (GeoTIFF, COG, JPEG2000; multi-resolution VRT stacking supported)

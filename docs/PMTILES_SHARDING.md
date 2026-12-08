@@ -25,6 +25,8 @@ Generated automatically whenever `--shards > 1`, `--max-shard-size` produces `> 
   "shard_count": 2,
   "metadata_shard": 0,
   "meta_sqlite": "batiments_meta.sqlite",
+  "meta_dir": "batiments_meta",
+  "tileset_json": "batiments_meta/tileset.json",
   "shards": [
     {
       "index": 0,
@@ -53,6 +55,8 @@ Generated automatically whenever `--shards > 1`, `--max-shard-size` produces `> 
 | `shard_count` | `int` | Number of shards `N >= 1`. |
 | `metadata_shard` | `int` | Index of the shard holding archive metadata (`0`). |
 | `meta_sqlite` | `string?` | Optional relative filename of `<stem>_meta.sqlite` (present for 3D Tiles 1.1). |
+| `meta_dir` | `string?` | Optional relative directory (`<stem>_meta`) emitted when `--unpack-meta-json` is passed, holding plain-JSON `tileset.json` and `sub/*.json` for static hosts. |
+| `tileset_json` | `string?` | Optional relative path (`<stem>_meta/tileset.json`) emitted with `--unpack-meta-json` when root `tileset.json` exists. |
 | `shards[]` | `array` | Ordered list (`index = 0..N-1`) with `id`, `file`, optional `database` (MariaDB), and `tiles` count. |
 
 ---
@@ -61,9 +65,10 @@ Generated automatically whenever `--shards > 1`, `--max-shard-size` produces `> 
 
 Given a request for dataset `D`:
 
-1. **Load `<stem>.shards.json`** (resolve relative `file` and `meta_sqlite` paths against `dirname(shards_json)`).
+1. **Load `<stem>.shards.json`** (resolve relative `file`, `meta_sqlite`, and `meta_dir`/`tileset_json` paths against `dirname(shards_json)`).
 2. **Metadata requests (`layer.json`, `tileset.json`, `tilemapresource.xml`):**
-   - If `meta_sqlite` is present: query `SELECT value FROM metadata WHERE name = ? LIMIT 1`.
+   - On static hosts (GitHub Pages, S3, R2, Nginx) exported with `--unpack-meta-json`: serve `tileset_json` (`<stem>_meta/tileset.json`) and `<stem>_meta/sub/*.json` directly as static `application/json` files (zero SQLite backend needed).
+   - If `meta_sqlite` is present (server mode): query `SELECT value FROM metadata WHERE name = ? LIMIT 1`.
    - Else if `format == "pmtiles_v3"`: read the PMTiles JSON metadata block from `shards[metadata_shard].file` and return `metadata[key]`.
    - Else (`"mariadb_sql"`): query `SELECT value FROM metadata WHERE name = ? LIMIT 1` on `shards[metadata_shard].database`.
 3. **3D Tiles 1.1 sub-tilesets (`sub/*.json`):**

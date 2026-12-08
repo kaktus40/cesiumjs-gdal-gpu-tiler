@@ -110,6 +110,11 @@ pub(crate) struct Cli {
     #[arg(long, value_name = "SIZE", conflicts_with = "shards")]
     pub(crate) max_shard_size: Option<String>,
 
+    /// When exporting 3D Tiles to PMTiles (`--to-pmtiles`), also unpack `tileset.json` and
+    /// plain-JSON `sub/*.json` into `<stem>_meta/` and record `meta_dir`/`tileset_json` in `.shards.json`
+    #[arg(long, default_value_t = false)]
+    pub(crate) unpack_meta_json: bool,
+
     /// Do not copy the geocoder SQLite database into the export directory
     #[arg(long, default_value_t = false)]
     pub(crate) no_db_copy: bool,
@@ -273,6 +278,7 @@ fn export_archive(cli: &Cli, cancel_flag: &Arc<AtomicBool>) -> Result<ExportStat
                     z_max,
                     cli.gunzip,
                     shards,
+                    cli.unpack_meta_json,
                 )?;
             }
         }
@@ -312,6 +318,7 @@ fn export_archive(cli: &Cli, cancel_flag: &Arc<AtomicBool>) -> Result<ExportStat
                     z_max,
                     cli.gunzip,
                     shards,
+                    cli.unpack_meta_json,
                 )?
             } else {
                 0
@@ -444,6 +451,7 @@ fn export_archive(cli: &Cli, cancel_flag: &Arc<AtomicBool>) -> Result<ExportStat
                     &tile_ext,
                     &extra,
                     shards,
+                    cli.unpack_meta_json,
                 )?;
             }
         }

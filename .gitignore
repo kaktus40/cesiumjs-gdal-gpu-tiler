@@ -3,7 +3,7 @@
 /script/*/target/
 
 # Local private/external download scripts & raw datasets (never commit to GitHub)
-/chargeurIGN/
+/.tmp/
 /specifics/
 /bench/data/
 /bench/work/
@@ -20,6 +20,7 @@
 /test_output/
 /geoids/
 /documentation/
+/docs/roadmaps/
 /objectifs.txt
 /input/
 *.log

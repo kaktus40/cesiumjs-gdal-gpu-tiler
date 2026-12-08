@@ -92,10 +92,12 @@
       let localImageries = [];
       let hasGeocoder = false;
       let tilesets3d = [];
+      let tiles3dStyle = null;
       try {
         const cfg = await (await fetch("/viewer-config.json")).json();
         hasGeocoder = !!(cfg && cfg.hasGeocoder);
         tilesets3d = (cfg && Array.isArray(cfg.tilesets3d)) ? cfg.tilesets3d : [];
+        tiles3dStyle = (cfg && cfg.tiles3dStyle) ? cfg.tiles3dStyle : null;
         if (cfg && cfg.wmsUrl && cfg.wmsLayer) {
           customWms = cfg;
           const opt = document.createElement("option");
@@ -281,16 +283,17 @@
           if (effective && !loadedTileset && !loading) {
             loading = true;
             try {
-              loadedTileset = await Cesium.Cesium3DTileset.fromUrl(src.url, {
+              const ts = await Cesium.Cesium3DTileset.fromUrl(src.url, {
                 maximumScreenSpaceError: 16,
                 cacheBytes: perTilesetCacheBytes,
                 maximumCacheOverflowBytes: 32 * 1024 * 1024,
                 preloadWhenHidden: false,
               });
-              if (cfg.tiles3dStyle) {
-                loadedTileset.style = new Cesium.Cesium3DTileStyle(cfg.tiles3dStyle);
+              if (tiles3dStyle) {
+                ts.style = new Cesium.Cesium3DTileStyle(tiles3dStyle);
               }
-              viewer.scene.primitives.add(loadedTileset);
+              viewer.scene.primitives.add(ts);
+              loadedTileset = ts;
             } catch (err) {
               console.warn(`3D Tiles [${src.name}] failed`, err);
             } finally {

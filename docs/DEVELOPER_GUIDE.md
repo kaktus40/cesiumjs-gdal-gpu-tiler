@@ -272,7 +272,7 @@ Using native `libgdal` C APIs (`GDALBuildVRT` + `GDALWarp`), `prepare_systematic
 
 ---
 
-## 6. Native OGC 3D Tiles 1.1 Engine ([tiles3d.rs](../crates/cesium-tiler-core/src/tiles3d.rs))
+## 6. Native OGC 3D Tiles 1.1 Engine ([`tiles3d/`](../crates/cesium-tiler-core/src/tiles3d/))
 
 ![OGC 3D Tiles 1.1 pipeline](images/07_3dtiles_pipeline.png)
 
@@ -282,12 +282,34 @@ flowchart LR
     MC --> GEO["WGS84 Geoid Shift\nh = H + N(lon, lat)\n+ Z-Sentinel Filter"]
     GEO --> MESHER["Parallel Rayon Meshing\nEarcut + Courtyard Holes\nHipped/Gabled Roofs\n2.5 m Skirts + Lattice Towers"]
     MESHER --> LOD["Additive Multi-LOD (refine = ADD)\nz=12 Landmarks\nz=13 Major Structures\nz=14 All Buildings"]
-    LOD --> GLB["Binary glTF 2.0 (.glb)\nTile-Local (dx, dz, -dy) f32\n+ ECEF Transform Matrix\n+ EXT_mesh_features\n+ EXT_structural_metadata"]
-    GLB --> SUB["Root tileset.json (~537 KiB)\n+ External sub/10_x_y.json\n+ Gzipped .glb in SQLite/Dir"]
+    LOD --> GLB["Binary glTF 2.0 (.glb)\nQuantized + Meshopt Attributes/Triangles\n+ ECEF Transform Matrix\n+ EXT_mesh_features / metadata"]
+    GLB --> SUB["Root tileset.json (~1.7 KiB)\n+ External sub/10_x_y.json\n+ Gzipped .glb in SQLite/Dir"]
 ```
 
 - **Zero float32 jitter**: each tile stores vertex coordinates in local meters relative to the tile's ECEF origin (`(dx, dz, -dy)` for glTF Y-up → Cesium Z-up) paired with a double-precision 4×4 `transform` matrix in `tileset.json`.
 - **Provider-agnostic schema mapping (`VectorFieldMap`)**: resolves heights, ground/eaves/ridge elevations, usage, materials, levels, and construction year across OpenStreetMap, Overture Maps, CityGML, and national datasets into a uniform `EXT_structural_metadata` binary property table.
+
+### 6.1 Beginner's Deep Dive: `.glb` Anatomy, Geometry Compression & Texture Extensions
+
+If you are new to 3D graphics or glTF 2.0, here is how `tiles3d/mesh.rs`, `pointcloud.rs`, `meshopt_codec.rs`, and `imagery/codec.rs` shrink city-scale 3D Tiles without sacrificing visual precision:
+
+1. **Inside a `.glb` file:** A `.glb` is a single binary container made of 3 parts back-to-back: a **12-byte header** (`"glTF"`, version `2`, total length), a **JSON chunk** (describing meshes, materials, accessors, and byte ranges), and a **BIN chunk** (all raw arrays: vertex positions, normals, colors, triangle indices, roof textures, and attribute tables).
+2. **Why `KHR_mesh_quantization` (`--compression quantize`, default) cuts size almost in half:**
+   - A standard 32-bit float (`f32`) covers the entire universe cleanly, which is wasted inside a ~1–2 km city tile: storing `1000.0001 m` at sub-micron precision takes `12 bytes` per vertex (`3 × f32`).
+   - Instead, we find the tile bounding box `[pmin, pmax]` and its largest side `max_span`, and map every coordinate `(x, y, z)` onto integers `0..=65535` (`u16` normalized): on a `1 km` tile, `1000 / 65535 ≈ 1.5 cm` resolution — invisible to the eye.
+   - To let glTF decoders restore meters, the node stores `"translation": pmin` and a **uniform** `"scale": [max_span, max_span, max_span]` (keeping the 3 axes uniform is essential so lighting normals are not skewed). Each vertex shrinks from `12 B` to `8 B` (`[u16; 4]`, padded to 4-byte glTF stride alignment), normals shrink from `12 B` (`[f32; 3]`) to `4 B` (`[i8; 4]`), roof UVs shrink from `8 B` to `4 B` (`[u16; 2]`), and triangle indices shrink from `u32` (`4 B`) to `u16` (`2 B`) whenever `positions.len() <= 65_534`.
+3. **How `EXT_meshopt_compression` goes even further (`--compression meshopt`, [`meshopt_codec.rs`](../crates/cesium-tiler-core/src/meshopt_codec.rs)):**
+   - Even after quantization, neighboring vertices of a rectangular wall share almost identical coordinates, and triangle lists count up sequentially (`[0,1,2, 2,3,0]`). Instead of writing raw numbers, `meshopt` predicts each vertex/index from its neighbors, subtracts the prediction, and bit-packs the tiny residuals.
+   - **Wire rules enforced by our encoder:**
+     - Vertex attributes (`POSITION`, `NORMAL`, `COLOR_0`, `TEXCOORD_0`) use `meshopt` vertex codec **v0** (`meshopt_encodeVertexBufferLevel(..., 2, 0)`, `mode: "ATTRIBUTES"`). Stride must be a multiple of `4` (`4..=256`), which is why `u16` `_FEATURE_ID_0` (stride `2`) intentionally stays uncompressed in `buffers[0]`.
+     - Triangle lists use `meshopt` index codec **v1** (`encode_index_version(1)`, `mode: "TRIANGLES"`). Its encoder is allowed to rotate corners `(a, b, c) → (b, c, a)` to improve prediction while strictly preserving CCW triangle winding. Because glTF forbids `byteStride` on element-index `bufferViews`, `byteStride` (`2` or `4`) goes **only** inside `extensions.EXT_meshopt_compression`, never on the parent `bufferView`.
+     - **Two-buffer layout:** `buffers[0]` holds the actual compressed `.glb` `BIN` bytes; `buffers[1]` is a virtual placeholder (`{"byteLength": ..., "extensions": {"EXT_meshopt_compression": {"fallback": true}}}`) with no payload bytes on disk — it only tells CesiumJS how much memory to allocate when its WASM decoder expands the geometry on load.
+4. **Roof Draping & Texture Compression (`--drape-format jpeg|webp|ktx2`, [`imagery/codec.rs`](../crates/cesium-tiler-core/src/imagery/codec.rs)):**
+   - **Single-pass mosaic indexing:** [`tiles3d/mod.rs`](../crates/cesium-tiler-core/src/tiles3d/mod.rs) calls `open_drape_mosaic()` **once** before the macro-cell loop (instead of once per `z=8` macro-cell), eliminating repeated GDAL header probes on multi-hundred-file orthophoto folders.
+   - **Network size vs GPU VRAM size:** `JPEG` (`image/jpeg`) and `WebP` (`EXT_texture_webp`, ~25–35% smaller on disk with zero extra dependencies) shrink HTTP downloads, **but the GPU must still decompress them into raw RGBA8 pixels in VRAM** (`2048×2048×4 = 16 MiB` per tile texture). By contrast, **KTX2 / Basis Universal (`KHR_texture_basisu`)** stores GPU block-compressed mipmaps (`ETC1S` / `UASTC`) that remain compressed **inside VRAM** (`4–8×` smaller GPU memory). `is_ktx2_encoder_available()` probes `toktx` or `basisu` on `PATH` once via `OnceLock` and emits an explicit error if missing.
+   - In glTF JSON, core JPEG sets `textures[0].source = 0`, while `WebP` and `KTX2` omit `source`, place `{"extensions": {"EXT_texture_webp" | "KHR_texture_basisu": {"source": 0}}}`, and add the extension to `extensionsRequired`.
+5. **Dual Metadata Output for Sharded PMTiles (`--unpack-meta-json`, [`cesium-export/src/pmtiles.rs`](../crates/cesium-export/src/pmtiles.rs)):**
+   - Dynamic servers (`cesium-pmtiles` PHP/Node/Worker backend) can serve `sub/*.json` from `<stem>_meta.sqlite` using HTTP queries. Static file hosts (GitHub Pages, S3, R2, plain Nginx) cannot query SQLite directly; passing `--unpack-meta-json` extracts plain-JSON `<stem>_meta/tileset.json` + `<stem>_meta/sub/*.json` and records `"meta_dir"` + `"tileset_json"` in `<stem>.shards.json` so zero-backend web viewers can fetch tileset metadata directly alongside Range-requested `.pmtiles` shards.
 
 ---
 
@@ -362,10 +384,20 @@ cesiumjs-gdal-gpu-tiler/
     │   │   ├── rtin_cpu.rs            # Bit-exact CPU reference oracle (--cpu-only & GPU tests)
     │   │   ├── gpu.rs                 # wgpu context + double-buffered GpuBatchPool
     │   │   ├── quantized_mesh.rs      # .terrain binary encoder/decoder (ext 1, 2, 4)
-    │   │   ├── tiles3d.rs             # OGC 3D Tiles 1.1 + VectorFieldMap + EXT_structural_metadata
-    │   │   ├── imagery.rs             # Streaming WebP/JPEG/PNG orthoimagery MBTiles 1.3 / TMS builder
+    │   │   ├── meshopt_codec.rs       # MeshCompression enum + EXT_meshopt_compression v0/v1 codecs
+    │   │   ├── tiles3d/               # OGC 3D Tiles 1.1 + draping + quantization + EXT_meshopt_compression
+    │   │   │   ├── mod.rs             # Macro-cell streaming, VectorFieldMap, Tiles3dConfig
+    │   │   │   ├── ingest.rs          # OGR feature parsing & LOD filtering
+    │   │   │   ├── dem.rs             # DEM / quantized-mesh height sampler for terrain draping
+    │   │   │   ├── mesh.rs            # Earcut meshing, skirts, glTF/GLB encoder & extensions
+    │   │   │   └── tests.rs           # Unit tests (earcut, quantization, meshopt, WebP/KTX2)
+    │   │   ├── imagery/               # Streaming WebP/JPEG/PNG orthoimagery & roof texture encoders
+    │   │   │   ├── mod.rs             # Mosaic indexing, reader pool, pyramid loop
+    │   │   │   ├── codec.rs           # DrapeTextureFormat (JPEG/WebP/KTX2) + GDAL/libwebp encoders
+    │   │   │   ├── reader.rs          # MultiZoneDirectReader LRU cache
+    │   │   │   └── sink.rs            # MBTiles 1.3 ROWID / Dir writer
     │   │   ├── nvjpeg2k.rs            # Optional runtime dlopen NVIDIA nvJPEG2000 GPU decoder
-    │   │   ├── pointcloud.rs          # .las/.laz/.copc.laz -> OGC 3D Tiles 1.1 (.glb POINTS + metadata)
+    │   │   ├── pointcloud.rs          # .las/.laz/.copc.laz -> OGC 3D Tiles 1.1 (.glb POINTS + meshopt)
     │   │   ├── vector_pyramid/        # Mapbox GL Style v8 -> WebP/PNG/MVT pyramid builder
     │   │   ├── mvt.rs                 # Pure-Rust Mapbox Vector Tile v2.1 encoder
     │   │   ├── mapsforge.rs           # Native parallel MapsForge v3 (.map) writer for Locus Map
@@ -432,10 +464,10 @@ cargo doc --workspace --no-deps --document-private-items --open
 | `cesium-tiler.toml` defaults or `init` wizard | `crates/cesium-tiler/src/config.rs` |
 | Terrain mesh error, borders, or `.terrain` binary bytes | `crates/cesium-tiler-core/src/rtin_cpu.rs`, `shaders/*.wgsl`, `quantized_mesh.rs` |
 | 3D polygon terrain flattening (`--flatten-polygon`) | `crates/cesium-tiler-core/src/flatten_poly.rs` |
-| LiDAR point cloud 3D Tiles (`build-pointcloud`) | `crates/cesium-tiler-core/src/pointcloud.rs` |
-| 3D building extrusion, roofs, or `.glb` metadata | `crates/cesium-tiler-core/src/tiles3d/` |
-| Orthoimagery WebP/JPEG/JP2 decoding | `crates/cesium-tiler-core/src/imagery.rs`, `nvjpeg2k.rs` |
+| LiDAR point cloud 3D Tiles (`build-pointcloud`) & meshopt | `crates/cesium-tiler-core/src/pointcloud.rs`, `meshopt_codec.rs` |
+| 3D building extrusion, roofs, quantization & `meshopt` | `crates/cesium-tiler-core/src/tiles3d/{mod.rs, mesh.rs}`, `meshopt_codec.rs` |
+| Orthoimagery & 3D roof drape formats (`jpeg`/`webp`/`ktx2`) | `crates/cesium-tiler-core/src/imagery/{mod.rs, codec.rs}`, `nvjpeg2k.rs` |
 | `.osm.pbf` parsing or tag filtering | `crates/cesium-osm/src/lib.rs`, `filter.rs`, `decode.rs` |
 | Locus Map `.map` (MapsForge v3) output | `crates/cesium-tiler-core/src/mapsforge.rs` |
-| PMTiles v3 export or `.shards.json` splitting | `crates/cesium-export/src/pmtiles.rs`, `sharding.rs` |
+| PMTiles v3 export, `.shards.json` & `--unpack-meta-json` | `crates/cesium-export/src/pmtiles.rs`, `sharding.rs` |
 | Embedded 3D CesiumJS web UI | `crates/cesium-viewer/src/viewer.html` + `server.rs` |

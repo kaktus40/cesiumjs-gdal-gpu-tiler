@@ -25,6 +25,7 @@ geozero = { version = "0.15", default-features = false }
 laz.workspace = true
 libc.workspace = true
 log.workspace = true
+meshopt.workspace = true
 parquet.workspace = true
 pollster.workspace = true
 rayon.workspace = true

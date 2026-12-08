@@ -207,9 +207,11 @@ fn draped_roof_glb_embeds_texcoord0_and_jpeg_texture() {
         east: 2.3503,
         north: 48.8502,
         image_bytes: jpg,
-        mime_type: "image/jpeg",
+        format: crate::imagery::DrapeTextureFormat::Jpeg,
     };
-    let glb = mb.encode_glb_with_drape(Some(&tex)).unwrap();
+    let glb = mb
+        .encode_glb_with_drape(Some(&tex), crate::meshopt_codec::MeshCompression::None)
+        .unwrap();
     assert_eq!(&glb[0..4], b"glTF");
     let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
     let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
@@ -219,4 +221,285 @@ fn draped_roof_glb_embeds_texcoord0_and_jpeg_texture() {
     assert!(prims[1]["attributes"]["TEXCOORD_0"].is_number());
     assert_eq!(json["images"][0]["mimeType"], "image/jpeg");
     assert_eq!(json["textures"][0]["source"], 0);
+}
+
+#[test]
+fn quantized_glb_uses_khr_mesh_quantization_u16_indices_and_uniform_scale() {
+    let b = BuildingFeature {
+        rings: vec![vec![
+            (2.35, 48.85),
+            (2.3504, 48.85),
+            (2.3504, 48.8503),
+            (2.35, 48.8503),
+        ]],
+        lon_c: 2.3502,
+        lat_c: 48.85015,
+        z_bot: 35.0,
+        z_eaves: 50.0,
+        z_top: 54.0,
+        approx_area_m2: 600.0,
+        roof_rgba: [176, 92, 68, 255],
+        wall_rgba: [232, 226, 214, 255],
+        layer_kind: LayerKind::Building,
+        usage: "Residential".to_string(),
+        nature: "Building".to_string(),
+        height_m: 19.0,
+        floors: 5,
+        wall_mat: "Stone".to_string(),
+        roof_mat: "Zinc".to_string(),
+        year: "1900".to_string(),
+    };
+    let c = geodetic_to_ecef(b.lon_c, b.lat_c, 44.5);
+    let mut mb = TileMeshBuilder::new(c, true);
+    mb.add_building(&b);
+
+    let rgba = vec![180u8; 16 * 16 * 4];
+    let jpg = crate::imagery::encode_rgba_rect(
+        &rgba,
+        16,
+        16,
+        crate::imagery::ImageryTileFormat::Jpeg,
+        78,
+    )
+    .unwrap();
+    let tex = mesh::DrapeTexture {
+        west: 2.35,
+        south: 48.85,
+        east: 2.3504,
+        north: 48.8503,
+        image_bytes: jpg,
+        format: crate::imagery::DrapeTextureFormat::Jpeg,
+    };
+
+    let raw_glb = mb
+        .encode_glb_with_drape(Some(&tex), crate::meshopt_codec::MeshCompression::None)
+        .unwrap();
+    let q_glb = mb
+        .encode_glb_with_drape(Some(&tex), crate::meshopt_codec::MeshCompression::Quantize)
+        .unwrap();
+    assert!(
+        q_glb.len() < raw_glb.len(),
+        "quantized GLB ({}) must be smaller than raw f32 GLB ({})",
+        q_glb.len(),
+        raw_glb.len()
+    );
+
+    let json_len = u32::from_le_bytes(q_glb[12..16].try_into().unwrap()) as usize;
+    let json: serde_json::Value = serde_json::from_slice(&q_glb[20..20 + json_len]).unwrap();
+
+    let used = json["extensionsUsed"].as_array().unwrap();
+    assert!(used.iter().any(|v| v == "KHR_mesh_quantization"));
+    let req = json["extensionsRequired"].as_array().unwrap();
+    assert!(req.iter().any(|v| v == "KHR_mesh_quantization"));
+
+    let node = &json["nodes"][0];
+    assert!(node["translation"].is_array());
+    let scale = node["scale"].as_array().unwrap();
+    let sx = scale[0].as_f64().unwrap();
+    let sy = scale[1].as_f64().unwrap();
+    let sz = scale[2].as_f64().unwrap();
+    assert!(sx > 0.0 && (sx - sy).abs() < 1e-6 && (sx - sz).abs() < 1e-6);
+
+    let accessors = json["accessors"].as_array().unwrap();
+    let bvs = json["bufferViews"].as_array().unwrap();
+    let prims = json["meshes"][0]["primitives"].as_array().unwrap();
+    assert_eq!(prims.len(), 2);
+
+    let pos_acc_idx = prims[0]["attributes"]["POSITION"].as_u64().unwrap() as usize;
+    let pos_acc = &accessors[pos_acc_idx];
+    assert_eq!(pos_acc["componentType"], 5123);
+    assert_eq!(pos_acc["normalized"], true);
+    assert_eq!(
+        bvs[pos_acc["bufferView"].as_u64().unwrap() as usize]["byteStride"],
+        8
+    );
+
+    let nrm_acc_idx = prims[0]["attributes"]["NORMAL"].as_u64().unwrap() as usize;
+    let nrm_acc = &accessors[nrm_acc_idx];
+    assert_eq!(nrm_acc["componentType"], 5120);
+    assert_eq!(nrm_acc["normalized"], true);
+    assert_eq!(
+        bvs[nrm_acc["bufferView"].as_u64().unwrap() as usize]["byteStride"],
+        4
+    );
+
+    let wall_idx_acc = &accessors[prims[0]["indices"].as_u64().unwrap() as usize];
+    assert_eq!(wall_idx_acc["componentType"], 5123);
+
+    let uv_acc = &accessors[prims[1]["attributes"]["TEXCOORD_0"].as_u64().unwrap() as usize];
+    assert_eq!(uv_acc["componentType"], 5123);
+    assert_eq!(uv_acc["normalized"], true);
+}
+
+#[test]
+fn meshopt_glb_uses_ext_meshopt_compression_and_shrinks_payload() {
+    let c = geodetic_to_ecef(2.351, 48.851, 45.0);
+    let mut mb = TileMeshBuilder::new(c, true);
+    for i in 0..8 {
+        let dx = (i as f64) * 0.00025;
+        let b = BuildingFeature {
+            rings: vec![vec![
+                (2.35 + dx, 48.85),
+                (2.3502 + dx, 48.85),
+                (2.3502 + dx, 48.8502),
+                (2.35 + dx, 48.8502),
+            ]],
+            lon_c: 2.3501 + dx,
+            lat_c: 48.8501,
+            z_bot: 35.0,
+            z_eaves: 50.0,
+            z_top: 54.0,
+            approx_area_m2: 400.0,
+            roof_rgba: [176, 92, 68, 255],
+            wall_rgba: [232, 226, 214, 255],
+            layer_kind: LayerKind::Building,
+            usage: "Residential".to_string(),
+            nature: "Building".to_string(),
+            height_m: 19.0,
+            floors: 5,
+            wall_mat: "Stone".to_string(),
+            roof_mat: "Zinc".to_string(),
+            year: "1900".to_string(),
+        };
+        mb.add_building(&b);
+    }
+
+    let q_glb = mb
+        .encode_glb_with_drape(None, crate::meshopt_codec::MeshCompression::Quantize)
+        .unwrap();
+    let m_glb = mb
+        .encode_glb_with_drape(None, crate::meshopt_codec::MeshCompression::Meshopt)
+        .unwrap();
+    assert!(
+        m_glb.len() < q_glb.len(),
+        "meshopt GLB ({}) should be smaller than quantized-only GLB ({})",
+        m_glb.len(),
+        q_glb.len()
+    );
+
+    let json_len = u32::from_le_bytes(m_glb[12..16].try_into().unwrap()) as usize;
+    let json: serde_json::Value = serde_json::from_slice(&m_glb[20..20 + json_len]).unwrap();
+
+    let used = json["extensionsUsed"].as_array().unwrap();
+    assert!(used.iter().any(|v| v == "KHR_mesh_quantization"));
+    assert!(used.iter().any(|v| v == "EXT_meshopt_compression"));
+    let req = json["extensionsRequired"].as_array().unwrap();
+    assert!(req.iter().any(|v| v == "KHR_mesh_quantization"));
+    assert!(req.iter().any(|v| v == "EXT_meshopt_compression"));
+
+    let buffers = json["buffers"].as_array().unwrap();
+    assert_eq!(buffers.len(), 2);
+    assert_eq!(
+        buffers[1]["extensions"]["EXT_meshopt_compression"]["fallback"],
+        true
+    );
+
+    let bvs = json["bufferViews"].as_array().unwrap();
+    assert_eq!(
+        bvs[0]["extensions"]["EXT_meshopt_compression"]["mode"],
+        "ATTRIBUTES"
+    );
+    assert_eq!(bvs[0]["byteStride"], 8);
+    assert!(bvs
+        .iter()
+        .any(
+            |bv| bv["extensions"]["EXT_meshopt_compression"]["mode"] == "TRIANGLES"
+                && bv.get("byteStride").is_none()
+        ));
+}
+
+#[test]
+fn draped_glb_supports_webp_and_ktx2_texture_extensions() {
+    let b = BuildingFeature {
+        rings: vec![vec![
+            (2.35, 48.85),
+            (2.3503, 48.85),
+            (2.3503, 48.8502),
+            (2.35, 48.8502),
+        ]],
+        lon_c: 2.35015,
+        lat_c: 48.8501,
+        z_bot: 35.0,
+        z_eaves: 50.0,
+        z_top: 53.0,
+        approx_area_m2: 400.0,
+        roof_rgba: [176, 92, 68, 255],
+        wall_rgba: [232, 226, 214, 255],
+        layer_kind: LayerKind::Building,
+        usage: "Residential".to_string(),
+        nature: "Building".to_string(),
+        height_m: 18.0,
+        floors: 5,
+        wall_mat: "Stone".to_string(),
+        roof_mat: "Zinc".to_string(),
+        year: "1900".to_string(),
+    };
+    let c = geodetic_to_ecef(b.lon_c, b.lat_c, 44.0);
+    let mut mb = TileMeshBuilder::new(c, true);
+    mb.add_building(&b);
+
+    let rgba = vec![160u8; 16 * 16 * 4];
+    let webp_bytes = crate::imagery::encode_drape_texture(
+        &rgba,
+        16,
+        16,
+        crate::imagery::DrapeTextureFormat::Webp,
+        80,
+    )
+    .unwrap();
+    let webp_tex = mesh::DrapeTexture {
+        west: 2.35,
+        south: 48.85,
+        east: 2.3503,
+        north: 48.8502,
+        image_bytes: webp_bytes,
+        format: crate::imagery::DrapeTextureFormat::Webp,
+    };
+    let webp_glb = mb
+        .encode_glb_with_drape(
+            Some(&webp_tex),
+            crate::meshopt_codec::MeshCompression::Quantize,
+        )
+        .unwrap();
+    let w_len = u32::from_le_bytes(webp_glb[12..16].try_into().unwrap()) as usize;
+    let w_json: serde_json::Value = serde_json::from_slice(&webp_glb[20..20 + w_len]).unwrap();
+    assert_eq!(w_json["images"][0]["mimeType"], "image/webp");
+    assert_eq!(
+        w_json["textures"][0]["extensions"]["EXT_texture_webp"]["source"],
+        0
+    );
+    assert!(w_json["textures"][0].get("source").is_none());
+    assert!(w_json["extensionsRequired"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "EXT_texture_webp"));
+
+    // Synthetic KTX2 payload verifies KHR_texture_basisu wiring even when toktx/basisu is absent.
+    let ktx2_tex = mesh::DrapeTexture {
+        west: 2.35,
+        south: 48.85,
+        east: 2.3503,
+        north: 48.8502,
+        image_bytes: b"\xABKTX 20\xBB\r\n\x1A\n".to_vec(),
+        format: crate::imagery::DrapeTextureFormat::Ktx2,
+    };
+    let ktx2_glb = mb
+        .encode_glb_with_drape(
+            Some(&ktx2_tex),
+            crate::meshopt_codec::MeshCompression::Quantize,
+        )
+        .unwrap();
+    let k_len = u32::from_le_bytes(ktx2_glb[12..16].try_into().unwrap()) as usize;
+    let k_json: serde_json::Value = serde_json::from_slice(&ktx2_glb[20..20 + k_len]).unwrap();
+    assert_eq!(k_json["images"][0]["mimeType"], "image/ktx2");
+    assert_eq!(
+        k_json["textures"][0]["extensions"]["KHR_texture_basisu"]["source"],
+        0
+    );
+    assert!(k_json["extensionsRequired"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "KHR_texture_basisu"));
 }

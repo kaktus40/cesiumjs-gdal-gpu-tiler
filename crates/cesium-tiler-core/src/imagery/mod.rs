@@ -14,8 +14,11 @@ mod sink;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
 pub(crate) use codec::encode_rgba_rect;
-pub use codec::encode_rgba_tile;
+pub use codec::{
+    encode_drape_texture, encode_rgba_tile, is_ktx2_encoder_available, DrapeTextureFormat,
+};
 
 use crate::gdal_io::{ensure_gdal_registered, DemMetadata};
 use crate::imagery_checkpoint::{fifo_from_snapshot, ImageryCheckpoint};

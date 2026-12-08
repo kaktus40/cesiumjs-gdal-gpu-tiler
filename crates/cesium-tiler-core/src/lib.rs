@@ -42,6 +42,7 @@ pub mod imagery;
 mod imagery_checkpoint;
 pub mod mapsforge;
 pub mod merge;
+pub mod meshopt_codec;
 pub mod mvt;
 pub mod nvjpeg2k;
 pub use cesium_osm as osm_pbf;
@@ -66,9 +67,10 @@ pub mod prelude {
     pub use crate::geoid::GeoidModel;
     pub use crate::gpu::list_adapters;
     pub use crate::imagery::{
-        build_imagery_pyramid, create_synthetic_rgb_geotiff, ImageryConfig, ImageryLevelStats,
-        ImageryScheme, ImageryStats, ImageryTileFormat,
+        build_imagery_pyramid, create_synthetic_rgb_geotiff, DrapeTextureFormat, ImageryConfig,
+        ImageryLevelStats, ImageryScheme, ImageryStats, ImageryTileFormat,
     };
+    pub use crate::meshopt_codec::MeshCompression;
     pub use crate::pyramid::{build_pyramid, PyramidConfig, PyramidStats};
     pub use crate::quantized_mesh::{
         decode_quantized_mesh, encode_quantized_mesh, encode_quantized_mesh_with_extensions,

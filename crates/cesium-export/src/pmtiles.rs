@@ -285,10 +285,11 @@ struct ShardedPmtilesWriters {
     shards: Vec<ShardAccumulator>,
     metadata: BTreeMap<String, String>,
     subtilesets: BTreeMap<String, String>,
+    unpack_meta_json: bool,
 }
 
 impl ShardedPmtilesWriters {
-    fn open(base_path: &Path, shard_count: usize) -> Result<Self> {
+    fn open(base_path: &Path, shard_count: usize, unpack_meta_json: bool) -> Result<Self> {
         let count = shard_count.max(1);
         if let Some(parent) = base_path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
@@ -304,6 +305,7 @@ impl ShardedPmtilesWriters {
             shards,
             metadata: BTreeMap::new(),
             subtilesets: BTreeMap::new(),
+            unpack_meta_json,
         })
     }
 
@@ -423,12 +425,55 @@ impl ShardedPmtilesWriters {
         json
     }
 
+    fn unpack_meta_dir(&self) -> Result<(String, Option<String>)> {
+        let (stem, _) = strip_output_ext(&self.base_path);
+        let meta_dir_name = format!("{stem}_meta");
+        let meta_dir = match self.base_path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.join(&meta_dir_name),
+            _ => PathBuf::from(&meta_dir_name),
+        };
+        std::fs::create_dir_all(&meta_dir)?;
+
+        let tileset_json_rel = if let Some(ts) = self.metadata.get("tileset.json") {
+            std::fs::write(meta_dir.join("tileset.json"), ts.as_bytes())?;
+            Some(format!("{meta_dir_name}/tileset.json"))
+        } else {
+            None
+        };
+
+        for (uri, text) in &self.subtilesets {
+            let rel = Path::new(uri.trim_start_matches('/'));
+            if rel.as_os_str().is_empty()
+                || rel
+                    .components()
+                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
+            {
+                return Err(anyhow!("Unsafe subtileset relative path '{uri}'"));
+            }
+            let dst = meta_dir.join(rel);
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&dst, text.as_bytes())?;
+        }
+
+        Ok((meta_dir_name, tileset_json_rel))
+    }
+
     fn finish(self) -> Result<u64> {
         let count = self.shards.len();
         let meta_sqlite = if !self.subtilesets.is_empty() {
             Some(self.write_meta_sqlite()?)
         } else {
             None
+        };
+        let (meta_dir_rel, tileset_json_rel) = if self.unpack_meta_json
+            && (self.metadata.contains_key("tileset.json") || !self.subtilesets.is_empty())
+        {
+            let (dir_rel, ts_rel) = self.unpack_meta_dir()?;
+            (Some(dir_rel), ts_rel)
+        } else {
+            (None, None)
         };
         let meta_full = self.build_metadata_json(true);
         let mut total = 0u64;
@@ -453,11 +498,13 @@ impl ShardedPmtilesWriters {
             });
         }
 
-        if count > 1 || meta_sqlite.is_some() {
+        if count > 1 || meta_sqlite.is_some() || meta_dir_rel.is_some() {
             write_shards_manifest(
                 &self.base_path,
                 "pmtiles_v3",
                 meta_sqlite.as_deref(),
+                meta_dir_rel.as_deref(),
+                tileset_json_rel.as_deref(),
                 &records,
             )?;
         }
@@ -486,8 +533,9 @@ pub(crate) fn write_pyramid_pmtiles(
     tile_ext: &str,
     extra_meta: &[(&str, &str)],
     shard_count: usize,
+    unpack_meta_json: bool,
 ) -> Result<u64> {
-    let mut writers = ShardedPmtilesWriters::open(path, shard_count)?;
+    let mut writers = ShardedPmtilesWriters::open(path, shard_count, unpack_meta_json)?;
     let mut meta_stmt = conn.prepare("SELECT name, value FROM metadata ORDER BY name")?;
     let meta_rows =
         meta_stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
@@ -537,8 +585,9 @@ pub(crate) fn write_tar_pyramid_pmtiles(
     z_max: i64,
     gunzip: bool,
     shard_count: usize,
+    unpack_meta_json: bool,
 ) -> Result<u64> {
-    let mut writers = ShardedPmtilesWriters::open(pmtiles_path, shard_count)?;
+    let mut writers = ShardedPmtilesWriters::open(pmtiles_path, shard_count, unpack_meta_json)?;
 
     for_each_tar_entry(tar_path, |rel, buf| {
         if matches!(rel, "layer.json" | "tileset.json" | "tilemapresource.xml") {
@@ -696,8 +745,9 @@ pub(crate) fn write_sql_pyramid_pmtiles(
     z_max: i64,
     gunzip: bool,
     shard_count: usize,
+    unpack_meta_json: bool,
 ) -> Result<u64> {
-    let mut writers = ShardedPmtilesWriters::open(pmtiles_path, shard_count)?;
+    let mut writers = ShardedPmtilesWriters::open(pmtiles_path, shard_count, unpack_meta_json)?;
     let file = File::open(sql_path)?;
     let lower = sql_path.to_string_lossy().to_ascii_lowercase();
     if lower.ends_with(".gz") {

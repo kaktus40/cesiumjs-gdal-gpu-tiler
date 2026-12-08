@@ -148,6 +148,21 @@ curl -fSL -o geoids/fr_ign_RAC23.tif https://cdn.proj.org/fr_ign_RAC23.tif
   --port 8080
 ```
 
+#### 4.3.1 Choosing 3D Tiles Compression & Roof Texture Formats (`none` / `quantize` / `meshopt` & `jpeg` / `webp` / `ktx2`)
+
+Every `.glb` tile stores coordinates (`POSITION`, `NORMAL`), optional roof UVs (`TEXCOORD_0`), and triangle indices. Pick the encoding that matches your hosting budget and target devices:
+
+- **Geometry compression (`--compression` on `build3dtiles` and `build-pointcloud`):**
+  1. **`none`** (`--no-quantize`): Raw 32-bit floats (`f32`) and `u32` indices. Largest download (~274 MiB for Paris `D075`), useful only for legacy viewers without `KHR_mesh_quantization`.
+  2. **`quantize`** *(default)*: Scales vertex coordinates onto tile-local 16-bit integers (`KHR_mesh_quantization`, < 1.5 cm step on a 1 km tile), normals to 8-bit integers, and indices to `u16`. Zero extra decode CPU cost and **-38.3%** smaller on Paris (`274 → 169 MiB`).
+  3. **`meshopt`** (`--compression meshopt` or `--meshopt`): Adds `EXT_meshopt_compression` delta/entropy coding on top of quantized geometry. Shrinks Paris `D075` further down to **141 MiB** (**-48.5%** vs `none`, **-16.6%** vs `quantize`) in **4.92 s** — ideal for GitHub Pages (`<= 1 GiB`) and mobile/metered links, decoded natively by CesiumJS.
+- **Baked roof textures (`--drape <ortho> --drape-format ...`):**
+  1. **`jpeg`** *(default)*: Universal glTF `image/jpeg` for satellite/aerial roofs.
+  2. **`webp`** (`EXT_texture_webp`): **~25–35% smaller** downloads than JPEG with zero external dependencies (modern browsers & CesiumJS 1.100+).
+  3. **`ktx2`** (`KHR_texture_basisu`): Encoded via `toktx` (KTX-Software) or `basisu` on `PATH`. Unlike JPEG/WebP (which expand back to full RGBA8 pixels on the GPU), KTX2 stays block-compressed **inside GPU VRAM** (`4–8×` lower GPU memory per roof texture).
+
+> **Try it without downloading anything:** Run [`recipes/compare_3dtiles_compression.sh`](../recipes/compare_3dtiles_compression.sh) and [`recipes/compare_pointcloud_compression.sh`](../recipes/compare_pointcloud_compression.sh) to see exact byte-for-byte before/after savings on your machine in seconds.
+
 ### 4.4 Orthoimagery Pyramid (`build-imagery`) + Full 3-Layer Offline Viewer
 ```bash
 # Multi-resolution orthoimagery stacking (coarser 5 m regional base + finer 20 cm city tiles)
@@ -232,6 +247,8 @@ fn main() -> anyhow::Result<()> {
         leaf_zoom: 14,
         lod_levels: 3,
         include_extra: true,
+        compression: MeshCompression::Meshopt,
+        drape_format: DrapeTextureFormat::Webp,
         field_map,
         ..Tiles3dConfig::default()
     };
@@ -291,6 +308,7 @@ fn main() -> anyhow::Result<()> {
         leaf_zoom: 16,
         lod_levels: 4,
         vertical_datum: VerticalDatumMode::Wgs84,
+        compression: MeshCompression::Meshopt,
         ..PointCloudConfig::default()
     };
 
@@ -494,9 +512,10 @@ curl -s  http://127.0.0.1:8080/tiles3d/batiments/tileset.json | jq '.asset, .geo
 ./cesium-export -i output/terrain.sqlite -o /var/www/shards \
   --to-pmtiles /var/www/shards/rgealti.pmtiles --max-shard-size 45G --no-db-copy
 
-# 3D Tiles 1.1 PMTiles v3 export (emits batiments.pmtiles + batiments_meta.sqlite + batiments.shards.json):
+# 3D Tiles 1.1 PMTiles v3 export (emits batiments.pmtiles + batiments_meta.sqlite + batiments_meta/ + batiments.shards.json):
+# Pass --unpack-meta-json when serving from static hosts (GitHub Pages, S3, R2) without a SQLite backend.
 ./cesium-export -i output/buildings_3dtiles.sqlite -o /var/www/shards \
-  --to-pmtiles /var/www/shards/batiments.pmtiles --no-db-copy
+  --to-pmtiles /var/www/shards/batiments.pmtiles --unpack-meta-json --no-db-copy
 
 # Merge per-department terrain pyramids and rebuild bottom-up overviews (z=0..17):
 ./cesium-tiler merge -i work/rgealti/parts -o work/rgealti/full.sqlite --min-zoom 0 --delete-inputs

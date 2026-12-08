@@ -4,6 +4,8 @@
 
 use super::{geodetic_up, BuildingFeature, LayerKind};
 use crate::ellipsoid::geodetic_to_ecef;
+use crate::imagery::DrapeTextureFormat;
+use crate::meshopt_codec::{encode_meshopt_triangles, encode_meshopt_vertices, MeshCompression};
 use anyhow::{anyhow, Result};
 
 #[inline]
@@ -263,7 +265,136 @@ pub(super) struct DrapeTexture {
     pub east: f64,
     pub north: f64,
     pub image_bytes: Vec<u8>,
-    pub mime_type: &'static str,
+    pub format: DrapeTextureFormat,
+}
+
+struct MeshBinBuilder {
+    bin: Vec<u8>,
+    buffer_views: Vec<serde_json::Value>,
+    fallback_bytes: usize,
+    use_meshopt: bool,
+}
+
+impl MeshBinBuilder {
+    fn new(capacity: usize, use_meshopt: bool) -> Self {
+        Self {
+            bin: Vec::with_capacity(capacity),
+            buffer_views: Vec::with_capacity(28),
+            fallback_bytes: 0,
+            use_meshopt,
+        }
+    }
+
+    fn alloc_fallback(&mut self, byte_len: usize) -> usize {
+        while !self.fallback_bytes.is_multiple_of(4) {
+            self.fallback_bytes += 1;
+        }
+        let off = self.fallback_bytes;
+        self.fallback_bytes += byte_len;
+        off
+    }
+
+    fn push_raw(&mut self, bytes: &[u8], target: Option<u32>, byte_stride: Option<u32>) -> usize {
+        while !self.bin.len().is_multiple_of(4) {
+            self.bin.push(0);
+        }
+        let off = self.bin.len();
+        self.bin.extend_from_slice(bytes);
+        let idx = self.buffer_views.len();
+        let mut bv = serde_json::json!({
+            "buffer": 0,
+            "byteOffset": off,
+            "byteLength": bytes.len()
+        });
+        if let Some(t) = target {
+            bv["target"] = serde_json::json!(t);
+        }
+        if let Some(stride) = byte_stride {
+            bv["byteStride"] = serde_json::json!(stride);
+        }
+        self.buffer_views.push(bv);
+        idx
+    }
+
+    fn push_attr(
+        &mut self,
+        raw_bytes: &[u8],
+        count: usize,
+        meshopt_stride: u32,
+        raw_stride: Option<u32>,
+    ) -> Result<usize> {
+        if !self.use_meshopt || count == 0 {
+            return Ok(self.push_raw(raw_bytes, Some(34962), raw_stride));
+        }
+        let compressed = encode_meshopt_vertices(raw_bytes, count, meshopt_stride as usize)?;
+        while !self.bin.len().is_multiple_of(4) {
+            self.bin.push(0);
+        }
+        let comp_off = self.bin.len();
+        self.bin.extend_from_slice(&compressed);
+        let fb_off = self.alloc_fallback(raw_bytes.len());
+        let idx = self.buffer_views.len();
+        self.buffer_views.push(serde_json::json!({
+            "buffer": 1,
+            "byteOffset": fb_off,
+            "byteLength": raw_bytes.len(),
+            "byteStride": meshopt_stride,
+            "target": 34962,
+            "extensions": {
+                "EXT_meshopt_compression": {
+                    "buffer": 0,
+                    "byteOffset": comp_off,
+                    "byteLength": compressed.len(),
+                    "byteStride": meshopt_stride,
+                    "count": count,
+                    "mode": "ATTRIBUTES"
+                }
+            }
+        }));
+        Ok(idx)
+    }
+
+    fn push_indices(&mut self, indices: &[u32], positions_len: usize) -> Result<(usize, u32)> {
+        let (raw_bytes, comp_type) = pack_indices_bytes(indices, positions_len);
+        if !self.use_meshopt || indices.is_empty() || !indices.len().is_multiple_of(3) {
+            return Ok((self.push_raw(&raw_bytes, Some(34963), None), comp_type));
+        }
+        let idx_stride: u32 = if comp_type == 5123 { 2 } else { 4 };
+        let compressed = encode_meshopt_triangles(indices, positions_len)?;
+        while !self.bin.len().is_multiple_of(4) {
+            self.bin.push(0);
+        }
+        let comp_off = self.bin.len();
+        self.bin.extend_from_slice(&compressed);
+        let fb_off = self.alloc_fallback(raw_bytes.len());
+        let idx = self.buffer_views.len();
+        self.buffer_views.push(serde_json::json!({
+            "buffer": 1,
+            "byteOffset": fb_off,
+            "byteLength": raw_bytes.len(),
+            "target": 34963,
+            "extensions": {
+                "EXT_meshopt_compression": {
+                    "buffer": 0,
+                    "byteOffset": comp_off,
+                    "byteLength": compressed.len(),
+                    "byteStride": idx_stride,
+                    "count": indices.len(),
+                    "mode": "TRIANGLES"
+                }
+            }
+        }));
+        Ok((idx, comp_type))
+    }
+}
+
+fn pack_indices_bytes(idx_slice: &[u32], positions_len: usize) -> (Vec<u8>, u32) {
+    if positions_len <= 65_534 {
+        let u16_idx: Vec<u16> = idx_slice.iter().map(|&i| i as u16).collect();
+        (bytemuck::cast_slice(&u16_idx).to_vec(), 5123)
+    } else {
+        (bytemuck::cast_slice(idx_slice).to_vec(), 5125)
+    }
 }
 
 pub(super) struct TileMeshBuilder {
@@ -692,14 +823,20 @@ impl TileMeshBuilder {
 
     #[allow(dead_code)]
     pub(super) fn encode_glb(&self) -> Result<Vec<u8>> {
-        self.encode_glb_with_drape(None)
+        self.encode_glb_with_drape(None, MeshCompression::None)
     }
 
-    pub(super) fn encode_glb_with_drape(&self, drape: Option<&DrapeTexture>) -> Result<Vec<u8>> {
+    pub(super) fn encode_glb_with_drape(
+        &self,
+        drape: Option<&DrapeTexture>,
+        compression: MeshCompression,
+    ) -> Result<Vec<u8>> {
         let total_idx_len = self.indices.len() + self.roof_indices.len();
         if self.positions.is_empty() || total_idx_len == 0 || self.features.is_empty() {
             return Err(anyhow!("Cannot encode empty GLB mesh"));
         }
+        let quantize = compression != MeshCompression::None;
+        let use_meshopt = compression == MeshCompression::Meshopt;
         let mut pmin = [f32::INFINITY; 3];
         let mut pmax = [f32::NEG_INFINITY; 3];
         for p in &self.positions {
@@ -717,58 +854,112 @@ impl TileMeshBuilder {
             && !self.roof_indices.is_empty()
             && self.lonlats.len() == self.positions.len();
 
-        let mut bin = Vec::with_capacity(
-            self.positions.len() * 32
-                + total_idx_len * 4
-                + self.features.len() * 48
-                + drape.map_or(0, |d| d.image_bytes.len()),
-        );
-        let mut buffer_views: Vec<serde_json::Value> = Vec::with_capacity(28);
-        let mut push_bv = |bytes: &[u8], target: Option<u32>| -> usize {
-            while bin.len() % 4 != 0 {
-                bin.push(0);
+        let cap = self.positions.len() * (if quantize { 16 } else { 32 })
+            + total_idx_len * (if self.positions.len() <= 65_534 { 2 } else { 4 })
+            + self.features.len() * 48
+            + drape.map_or(0, |d| d.image_bytes.len());
+        let mut builder = MeshBinBuilder::new(cap, use_meshopt);
+        let pos_len = self.positions.len();
+
+        let (pos_accessor, nrm_accessor, node_val) = if quantize {
+            let max_span = (pmax[0] - pmin[0])
+                .max(pmax[1] - pmin[1])
+                .max(pmax[2] - pmin[2])
+                .max(1e-6);
+            let inv_span = 1.0 / max_span;
+            let mut qpos: Vec<[u16; 4]> = Vec::with_capacity(self.positions.len());
+            let mut qmin = [u16::MAX; 3];
+            let mut qmax = [0u16; 3];
+            for p in &self.positions {
+                let qx = (((p[0] - pmin[0]) * inv_span).clamp(0.0, 1.0) * 65535.0).round() as u16;
+                let qy = (((p[1] - pmin[1]) * inv_span).clamp(0.0, 1.0) * 65535.0).round() as u16;
+                let qz = (((p[2] - pmin[2]) * inv_span).clamp(0.0, 1.0) * 65535.0).round() as u16;
+                qmin[0] = qmin[0].min(qx);
+                qmin[1] = qmin[1].min(qy);
+                qmin[2] = qmin[2].min(qz);
+                qmax[0] = qmax[0].max(qx);
+                qmax[1] = qmax[1].max(qy);
+                qmax[2] = qmax[2].max(qz);
+                qpos.push([qx, qy, qz, 0]);
             }
-            let off = bin.len();
-            bin.extend_from_slice(bytes);
-            let idx = buffer_views.len();
-            let mut bv = serde_json::json!({
-                "buffer": 0,
-                "byteOffset": off,
-                "byteLength": bytes.len()
-            });
-            if let Some(t) = target {
-                bv["target"] = serde_json::json!(t);
-            }
-            buffer_views.push(bv);
-            idx
+            let bv_pos = builder.push_attr(
+                bytemuck::cast_slice(&qpos),
+                self.positions.len(),
+                8,
+                Some(8),
+            )?;
+
+            let qnrm: Vec<[i8; 4]> = self
+                .normals
+                .iter()
+                .map(|n| {
+                    [
+                        (n[0].clamp(-1.0, 1.0) * 127.0).round() as i8,
+                        (n[1].clamp(-1.0, 1.0) * 127.0).round() as i8,
+                        (n[2].clamp(-1.0, 1.0) * 127.0).round() as i8,
+                        0,
+                    ]
+                })
+                .collect();
+            let bv_nrm =
+                builder.push_attr(bytemuck::cast_slice(&qnrm), self.normals.len(), 4, Some(4))?;
+
+            (
+                serde_json::json!({
+                    "bufferView": bv_pos, "componentType": 5123, "normalized": true,
+                    "count": self.positions.len(), "type": "VEC3",
+                    "min": [qmin[0], qmin[1], qmin[2]], "max": [qmax[0], qmax[1], qmax[2]]
+                }),
+                serde_json::json!({
+                    "bufferView": bv_nrm, "componentType": 5120, "normalized": true,
+                    "count": self.normals.len(), "type": "VEC3"
+                }),
+                serde_json::json!({
+                    "mesh": 0,
+                    "translation": [pmin[0], pmin[1], pmin[2]],
+                    "scale": [max_span, max_span, max_span]
+                }),
+            )
+        } else {
+            let bv_pos = builder.push_raw(bytemuck::cast_slice(&self.positions), Some(34962), None);
+            let bv_nrm = builder.push_raw(bytemuck::cast_slice(&self.normals), Some(34962), None);
+            (
+                serde_json::json!({
+                    "bufferView": bv_pos, "componentType": 5126, "count": self.positions.len(), "type": "VEC3",
+                    "min": [pmin[0], pmin[1], pmin[2]], "max": [pmax[0], pmax[1], pmax[2]]
+                }),
+                serde_json::json!({ "bufferView": bv_nrm, "componentType": 5126, "count": self.normals.len(), "type": "VEC3" }),
+                serde_json::json!({ "mesh": 0 }),
+            )
         };
 
-        let bv_pos = push_bv(bytemuck::cast_slice(&self.positions), Some(34962));
-        let bv_nrm = push_bv(bytemuck::cast_slice(&self.normals), Some(34962));
-        let bv_col = push_bv(bytemuck::cast_slice(&self.colors), Some(34962));
+        let bv_col = builder.push_attr(
+            bytemuck::cast_slice(&self.colors),
+            self.colors.len(),
+            4,
+            None,
+        )?;
 
         // _FEATURE_ID_0 vertex attribute (UNSIGNED_SHORT when <= 65535 features, else FLOAT)
+        // Kept uncompressed in buffers[0] because u16 stride=2 is invalid for meshopt ATTRIBUTES.
         let use_u16_fid = self.features.len() <= u16::MAX as usize;
         let (bv_fid, fid_comp_type) = if use_u16_fid {
             let fids_u16: Vec<u16> = self.feature_ids.iter().map(|&id| id as u16).collect();
             (
-                push_bv(bytemuck::cast_slice(&fids_u16), Some(34962)),
+                builder.push_raw(bytemuck::cast_slice(&fids_u16), Some(34962), None),
                 5123u32,
             )
         } else {
             let fids_f32: Vec<f32> = self.feature_ids.iter().map(|&id| id as f32).collect();
             (
-                push_bv(bytemuck::cast_slice(&fids_f32), Some(34962)),
+                builder.push_raw(bytemuck::cast_slice(&fids_f32), Some(34962), None),
                 5126u32,
             )
         };
 
         let mut accessors = vec![
-            serde_json::json!({
-                "bufferView": bv_pos, "componentType": 5126, "count": self.positions.len(), "type": "VEC3",
-                "min": [pmin[0], pmin[1], pmin[2]], "max": [pmax[0], pmax[1], pmax[2]]
-            }),
-            serde_json::json!({ "bufferView": bv_nrm, "componentType": 5126, "count": self.normals.len(), "type": "VEC3" }),
+            pos_accessor,
+            nrm_accessor,
             serde_json::json!({ "bufferView": bv_col, "componentType": 5121, "normalized": true, "count": self.colors.len(), "type": "VEC4" }),
             serde_json::json!({ "bufferView": bv_fid, "componentType": fid_comp_type, "count": self.feature_ids.len(), "type": "SCALAR" }),
         ];
@@ -803,26 +994,42 @@ impl TileMeshBuilder {
             let tex = drape.unwrap();
             let inv_w = 1.0 / (tex.east - tex.west).max(1e-12);
             let inv_h = 1.0 / (tex.north - tex.south).max(1e-12);
-            let uvs: Vec<[f32; 2]> = self
-                .lonlats
-                .iter()
-                .map(|&[lon, lat]| {
-                    let u = ((lon - tex.west) * inv_w).clamp(0.0, 1.0) as f32;
-                    let v = ((tex.north - lat) * inv_h).clamp(0.0, 1.0) as f32;
-                    [u, v]
-                })
-                .collect();
-            let bv_uv = push_bv(bytemuck::cast_slice(&uvs), Some(34962));
             let acc_uv = accessors.len();
-            accessors.push(serde_json::json!({
-                "bufferView": bv_uv, "componentType": 5126, "count": uvs.len(), "type": "VEC2"
-            }));
+            if quantize {
+                let quvs: Vec<[u16; 2]> = self
+                    .lonlats
+                    .iter()
+                    .map(|&[lon, lat]| {
+                        let u = ((lon - tex.west) * inv_w).clamp(0.0, 1.0);
+                        let v = ((tex.north - lat) * inv_h).clamp(0.0, 1.0);
+                        [(u * 65535.0).round() as u16, (v * 65535.0).round() as u16]
+                    })
+                    .collect();
+                let bv_uv = builder.push_attr(bytemuck::cast_slice(&quvs), quvs.len(), 4, None)?;
+                accessors.push(serde_json::json!({
+                    "bufferView": bv_uv, "componentType": 5123, "normalized": true, "count": quvs.len(), "type": "VEC2"
+                }));
+            } else {
+                let uvs: Vec<[f32; 2]> = self
+                    .lonlats
+                    .iter()
+                    .map(|&[lon, lat]| {
+                        let u = ((lon - tex.west) * inv_w).clamp(0.0, 1.0) as f32;
+                        let v = ((tex.north - lat) * inv_h).clamp(0.0, 1.0) as f32;
+                        [u, v]
+                    })
+                    .collect();
+                let bv_uv = builder.push_raw(bytemuck::cast_slice(&uvs), Some(34962), None);
+                accessors.push(serde_json::json!({
+                    "bufferView": bv_uv, "componentType": 5126, "count": uvs.len(), "type": "VEC2"
+                }));
+            }
 
             if !self.indices.is_empty() {
-                let bv_wall_idx = push_bv(bytemuck::cast_slice(&self.indices), Some(34963));
+                let (bv_wall_idx, wall_idx_comp) = builder.push_indices(&self.indices, pos_len)?;
                 let acc_wall_idx = accessors.len();
                 accessors.push(serde_json::json!({
-                    "bufferView": bv_wall_idx, "componentType": 5125, "count": self.indices.len(), "type": "SCALAR"
+                    "bufferView": bv_wall_idx, "componentType": wall_idx_comp, "count": self.indices.len(), "type": "SCALAR"
                 }));
                 primitives.push(serde_json::json!({
                     "attributes": {
@@ -837,12 +1044,12 @@ impl TileMeshBuilder {
                 }));
             }
 
-            let bv_roof_idx = push_bv(bytemuck::cast_slice(&self.roof_indices), Some(34963));
+            let (bv_roof_idx, roof_idx_comp) = builder.push_indices(&self.roof_indices, pos_len)?;
             let acc_roof_idx = accessors.len();
             accessors.push(serde_json::json!({
-                "bufferView": bv_roof_idx, "componentType": 5125, "count": self.roof_indices.len(), "type": "SCALAR"
+                "bufferView": bv_roof_idx, "componentType": roof_idx_comp, "count": self.roof_indices.len(), "type": "SCALAR"
             }));
-            bv_img_opt = Some(push_bv(&tex.image_bytes, None));
+            bv_img_opt = Some(builder.push_raw(&tex.image_bytes, None, None));
             materials.push(serde_json::json!({
                 "pbrMetallicRoughness": {
                     "baseColorTexture": { "index": 0 },
@@ -872,10 +1079,10 @@ impl TileMeshBuilder {
                 combined = [self.indices.as_slice(), self.roof_indices.as_slice()].concat();
                 &combined
             };
-            let bv_idx = push_bv(bytemuck::cast_slice(idx_slice), Some(34963));
+            let (bv_idx, idx_comp) = builder.push_indices(idx_slice, pos_len)?;
             let acc_idx = accessors.len();
             accessors.push(serde_json::json!({
-                "bufferView": bv_idx, "componentType": 5125, "count": idx_slice.len(), "type": "SCALAR"
+                "bufferView": bv_idx, "componentType": idx_comp, "count": idx_slice.len(), "type": "SCALAR"
             }));
             primitives.push(serde_json::json!({
                 "attributes": {
@@ -902,8 +1109,8 @@ impl TileMeshBuilder {
             if raw.is_empty() {
                 raw.push(0);
             }
-            let bv_vals = push_bv(&raw, None);
-            let bv_offs = push_bv(bytemuck::cast_slice(&offs), None);
+            let bv_vals = builder.push_raw(&raw, None, None);
+            let bv_offs = builder.push_raw(bytemuck::cast_slice(&offs), None, None);
             (bv_vals, bv_offs)
         };
 
@@ -920,18 +1127,53 @@ impl TileMeshBuilder {
             pack_str_col(self.features.iter().map(|f| f.year.as_str()).collect());
 
         let hauteurs: Vec<f32> = self.features.iter().map(|f| f.height_m).collect();
-        let bv_hauteur = push_bv(bytemuck::cast_slice(&hauteurs), None);
+        let bv_hauteur = builder.push_raw(bytemuck::cast_slice(&hauteurs), None, None);
         let etages: Vec<u16> = self.features.iter().map(|f| f.floors).collect();
-        let bv_etages = push_bv(bytemuck::cast_slice(&etages), None);
+        let bv_etages = builder.push_raw(bytemuck::cast_slice(&etages), None, None);
 
-        while bin.len() % 4 != 0 {
-            bin.push(0);
+        while !builder.bin.len().is_multiple_of(4) {
+            builder.bin.push(0);
         }
-        let bin_len = bin.len();
+        let bin_len = builder.bin.len();
+        let buffers = if use_meshopt {
+            serde_json::json!([
+                { "byteLength": bin_len },
+                {
+                    "byteLength": builder.fallback_bytes.max(4),
+                    "extensions": {
+                        "EXT_meshopt_compression": {
+                            "fallback": true
+                        }
+                    }
+                }
+            ])
+        } else {
+            serde_json::json!([{ "byteLength": bin_len }])
+        };
+
+        let mut extensions_used: Vec<&'static str> = Vec::with_capacity(5);
+        let mut extensions_required: Vec<&'static str> = Vec::with_capacity(3);
+        if quantize {
+            extensions_used.push("KHR_mesh_quantization");
+            extensions_required.push("KHR_mesh_quantization");
+        }
+        if use_meshopt {
+            extensions_used.push("EXT_meshopt_compression");
+            extensions_required.push("EXT_meshopt_compression");
+        }
+        if let Some(ext) = drape
+            .filter(|_| has_drape)
+            .and_then(|d| d.format.extension_name())
+        {
+            extensions_used.push(ext);
+            extensions_required.push(ext);
+        }
+        extensions_used.push("EXT_mesh_features");
+        extensions_used.push("EXT_structural_metadata");
 
         let mut json_val = serde_json::json!({
             "asset": { "version": "2.0", "generator": "cesium-tiler 3D Tiles 1.1" },
-            "extensionsUsed": ["EXT_mesh_features", "EXT_structural_metadata"],
+            "extensionsUsed": extensions_used,
             "extensions": {
                 "EXT_structural_metadata": {
                     "schema": {
@@ -970,13 +1212,20 @@ impl TileMeshBuilder {
             },
             "scene": 0,
             "scenes": [{ "nodes": [0] }],
-            "nodes": [{ "mesh": 0 }],
+            "nodes": [node_val],
             "materials": materials,
             "meshes": [{ "primitives": primitives }],
-            "buffers": [{ "byteLength": bin_len }],
-            "bufferViews": buffer_views,
+            "buffers": buffers,
+            "bufferViews": builder.buffer_views,
             "accessors": accessors
         });
+
+        if !extensions_required.is_empty() {
+            json_val.as_object_mut().unwrap().insert(
+                "extensionsRequired".to_string(),
+                serde_json::json!(extensions_required),
+            );
+        }
 
         if let (Some(bv_img), Some(tex)) = (bv_img_opt, drape) {
             let obj = json_val.as_object_mut().unwrap();
@@ -993,20 +1242,32 @@ impl TileMeshBuilder {
                 "images".to_string(),
                 serde_json::json!([{
                     "bufferView": bv_img,
-                    "mimeType": tex.mime_type
+                    "mimeType": tex.format.mime_type()
                 }]),
             );
-            obj.insert(
-                "textures".to_string(),
-                serde_json::json!([{
+            let tex_obj = match tex.format {
+                DrapeTextureFormat::Jpeg => serde_json::json!({
                     "sampler": 0,
                     "source": 0
-                }]),
-            );
+                }),
+                DrapeTextureFormat::Webp => serde_json::json!({
+                    "sampler": 0,
+                    "extensions": {
+                        "EXT_texture_webp": { "source": 0 }
+                    }
+                }),
+                DrapeTextureFormat::Ktx2 => serde_json::json!({
+                    "sampler": 0,
+                    "extensions": {
+                        "KHR_texture_basisu": { "source": 0 }
+                    }
+                }),
+            };
+            obj.insert("textures".to_string(), serde_json::json!([tex_obj]));
         }
 
         let mut json_bytes = serde_json::to_vec(&json_val)?;
-        while json_bytes.len() % 4 != 0 {
+        while !json_bytes.len().is_multiple_of(4) {
             json_bytes.push(b' ');
         }
 
@@ -1026,7 +1287,7 @@ impl TileMeshBuilder {
         // Chunk 1: BIN
         glb.extend_from_slice(&(bin_len as u32).to_le_bytes());
         glb.extend_from_slice(&0x004E4942u32.to_le_bytes()); // "BIN\0"
-        glb.extend_from_slice(&bin);
+        glb.extend_from_slice(&builder.bin);
 
         debug_assert_eq!(glb.len(), total_len);
         Ok(glb)

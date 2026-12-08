@@ -143,11 +143,15 @@ pub struct Tiles3dConfig {
     pub drape: Vec<PathBuf>,
     /// Maximum baked roof texture dimension (width/height in pixels) per `.glb` tile (default `1024`).
     pub drape_max_size: usize,
-    /// JPEG quality `1..=100` for baked roof textures (default `78`).
+    /// Texture quality `1..=100` for baked roof textures (default `78`).
     pub drape_quality: u8,
+    /// Texture format embedded in draped `.glb` roofs (`jpeg`, `webp`, or `ktx2`).
+    pub drape_format: crate::imagery::DrapeTextureFormat,
     pub vertical_shift: f64,
     /// Gzip-compress `.glb` tiles (default: true for SQLite / Apache / Nginx).
     pub gzip: bool,
+    /// Geometry compression mode (`none`, `quantize`, or `meshopt`; default: `quantize`).
+    pub compression: crate::meshopt_codec::MeshCompression,
     /// Include secondary 3D layers (towers/pylons, bridges/dams, sports pitches) when scanning directories.
     pub include_extra: bool,
     /// Configurable OGR attribute name aliases (defaults to OSM / Overture / generic / European schemas).
@@ -171,8 +175,10 @@ impl Default for Tiles3dConfig {
             drape: Vec::new(),
             drape_max_size: 1024,
             drape_quality: 78,
+            drape_format: crate::imagery::DrapeTextureFormat::Jpeg,
             vertical_shift: 0.0,
             gzip: true,
+            compression: crate::meshopt_codec::MeshCompression::Quantize,
             include_extra: true,
             field_map: VectorFieldMap::default(),
             workers: None,
@@ -894,6 +900,31 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
 
     let dem_sampler = cfg.dem.as_deref().map(DemSampler::open).transpose()?;
 
+    let drape_mosaic = if !cfg.drape.is_empty() {
+        if cfg.drape_format == crate::imagery::DrapeTextureFormat::Ktx2
+            && !crate::imagery::is_ktx2_encoder_available()
+        {
+            return Err(anyhow!(
+                "KTX2 draping requested (--drape-format ktx2) but neither 'toktx' nor 'basisu' was found on PATH"
+            ));
+        }
+        let (zones, res_m) = crate::imagery::open_drape_mosaic(&cfg.drape, &pool)?;
+        log::info!(
+            "3D Tiles roof draping enabled: {} imagery zone(s), ~{:.2} m/px native, format={:?}, max_size={} px, q={}",
+            zones.len(),
+            res_m,
+            cfg.drape_format,
+            cfg.drape_max_size,
+            cfg.drape_quality
+        );
+        Some((zones, res_m))
+    } else {
+        None
+    };
+    let drape_enabled = drape_mosaic.is_some();
+    let drape_max_size = cfg.drape_max_size.max(64);
+    let drape_quality = cfg.drape_quality.clamp(1, 100);
+
     let mut progress = ProgressReporter::new(t0);
     for (mi, &mc) in macro_cells.iter().enumerate() {
         mc_buildings.clear();
@@ -921,23 +952,6 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
             tile_buckets.entry(coord).or_default().push(idx);
         }
         let bucket_vec: Vec<(TileCoord, Vec<usize>)> = tile_buckets.into_iter().collect();
-
-        let drape_mosaic = if !cfg.drape.is_empty() {
-            let (zones, res_m) = crate::imagery::open_drape_mosaic(&cfg.drape, &pool)?;
-            log::info!(
-                "3D Tiles roof draping enabled: {} imagery zone(s), ~{:.2} m/px native, max_size={} px, q={}",
-                zones.len(),
-                res_m,
-                cfg.drape_max_size,
-                cfg.drape_quality
-            );
-            Some((zones, res_m))
-        } else {
-            None
-        };
-        let drape_enabled = drape_mosaic.is_some();
-        let drape_max_size = cfg.drape_max_size.max(64);
-        let drape_quality = cfg.drape_quality.clamp(1, 100);
 
         let encoded_tiles: Vec<EncodedTileInfo> = pool.install(|| {
             bucket_vec
@@ -1019,11 +1033,11 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                                     .ok()
                                     .flatten()
                                     .and_then(|rgba| {
-                                        crate::imagery::encode_rgba_rect(
+                                        crate::imagery::encode_drape_texture(
                                             &rgba,
                                             tex_w,
                                             tex_h,
-                                            crate::imagery::ImageryTileFormat::Jpeg,
+                                            cfg.drape_format,
                                             drape_quality,
                                         )
                                         .ok()
@@ -1034,7 +1048,7 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                                         east: e,
                                         north: n,
                                         image_bytes,
-                                        mime_type: "image/jpeg",
+                                        format: cfg.drape_format,
                                     })
                             } else {
                                 None
@@ -1043,7 +1057,9 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                             None
                         };
 
-                        let raw_glb = builder.encode_glb_with_drape(drape_tex.as_ref()).ok()?;
+                        let raw_glb = builder
+                            .encode_glb_with_drape(drape_tex.as_ref(), cfg.compression)
+                            .ok()?;
                         let payload = if cfg.gzip {
                             gzip_compress(&raw_glb, DEFAULT_GZIP_LEVEL).ok()?
                         } else {

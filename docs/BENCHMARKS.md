@@ -74,9 +74,13 @@ Reproducible via [`recipes/build_pmtiles_dept_demo.sh`](../recipes/build_pmtiles
 
 | Variant (`build3dtiles` + `cesium-export --to-pmtiles --max-shard-size 90M`) | Zoom & LODs | Tiles | Build Time | Export Time | PMTiles Output | Total Demo Size *(with 33 MiB terrain + 348 MiB imagery)* |
 |---|---|---:|---:|---:|---|---:|
-| **`style`** (`COLOR_0` + `_FEATURE_ID_0`) | `z = 12..14` (`3` LODs) | `638` | **5.55 s** | **0.27 s** | **274 MiB** (`4` shards + `88 KiB` meta) | **~655 MiB** *(fits GitHub Pages `<= 1 GiB`)* |
-| **`fine`** (finer tiles for client draping) | `z = 16..17` (`2` LODs) | `27,883` | **7.38 s** | **0.60 s** | **325 MiB** (`6` shards + `3.1 MiB` meta) | **~706 MiB** *(fits GitHub Pages `<= 1 GiB`)* |
-| **`drape`** (`--drape` 15 cm roof JPEG, `max=1024 px`, `q=78`) | `z = 12..14` (`3` LODs) | `638` | **37.19 s** | **0.34 s** | **343 MiB** (`4` shards + `88 KiB` meta) | **~724 MiB** *(fits GitHub Pages `<= 1 GiB`)* |
+| **`style` + `--compression meshopt`** (`EXT_meshopt_compression` + `KHR_mesh_quantization`) | `z = 12..14` (`3` LODs) | `638` | **4.92 s** | **0.20 s** | **141 MiB** (`2` shards `71M + 70M` + `88 KiB` meta, `--unpack-meta-json`) | **~522 MiB** *(fits GitHub Pages `<= 1 GiB`, **-48.5%** vs `--no-quantize`)* |
+| **`style` + `--quantize`** *(default, `KHR_mesh_quantization` + `u16`)* | `z = 12..14` (`3` LODs) | `638` | **~6 s** *(build + export)* | — | **169 MiB** (`2` shards `85M + 84M` + `88 KiB` meta) | **~547 MiB** *(fits GitHub Pages `<= 1 GiB`, **-38.3%** vs `--no-quantize`)* |
+| **`style` + `--no-quantize`** (`f32` + `u32` baseline, `COLOR_0` + `_FEATURE_ID_0`) | `z = 12..14` (`3` LODs) | `638` | **5.55 s** | **0.27 s** | **274 MiB** (`4` shards + `88 KiB` meta) | **~655 MiB** *(fits GitHub Pages `<= 1 GiB`)* |
+| **`fine`** (finer tiles for client draping, `--no-quantize` baseline) | `z = 16..17` (`2` LODs) | `27,883` | **7.38 s** | **0.60 s** | **325 MiB** (`6` shards + `3.1 MiB` meta) | **~706 MiB** *(fits GitHub Pages `<= 1 GiB`)* |
+| **`drape`** (`--drape` 15 cm roof JPEG, `max=1024 px`, `q=78`, `--no-quantize` baseline) | `z = 12..14` (`3` LODs) | `638` | **37.19 s** | **0.34 s** | **343 MiB** (`4` shards + `88 KiB` meta) | **~724 MiB** *(fits GitHub Pages `<= 1 GiB`)* |
 
-- All 20 generated `.pmtiles` archives (`terrain_1m_z18.pmtiles`, `imagery_15cm_z18_p0..p4`, and all 3 `buildings_3dtiles*` variants) passed `pmtiles verify`.
-- Baking `15 cm` roof textures directly into `.glb` (`--drape`) adds only **+69 MiB** (`+25%`) over untextured `COLOR_0` buildings and **+31.6 s** for full `D075` (including JP2 mosaic indexing and JPEG encoding).
+- **`KHR_mesh_quantization` + `u16` index packing (default in `v0.4.0`):** Cuts Paris `D075` 3D Tiles PMTiles from **274 MiB (`4` shards)** down to **169 MiB (`2` shards, `-38.3%`)** at zero extra build time (`~6 s` total for 564,633 buildings), bringing the entire Paris demo (`terrain 1m z=18` + `ortho 15cm z=18` + `3D buildings`) to **547 MiB** (~480 MiB below GitHub Pages' 1 GiB limit).
+- **`EXT_meshopt_compression` (`--compression meshopt` / `--meshopt`):** Applies meshopt vertex codec v0 (`ATTRIBUTES`) and triangle index codec v1 (`TRIANGLES`) on top of quantized attributes, reducing Paris `D075` 3D Tiles PMTiles further to **141 MiB** (`71M + 70M`, `-48.5%` vs `--no-quantize` and `-16.6%` vs `--quantize`) in **4.92 s** build + **0.20 s** export (`--unpack-meta-json`).
+- All generated `.pmtiles` archives passed `pmtiles verify`.
+- Baking `15 cm` roof textures directly into `.glb` (`--drape`, `--no-quantize` baseline) adds **+69 MiB** (`+25%`) over untextured `COLOR_0` buildings and **+31.6 s** for full `D075` (including JP2 mosaic indexing and JPEG encoding).

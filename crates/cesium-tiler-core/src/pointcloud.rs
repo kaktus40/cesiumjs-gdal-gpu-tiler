@@ -46,6 +46,7 @@ pub struct PointCloudConfig {
     pub geoid_grid: Option<PathBuf>,
     pub vertical_shift: f64,
     pub gzip: bool,
+    pub compression: crate::meshopt_codec::MeshCompression,
     pub workers: Option<usize>,
 }
 
@@ -63,6 +64,7 @@ impl Default for PointCloudConfig {
             geoid_grid: None,
             vertical_shift: 0.0,
             gzip: true,
+            compression: crate::meshopt_codec::MeshCompression::Quantize,
             workers: None,
         }
     }
@@ -476,15 +478,23 @@ fn lon_lat_to_tile_xy(lon: f64, lat: f64, z: u8) -> (u32, u32) {
     (tx, ty)
 }
 
-fn encode_pointcloud_glb(pts: &[LasPoint], center_ecef: [f64; 3]) -> Result<Vec<u8>> {
+fn encode_pointcloud_glb(
+    pts: &[LasPoint],
+    center_ecef: [f64; 3],
+    compression: crate::meshopt_codec::MeshCompression,
+) -> Result<Vec<u8>> {
+    use crate::meshopt_codec::{encode_meshopt_vertices, MeshCompression};
+
     let n = pts.len();
-    let mut bin: Vec<u8> = Vec::with_capacity(n * 20);
+    let quantize = compression != MeshCompression::None;
+    let use_meshopt = compression == MeshCompression::Meshopt;
+    let mut bin: Vec<u8> = Vec::with_capacity(n * if quantize { 16 } else { 20 });
+    let mut fallback_bytes = 0usize;
 
     let mut pmin = [f32::INFINITY; 3];
     let mut pmax = [f32::NEG_INFINITY; 3];
+    let mut local_pos: Vec<[f32; 3]> = Vec::with_capacity(n);
 
-    // BufferView 0: POSITION (VEC3 f32, glTF Y-up relative to center_ecef)
-    let off_pos = 0usize;
     for p in pts {
         let [ex, ey, ez] = geodetic_to_ecef(p.lon, p.lat, p.z_m);
         let gx = (ex - center_ecef[0]) as f32;
@@ -496,18 +506,124 @@ fn encode_pointcloud_glb(pts: &[LasPoint], center_ecef: [f64; 3]) -> Result<Vec<
         pmax[0] = pmax[0].max(gx);
         pmax[1] = pmax[1].max(gy);
         pmax[2] = pmax[2].max(gz);
-        bin.extend_from_slice(&gx.to_le_bytes());
-        bin.extend_from_slice(&gy.to_le_bytes());
-        bin.extend_from_slice(&gz.to_le_bytes());
+        local_pos.push([gx, gy, gz]);
     }
-    let len_pos = bin.len() - off_pos;
+
+    // BufferView 0: POSITION (KHR_mesh_quantization u16x4 normalized or VEC3 f32)
+    let (pos_bv_val, pos_acc_val, node_val) = if quantize {
+        let max_span = (pmax[0] - pmin[0])
+            .max(pmax[1] - pmin[1])
+            .max(pmax[2] - pmin[2])
+            .max(1e-6);
+        let inv_span = 1.0 / max_span;
+        let mut qmin = [u16::MAX; 3];
+        let mut qmax = [0u16; 3];
+        let mut qpos_bytes = Vec::with_capacity(n * 8);
+        for &[gx, gy, gz] in &local_pos {
+            let qx = (((gx - pmin[0]) * inv_span).clamp(0.0, 1.0) * 65535.0).round() as u16;
+            let qy = (((gy - pmin[1]) * inv_span).clamp(0.0, 1.0) * 65535.0).round() as u16;
+            let qz = (((gz - pmin[2]) * inv_span).clamp(0.0, 1.0) * 65535.0).round() as u16;
+            qmin[0] = qmin[0].min(qx);
+            qmin[1] = qmin[1].min(qy);
+            qmin[2] = qmin[2].min(qz);
+            qmax[0] = qmax[0].max(qx);
+            qmax[1] = qmax[1].max(qy);
+            qmax[2] = qmax[2].max(qz);
+            qpos_bytes.extend_from_slice(&qx.to_le_bytes());
+            qpos_bytes.extend_from_slice(&qy.to_le_bytes());
+            qpos_bytes.extend_from_slice(&qz.to_le_bytes());
+            qpos_bytes.extend_from_slice(&0u16.to_le_bytes());
+        }
+        let pos_bv = if use_meshopt && n > 0 {
+            let compressed = encode_meshopt_vertices(&qpos_bytes, n, 8)?;
+            let comp_off = bin.len();
+            bin.extend_from_slice(&compressed);
+            while !bin.len().is_multiple_of(4) {
+                bin.push(0);
+            }
+            let fb_off = fallback_bytes;
+            fallback_bytes += qpos_bytes.len();
+            json!({
+                "buffer": 1,
+                "byteOffset": fb_off,
+                "byteLength": qpos_bytes.len(),
+                "byteStride": 8,
+                "target": 34962,
+                "extensions": {
+                    "EXT_meshopt_compression": {
+                        "buffer": 0,
+                        "byteOffset": comp_off,
+                        "byteLength": compressed.len(),
+                        "byteStride": 8,
+                        "count": n,
+                        "mode": "ATTRIBUTES"
+                    }
+                }
+            })
+        } else {
+            let off_pos = bin.len();
+            bin.extend_from_slice(&qpos_bytes);
+            json!({ "buffer": 0, "byteOffset": off_pos, "byteLength": qpos_bytes.len(), "target": 34962, "byteStride": 8 })
+        };
+        (
+            pos_bv,
+            json!({ "bufferView": 0, "componentType": 5123, "normalized": true, "count": n, "type": "VEC3", "min": qmin, "max": qmax }),
+            json!({ "mesh": 0, "translation": pmin, "scale": [max_span, max_span, max_span] }),
+        )
+    } else {
+        let off_pos = bin.len();
+        for &[gx, gy, gz] in &local_pos {
+            bin.extend_from_slice(&gx.to_le_bytes());
+            bin.extend_from_slice(&gy.to_le_bytes());
+            bin.extend_from_slice(&gz.to_le_bytes());
+        }
+        let len_pos = bin.len() - off_pos;
+        (
+            json!({ "buffer": 0, "byteOffset": off_pos, "byteLength": len_pos, "target": 34962 }),
+            json!({ "bufferView": 0, "componentType": 5126, "count": n, "type": "VEC3", "min": pmin, "max": pmax }),
+            json!({ "mesh": 0 }),
+        )
+    };
 
     // BufferView 1: COLOR_0 (VEC4 u8 normalized)
-    let off_col = bin.len();
+    let mut col_bytes = Vec::with_capacity(n * 4);
     for p in pts {
-        bin.extend_from_slice(&[p.rgb[0], p.rgb[1], p.rgb[2], 255]);
+        col_bytes.extend_from_slice(&[p.rgb[0], p.rgb[1], p.rgb[2], 255]);
     }
-    let len_col = bin.len() - off_col;
+    let col_bv_val = if use_meshopt && n > 0 {
+        let compressed = encode_meshopt_vertices(&col_bytes, n, 4)?;
+        let comp_off = bin.len();
+        bin.extend_from_slice(&compressed);
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        while !fallback_bytes.is_multiple_of(4) {
+            fallback_bytes += 1;
+        }
+        let fb_off = fallback_bytes;
+        fallback_bytes += col_bytes.len();
+        json!({
+            "buffer": 1,
+            "byteOffset": fb_off,
+            "byteLength": col_bytes.len(),
+            "byteStride": 4,
+            "target": 34962,
+            "extensions": {
+                "EXT_meshopt_compression": {
+                    "buffer": 0,
+                    "byteOffset": comp_off,
+                    "byteLength": compressed.len(),
+                    "byteStride": 4,
+                    "count": n,
+                    "mode": "ATTRIBUTES"
+                }
+            }
+        })
+    } else {
+        let off_col = bin.len();
+        bin.extend_from_slice(&col_bytes);
+        json!({ "buffer": 0, "byteOffset": off_col, "byteLength": col_bytes.len(), "target": 34962 })
+    };
 
     // Group metadata by unique (classification, intensity_bucket) for compact EXT_structural_metadata
     let mut pair_map: HashMap<(u8, u16), u32> = HashMap::new();
@@ -561,9 +677,38 @@ fn encode_pointcloud_glb(pts: &[LasPoint], center_ecef: [f64; 3]) -> Result<Vec<
     let len_int = pairs.len() * 2;
 
     let fid_comp = if use_u16 { 5123 } else { 5125 };
-    let json_val = json!({
+    let extensions_used = if use_meshopt {
+        json!([
+            "KHR_mesh_quantization",
+            "EXT_meshopt_compression",
+            "EXT_mesh_features",
+            "EXT_structural_metadata"
+        ])
+    } else if quantize {
+        json!([
+            "KHR_mesh_quantization",
+            "EXT_mesh_features",
+            "EXT_structural_metadata"
+        ])
+    } else {
+        json!(["EXT_mesh_features", "EXT_structural_metadata"])
+    };
+    let buffers = if use_meshopt {
+        json!([
+            { "byteLength": bin.len() },
+            {
+                "byteLength": fallback_bytes.max(4),
+                "extensions": {
+                    "EXT_meshopt_compression": { "fallback": true }
+                }
+            }
+        ])
+    } else {
+        json!([{ "byteLength": bin.len() }])
+    };
+    let mut json_val = json!({
         "asset": { "version": "2.0", "generator": "cesium-tiler build-pointcloud" },
-        "extensionsUsed": ["EXT_mesh_features", "EXT_structural_metadata"],
+        "extensionsUsed": extensions_used,
         "extensions": {
             "EXT_structural_metadata": {
                 "schema": {
@@ -589,7 +734,7 @@ fn encode_pointcloud_glb(pts: &[LasPoint], center_ecef: [f64; 3]) -> Result<Vec<
         },
         "scene": 0,
         "scenes": [{ "nodes": [0] }],
-        "nodes": [{ "mesh": 0 }],
+        "nodes": [node_val],
         "meshes": [{
             "primitives": [{
                 "mode": 0,
@@ -609,20 +754,31 @@ fn encode_pointcloud_glb(pts: &[LasPoint], center_ecef: [f64; 3]) -> Result<Vec<
                 }
             }]
         }],
-        "buffers": [{ "byteLength": bin.len() }],
+        "buffers": buffers,
         "bufferViews": [
-            { "buffer": 0, "byteOffset": off_pos, "byteLength": len_pos, "target": 34962 },
-            { "buffer": 0, "byteOffset": off_col, "byteLength": len_col, "target": 34962 },
+            pos_bv_val,
+            col_bv_val,
             { "buffer": 0, "byteOffset": off_fid, "byteLength": len_fid, "target": 34962 },
             { "buffer": 0, "byteOffset": off_cls, "byteLength": len_cls },
             { "buffer": 0, "byteOffset": off_int, "byteLength": len_int }
         ],
         "accessors": [
-            { "bufferView": 0, "componentType": 5126, "count": n, "type": "VEC3", "min": pmin, "max": pmax },
+            pos_acc_val,
             { "bufferView": 1, "componentType": 5121, "normalized": true, "count": n, "type": "VEC4" },
             { "bufferView": 2, "componentType": fid_comp, "count": n, "type": "SCALAR" }
         ]
     });
+    if use_meshopt {
+        json_val.as_object_mut().unwrap().insert(
+            "extensionsRequired".to_string(),
+            json!(["KHR_mesh_quantization", "EXT_meshopt_compression"]),
+        );
+    } else if quantize {
+        json_val.as_object_mut().unwrap().insert(
+            "extensionsRequired".to_string(),
+            json!(["KHR_mesh_quantization"]),
+        );
+    }
 
     let mut json_bytes = serde_json::to_vec(&json_val)?;
     while json_bytes.len() % 4 != 0 {
@@ -960,7 +1116,7 @@ pub fn build_pointcloud_pyramid(cfg: &PointCloudConfig) -> Result<PointCloudStat
                         t_max_z = t_max_z.max(p.z_m);
                     }
                     let center = geodetic_to_ecef(clon, clat, 0.5 * (t_min_z + t_max_z));
-                    let glb = encode_pointcloud_glb(pts, center)?;
+                    let glb = encode_pointcloud_glb(pts, center, cfg.compression)?;
                     let payload = if cfg.gzip {
                         gzip_compress(&glb, 6)?
                     } else {
@@ -1118,6 +1274,17 @@ mod tests {
         assert_eq!(stats.points_total, 10);
         assert!(stats.tiles_written >= 1);
         assert!(out_db.exists());
+        let conn = Connection::open(&out_db).unwrap();
+        let glb: Vec<u8> = conn
+            .query_row("SELECT tile_data FROM tiles LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+        let used = json["extensionsUsed"].as_array().unwrap();
+        assert!(used.iter().any(|v| v == "KHR_mesh_quantization"));
+        assert_eq!(json["bufferViews"][0]["byteStride"], 8);
+        assert!(json["nodes"][0]["scale"].is_array());
+        drop(conn);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -1199,5 +1366,47 @@ mod tests {
         assert!(stats.tiles_written >= 1);
         assert!(out_db.exists());
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn pointcloud_glb_supports_meshopt_compression() {
+        let pts: Vec<LasPoint> = (0..120)
+            .map(|i| LasPoint {
+                lon: 2.35 + (i as f64) * 1e-5,
+                lat: 48.85 + ((i % 10) as f64) * 1e-5,
+                z_m: 45.0 + (i as f64) * 0.1,
+                rgb: [120, 140, (i % 255) as u8],
+                classification: 6,
+                intensity: 1000,
+            })
+            .collect();
+        let center = geodetic_to_ecef(2.3506, 48.85005, 50.0);
+        let q_glb = encode_pointcloud_glb(
+            &pts,
+            center,
+            crate::meshopt_codec::MeshCompression::Quantize,
+        )
+        .unwrap();
+        let m_glb =
+            encode_pointcloud_glb(&pts, center, crate::meshopt_codec::MeshCompression::Meshopt)
+                .unwrap();
+        assert!(
+            m_glb.len() < q_glb.len(),
+            "meshopt pointcloud GLB ({}) must be smaller than quantized ({})",
+            m_glb.len(),
+            q_glb.len()
+        );
+        let json_len = u32::from_le_bytes(m_glb[12..16].try_into().unwrap()) as usize;
+        let json: serde_json::Value = serde_json::from_slice(&m_glb[20..20 + json_len]).unwrap();
+        let req = json["extensionsRequired"].as_array().unwrap();
+        assert!(req.iter().any(|v| v == "EXT_meshopt_compression"));
+        assert_eq!(
+            json["buffers"][1]["extensions"]["EXT_meshopt_compression"]["fallback"],
+            true
+        );
+        assert_eq!(
+            json["bufferViews"][0]["extensions"]["EXT_meshopt_compression"]["mode"],
+            "ATTRIBUTES"
+        );
     }
 }

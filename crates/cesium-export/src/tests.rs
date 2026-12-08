@@ -53,6 +53,7 @@ fn standalone_export_unpacks_terrain_sqlite_and_web_configs() {
         to_postgis: None,
         to_mysql: None,
         no_db_copy: false,
+        unpack_meta_json: false,
         archive: None,
         to_pmtiles: None,
         shards: None,
@@ -118,6 +119,7 @@ fn standalone_export_unpacks_imagery_mbtiles_and_web_configs() {
         to_postgis: None,
         to_mysql: None,
         no_db_copy: false,
+        unpack_meta_json: false,
         archive: None,
         to_pmtiles: None,
         shards: None,
@@ -193,6 +195,7 @@ fn standalone_export_geocoder_keeps_sqlite_and_writes_postgis_sql() {
         to_postgis: Some(sql_path.clone()),
         to_mysql: Some(mysql_path.clone()),
         no_db_copy: false,
+        unpack_meta_json: false,
         archive: None,
         to_pmtiles: None,
         shards: None,
@@ -275,6 +278,7 @@ fn standalone_export_writes_tar_archive() {
         to_postgis: None,
         to_mysql: None,
         no_db_copy: false,
+        unpack_meta_json: false,
         archive: None,
         to_pmtiles: None,
         shards: None,
@@ -334,6 +338,7 @@ fn standalone_export_writes_pyramid_mysql_sql_dump() {
         to_postgis: None,
         to_mysql: Some(sql_path.clone()),
         no_db_copy: true,
+        unpack_meta_json: false,
         archive: None,
         to_pmtiles: None,
         shards: None,
@@ -382,6 +387,7 @@ fn standalone_tar_export_writes_pyramid_mysql_sql_dump() {
         to_postgis: None,
         to_mysql: Some(sql_path.clone()),
         no_db_copy: true,
+        unpack_meta_json: false,
         archive: None,
         to_pmtiles: None,
         shards: None,
@@ -442,6 +448,7 @@ fn standalone_tar_export_sharded_mysql_and_shards_json() {
         to_postgis: None,
         to_mysql: Some(sql_base),
         no_db_copy: true,
+        unpack_meta_json: false,
         archive: None,
         to_pmtiles: None,
         shards: Some(2),
@@ -498,6 +505,7 @@ fn standalone_tar_export_sharded_pmtiles_v3() {
         to_postgis: None,
         to_mysql: None,
         no_db_copy: true,
+        unpack_meta_json: false,
         archive: None,
         to_pmtiles: Some(pm_base),
         shards: Some(2),
@@ -566,6 +574,7 @@ fn standalone_sql_gz_export_sharded_pmtiles_v3() {
         to_postgis: None,
         to_mysql: None,
         no_db_copy: true,
+        unpack_meta_json: false,
         archive: None,
         to_pmtiles: Some(pm_base),
         shards: Some(2),
@@ -621,6 +630,7 @@ fn standalone_tar_export_3dtiles_pmtiles_writes_meta_sqlite() {
         to_postgis: None,
         to_mysql: None,
         no_db_copy: true,
+        unpack_meta_json: false,
         archive: None,
         to_pmtiles: Some(pm_path.clone()),
         shards: None,
@@ -694,6 +704,7 @@ fn standalone_tar_export_max_shard_size_auto_splits() {
         to_postgis: None,
         to_mysql: None,
         no_db_copy: true,
+        unpack_meta_json: false,
         archive: None,
         to_pmtiles: Some(pm_base),
         shards: None,
@@ -706,6 +717,90 @@ fn standalone_tar_export_max_shard_size_auto_splits() {
     assert!(manifest.contains("\"shard_count\": 2"));
     assert!(tmp.join("rgealti_p0.pmtiles").exists());
     assert!(tmp.join("rgealti_p1.pmtiles").exists());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn export_3dtiles_pmtiles_unpack_meta_json_writes_plain_files_and_manifest_keys() {
+    let tmp = std::env::temp_dir().join("cesium_export_unpack_meta_test");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let db_path = tmp.join("bati.sqlite");
+    let pm_base = tmp.join("buildings_3dtiles.pmtiles");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE subtilesets (uri TEXT PRIMARY KEY, data BLOB NOT NULL);
+         CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO metadata (name, value) VALUES (?1, ?2)",
+        rusqlite::params![
+            "tileset.json",
+            r#"{"asset":{"version":"1.1"},"root":{"content":{"uri":"sub/0.json"}}}"#
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO metadata (name, value) VALUES (?1, ?2)",
+        rusqlite::params!["format", "glb"],
+    )
+    .unwrap();
+    let gz_sub = {
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(br#"{"asset":{"version":"1.1"},"root":{"geometricError":0}}"#)
+            .unwrap();
+        enc.finish().unwrap()
+    };
+    conn.execute(
+        "INSERT INTO subtilesets (uri, data) VALUES (?1, ?2)",
+        rusqlite::params!["sub/0.json", gz_sub],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tiles (zoom_level, tile_column, tile_row, tile_data) VALUES (14, 8300, 5600, ?1)",
+        rusqlite::params![b"glTF\x02\x00\x00\x00\x0c\x00\x00\x00"],
+    )
+    .unwrap();
+    drop(conn);
+
+    let cli = Cli {
+        input: db_path,
+        output: tmp.join("unused"),
+        min_zoom: None,
+        max_zoom: None,
+        gunzip: false,
+        web_config: false,
+        workers: Some(1),
+        resume: false,
+        service: ImageryService::Tms,
+        wmts_base_url: None,
+        to_postgis: None,
+        to_mysql: None,
+        unpack_meta_json: true,
+        no_db_copy: true,
+        archive: None,
+        to_pmtiles: Some(pm_base),
+        shards: Some(2),
+        max_shard_size: None,
+    };
+    let stats = export_archive(&cli, &Arc::new(AtomicBool::new(false))).unwrap();
+    assert_eq!(stats.tiles_exported, 1);
+
+    let root_ts = std::fs::read(tmp.join("buildings_3dtiles_meta/tileset.json")).unwrap();
+    assert!(root_ts.starts_with(b"{"));
+    let sub_ts = std::fs::read(tmp.join("buildings_3dtiles_meta/sub/0.json")).unwrap();
+    assert!(sub_ts.starts_with(b"{"));
+    assert!(tmp.join("buildings_3dtiles_meta.sqlite").exists());
+
+    let manifest = std::fs::read_to_string(tmp.join("buildings_3dtiles.shards.json")).unwrap();
+    assert!(manifest.contains("\"meta_sqlite\": \"buildings_3dtiles_meta.sqlite\""));
+    assert!(manifest.contains("\"meta_dir\": \"buildings_3dtiles_meta\""));
+    assert!(manifest.contains("\"tileset_json\": \"buildings_3dtiles_meta/tileset.json\""));
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

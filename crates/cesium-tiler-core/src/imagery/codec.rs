@@ -6,10 +6,83 @@ use crate::gdal_io::ensure_gdal_registered;
 use anyhow::{anyhow, Result};
 use gdal_sys as sys;
 use std::ffi::{c_char, c_int, c_void, CString};
+use std::path::PathBuf;
+use std::process::Command;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 static VSIMEM_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Texture format embedded inside draped 3D Tiles `.glb` roofs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DrapeTextureFormat {
+    /// Core glTF 2.0 JPEG (`image/jpeg`).
+    #[default]
+    Jpeg,
+    /// `EXT_texture_webp` (`image/webp`, ~25-30% smaller than JPEG).
+    Webp,
+    /// `KHR_texture_basisu` (`image/ktx2`, GPU-compressed in VRAM via `toktx` or `basisu`).
+    Ktx2,
+}
+
+impl DrapeTextureFormat {
+    pub fn mime_type(self) -> &'static str {
+        match self {
+            Self::Jpeg => "image/jpeg",
+            Self::Webp => "image/webp",
+            Self::Ktx2 => "image/ktx2",
+        }
+    }
+
+    pub fn extension_name(self) -> Option<&'static str> {
+        match self {
+            Self::Jpeg => None,
+            Self::Webp => Some("EXT_texture_webp"),
+            Self::Ktx2 => Some("KHR_texture_basisu"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Ktx2Tool {
+    Toktx,
+    Basisu,
+}
+
+static KTX2_TOOL_PROBE: OnceLock<Option<Ktx2Tool>> = OnceLock::new();
+
+fn detect_ktx2_tool() -> Option<Ktx2Tool> {
+    *KTX2_TOOL_PROBE.get_or_init(|| {
+        if Command::new("toktx")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return Some(Ktx2Tool::Toktx);
+        }
+        if Command::new("basisu")
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return Some(Ktx2Tool::Basisu);
+        }
+        None
+    })
+}
+
+/// Returns `true` if `toktx` (Khronos KTX-Software) or `basisu` is available on `PATH`.
+pub fn is_ktx2_encoder_available() -> bool {
+    detect_ktx2_tool().is_some()
+}
+
+struct TempFileGuard(PathBuf);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
 
 /// Extract one `tile_size × tile_size` RGBA sub-tile `(tx, ty)` (TMS `ty=0` South -> bottom of top-down buffer)
 /// from a `side_tiles × side_tiles` top-down RGBA super-tile buffer.
@@ -492,6 +565,71 @@ pub(super) fn decode_rgba_tile(encoded: &[u8], ext: &str, tile_size: usize) -> R
             return Err(anyhow!("GDALDatasetRasterIO(resume decode) failed"));
         }
         Ok(out)
+    }
+}
+
+/// Encode a draped roof RGBA texture into JPEG, WebP, or KTX2 (`toktx`/`basisu`).
+pub fn encode_drape_texture(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    format: DrapeTextureFormat,
+    quality: u8,
+) -> Result<Vec<u8>> {
+    match format {
+        DrapeTextureFormat::Jpeg => {
+            encode_rgba_rect(rgba, width, height, ImageryTileFormat::Jpeg, quality)
+        }
+        DrapeTextureFormat::Webp => {
+            encode_rgba_rect(rgba, width, height, ImageryTileFormat::Webp, quality)
+        }
+        DrapeTextureFormat::Ktx2 => {
+            let tool = detect_ktx2_tool().ok_or_else(|| {
+                anyhow!(
+                    "KTX2 encoding requested (--drape-format ktx2) but neither 'toktx' (Khronos KTX-Software) nor 'basisu' was found on PATH. Install KTX-Software or use --drape-format webp / jpeg."
+                )
+            })?;
+            let png_bytes = encode_rgba_rect(rgba, width, height, ImageryTileFormat::Png, 100)?;
+            let seq = VSIMEM_SEQ.fetch_add(1, Ordering::Relaxed);
+            let pid = std::process::id();
+            let tmp_dir = std::env::temp_dir();
+            let in_png = tmp_dir.join(format!("ct_ktx2_in_{pid}_{seq}.png"));
+            let out_ktx2 = tmp_dir.join(format!("ct_ktx2_out_{pid}_{seq}.ktx2"));
+            let _guard_in = TempFileGuard(in_png.clone());
+            let _guard_out = TempFileGuard(out_ktx2.clone());
+            std::fs::write(&in_png, &png_bytes)?;
+
+            let qlevel = ((quality.clamp(1, 100) as u32 * 255) / 100).clamp(1, 255);
+            let status = match tool {
+                Ktx2Tool::Toktx => {
+                    let mut cmd = Command::new("toktx");
+                    cmd.arg("--t2").arg("--genmipmap");
+                    if quality >= 90 {
+                        cmd.arg("--encode").arg("uastc");
+                    } else {
+                        cmd.arg("--encode")
+                            .arg("etc1s")
+                            .arg("--qlevel")
+                            .arg(qlevel.to_string());
+                    }
+                    cmd.arg(&out_ktx2).arg(&in_png).output()?
+                }
+                Ktx2Tool::Basisu => Command::new("basisu")
+                    .arg("-ktx2")
+                    .arg("-mipmap")
+                    .arg("-q")
+                    .arg(qlevel.to_string())
+                    .arg("-output_file")
+                    .arg(&out_ktx2)
+                    .arg(&in_png)
+                    .output()?,
+            };
+            if !status.status.success() {
+                let stderr = String::from_utf8_lossy(&status.stderr);
+                return Err(anyhow!("KTX2 encoder failed: {}", stderr.trim()));
+            }
+            Ok(std::fs::read(&out_ktx2)?)
+        }
     }
 }
 
