@@ -396,9 +396,19 @@ pub fn build_imagery_pyramid(cfg: &ImageryConfig) -> Result<ImageryStats> {
         apply_low_priority();
     }
 
+    let jp2_drivers = crate::gdal_io::available_jp2_drivers();
+    let jp2_fallback = jp2_drivers.first().copied().unwrap_or("none");
     if crate::nvjpeg2k::is_available() {
         log::info!(
-            "NVIDIA nvJPEG2000 GPU decoder detected — accelerating native .jp2 reads on CUDA GPU (automatic fallback to GDAL JP2OpenJPEG)."
+            "NVIDIA nvJPEG2000 GPU decoder detected — accelerating native .jp2 reads on CUDA GPU (GDAL fallback priority: {}; available: [{}]).",
+            jp2_fallback,
+            jp2_drivers.join(", ")
+        );
+    } else if !jp2_drivers.is_empty() && jp2_fallback != "JP2OpenJPEG" {
+        log::info!(
+            "JPEG2000 GDAL priority driver: {} (available: [{}]).",
+            jp2_fallback,
+            jp2_drivers.join(", ")
         );
     }
 

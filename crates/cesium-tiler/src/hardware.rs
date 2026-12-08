@@ -7,8 +7,9 @@
 //!   into [`HardwareProfile`].
 
 use anyhow::{anyhow, Result};
-use cesium_tiler_core::gdal_io::gdal_version_summary;
+use cesium_tiler_core::gdal_io::{available_jp2_drivers, gdal_version_summary};
 use cesium_tiler_core::gpu::{list_adapters, AdapterSummary};
+use cesium_tiler_core::nvjpeg2k;
 use std::path::{Path, PathBuf};
 
 /// Resource allocation preset balancing maximum throughput vs workstation responsiveness.
@@ -136,6 +137,22 @@ impl HardwareProfile {
             _ => println!("  Memory (RAM) : unknown"),
         }
         println!("  GDAL         : {}", self.gdal_version);
+        let jp2_drvs = available_jp2_drivers();
+        let nv_status = if nvjpeg2k::is_available() {
+            "nvJPEG2000 (CUDA GPU)"
+        } else {
+            "nvJPEG2000 not detected"
+        };
+        if jp2_drvs.is_empty() {
+            println!("  JPEG2000     : {} | GDAL drivers: none", nv_status);
+        } else {
+            println!(
+                "  JPEG2000     : {} | GDAL priority: {} (available: {})",
+                nv_status,
+                jp2_drvs[0],
+                jp2_drvs.join(", ")
+            );
+        }
         if self.adapters.is_empty() {
             println!("  GPU adapters : none detected (CPU-only fallback will be used)");
         } else {

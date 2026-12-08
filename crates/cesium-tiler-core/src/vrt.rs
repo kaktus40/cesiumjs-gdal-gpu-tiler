@@ -140,18 +140,8 @@ pub fn infer_srs_from_path(path: &Path) -> Option<&'static str> {
 
 /// Probe embedded SRS and NoData value of one raster file quickly via GDAL.
 fn probe_file_srs_and_nodata(path: &Path) -> Result<(Option<String>, Option<f64>, f64)> {
-    ensure_gdal_registered();
-    let c_path = CString::new(
-        path.to_str()
-            .ok_or_else(|| anyhow!("Non-UTF8 path '{}'", path.display()))?,
-    )?;
-    let ds = unsafe { sys::GDALOpen(c_path.as_ptr(), sys::GDALAccess::GA_ReadOnly) };
-    if ds.is_null() {
-        return Err(anyhow!(
-            "GDALOpen failed while probing '{}'",
-            path.display()
-        ));
-    }
+    let ds = crate::gdal_io::open_raster_readonly(path)
+        .with_context(|| format!("GDALOpen failed while probing '{}'", path.display()))?;
 
     let proj_ptr = unsafe { sys::GDALGetProjectionRef(ds) };
     let embedded = if proj_ptr.is_null() {

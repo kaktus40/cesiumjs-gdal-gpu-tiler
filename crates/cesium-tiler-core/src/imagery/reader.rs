@@ -93,18 +93,7 @@ struct ProbedTileHeader {
 }
 
 fn probe_raster_header(path: &Path) -> Result<ProbedTileHeader> {
-    ensure_gdal_registered();
-    let c_path = CString::new(
-        path.to_str()
-            .ok_or_else(|| anyhow!("Non-UTF8 imagery path '{}'", path.display()))?,
-    )?;
-    let ds = unsafe { sys::GDALOpen(c_path.as_ptr(), sys::GDALAccess::GA_ReadOnly) };
-    if ds.is_null() {
-        return Err(anyhow!(
-            "GDALOpen failed while probing '{}'",
-            path.display()
-        ));
-    }
+    let ds = crate::gdal_io::open_raster_readonly(path)?;
     let width = (unsafe { sys::GDALGetRasterXSize(ds) }).max(1) as usize;
     let height = (unsafe { sys::GDALGetRasterYSize(ds) }).max(1) as usize;
     let band_count = (unsafe { sys::GDALGetRasterCount(ds) }).max(1) as usize;
@@ -430,14 +419,7 @@ impl DirectZoneReader {
             return Ok(h);
         }
         let path = &self.zone.tiles[tile_idx].path;
-        let c_path = CString::new(
-            path.to_str()
-                .ok_or_else(|| anyhow!("Non-UTF8 imagery path '{}'", path.display()))?,
-        )?;
-        let h = unsafe { sys::GDALOpen(c_path.as_ptr(), sys::GDALAccess::GA_ReadOnly) };
-        if h.is_null() {
-            return Err(anyhow!("GDALOpen failed for '{}'", path.display()));
-        }
+        let h = crate::gdal_io::open_raster_readonly(path)?;
         if self.lru.len() >= DIRECT_LRU_CAP {
             self.lru.remove(0);
         }

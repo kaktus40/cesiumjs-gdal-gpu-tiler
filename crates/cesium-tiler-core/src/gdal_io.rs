@@ -9,9 +9,23 @@ use gdal_sys as sys;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::{Arc, Once};
+use std::sync::{Arc, Once, OnceLock};
 
 static GDAL_INIT: Once = Once::new();
+static JP2_DRIVERS_CACHE: OnceLock<Vec<(&'static str, &'static CStr)>> = OnceLock::new();
+static JP2_DRIVER_NAMES_CACHE: OnceLock<Vec<&'static str>> = OnceLock::new();
+
+/// JPEG2000 GDAL drivers in descending order of performance/priority:
+/// proprietary high-speed SDKs first (`JP2KAK`, `JP2ECW`, `JP2MrSID`),
+/// then `JP2Grok`, `JP2OpenJPEG`, and legacy `JPEG2000` (JasPer).
+const JP2_DRIVER_PRIORITY: &[(&str, &CStr)] = &[
+    ("JP2KAK", c"JP2KAK"),
+    ("JP2ECW", c"JP2ECW"),
+    ("JP2MrSID", c"JP2MrSID"),
+    ("JP2Grok", c"JP2Grok"),
+    ("JP2OpenJPEG", c"JP2OpenJPEG"),
+    ("JPEG2000", c"JPEG2000"),
+];
 
 pub(crate) fn ensure_gdal_registered() {
     GDAL_INIT.call_once(|| unsafe {
@@ -86,20 +100,110 @@ pub enum VerticalDatumMode {
     Wgs84,
 }
 
+fn detected_jp2_drivers() -> &'static [(&'static str, &'static CStr)] {
+    JP2_DRIVERS_CACHE.get_or_init(|| {
+        ensure_gdal_registered();
+        let mut found = Vec::new();
+        for &(name, cname) in JP2_DRIVER_PRIORITY {
+            let drv = unsafe { sys::GDALGetDriverByName(cname.as_ptr()) };
+            if !drv.is_null() {
+                found.push((name, cname));
+            }
+        }
+        found
+    })
+}
+
+/// Return all registered GDAL JPEG2000 driver names in priority order
+/// (proprietary SDKs like `JP2KAK`/`JP2ECW`/`JP2MrSID` before `JP2Grok`/`JP2OpenJPEG`).
+pub fn available_jp2_drivers() -> &'static [&'static str] {
+    JP2_DRIVER_NAMES_CACHE.get_or_init(|| {
+        detected_jp2_drivers()
+            .iter()
+            .map(|&(name, _)| name)
+            .collect()
+    })
+}
+
+/// Return the highest-priority GDAL JPEG2000 driver available at runtime, if any.
+pub fn preferred_jp2_driver() -> Option<&'static str> {
+    available_jp2_drivers().first().copied()
+}
+
+fn is_jp2_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "jp2" | "j2k" | "jpc" | "jpx" | "j2c"
+            )
+        })
+}
+
+/// Open a raster file read-only via GDAL, prioritizing proprietary/high-speed JPEG2000
+/// drivers (`JP2KAK`, `JP2ECW`, `JP2MrSID`, `JP2Grok`, `JP2OpenJPEG`, `JPEG2000`) when
+/// opening `.jp2`/`.j2k` files (overridable via `CESIUM_JP2_DRIVER`).
+pub(crate) fn open_raster_readonly(path: &Path) -> Result<sys::GDALDatasetH> {
+    ensure_gdal_registered();
+    let path_str = path
+        .to_str()
+        .ok_or_else(|| anyhow!("Non-UTF8 path '{}'", path.display()))?;
+    let c_path = CString::new(path_str)?;
+
+    if is_jp2_path(path) {
+        const GDAL_OF_RASTER_READONLY: u32 = 0x02;
+
+        if let Ok(override_drv) = std::env::var("CESIUM_JP2_DRIVER") {
+            let trimmed = override_drv.trim();
+            if !trimmed.is_empty() {
+                if let Ok(c_drv) = CString::new(trimmed) {
+                    let allowed = [c_drv.as_ptr(), ptr::null()];
+                    let h = unsafe {
+                        sys::GDALOpenEx(
+                            c_path.as_ptr(),
+                            GDAL_OF_RASTER_READONLY,
+                            allowed.as_ptr(),
+                            ptr::null(),
+                            ptr::null(),
+                        )
+                    };
+                    if !h.is_null() {
+                        return Ok(h);
+                    }
+                }
+            }
+        }
+
+        for &(_, c_drv) in detected_jp2_drivers() {
+            let allowed = [c_drv.as_ptr(), ptr::null()];
+            let h = unsafe {
+                sys::GDALOpenEx(
+                    c_path.as_ptr(),
+                    GDAL_OF_RASTER_READONLY,
+                    allowed.as_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                )
+            };
+            if !h.is_null() {
+                return Ok(h);
+            }
+        }
+    }
+
+    let h = unsafe { sys::GDALOpen(c_path.as_ptr(), sys::GDALAccess::GA_ReadOnly) };
+    if h.is_null() {
+        return Err(anyhow!("GDALOpen failed for '{}'", path.display()));
+    }
+    Ok(h)
+}
+
 struct OwnedDataset(sys::GDALDatasetH);
 
 impl OwnedDataset {
     fn open_readonly(path: &Path) -> Result<Self> {
-        ensure_gdal_registered();
-        let path_str = path
-            .to_str()
-            .ok_or_else(|| anyhow!("Non-UTF8 path '{}'", path.display()))?;
-        let c_path = CString::new(path_str)?;
-        let h = unsafe { sys::GDALOpen(c_path.as_ptr(), sys::GDALAccess::GA_ReadOnly) };
-        if h.is_null() {
-            return Err(anyhow!("GDALOpen failed for '{}'", path.display()));
-        }
-        Ok(Self(h))
+        Ok(Self(open_raster_readonly(path)?))
     }
 }
 
