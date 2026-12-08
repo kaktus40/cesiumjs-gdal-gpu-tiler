@@ -146,7 +146,7 @@ pub(super) struct SourceTileInfo {
 }
 
 /// Spatial grid index of all source rasters sharing one native CRS (ordered coarsest -> finest).
-pub(super) struct DirectZoneMosaic {
+pub(crate) struct DirectZoneMosaic {
     pub(super) srs: String,
     pub(super) bounds_4326: GeoBounds,
     pub(super) tiles: Vec<SourceTileInfo>,
@@ -157,7 +157,7 @@ pub(super) struct DirectZoneMosaic {
 }
 
 impl DirectZoneMosaic {
-    pub(super) fn build(
+    pub(crate) fn build(
         group: &DiscoveredSrsGroup,
         rayon_pool: &rayon::ThreadPool,
     ) -> Result<Self> {
@@ -429,52 +429,53 @@ impl DirectZoneReader {
 
     /// Read an `S*tile_size × S*tile_size` RGBA buffer (top-down row order: row 0 = North!)
     /// covering `side_tiles × side_tiles` TMS tiles starting at `(base_x0, base_y0)`.
-    pub(super) fn read_supertile_rgba(
+    pub(crate) fn read_proj_rect_rgba(
         &mut self,
-        scheme: ImageryScheme,
-        z: u8,
-        base_x0: u32,
-        base_y0: u32,
-        side_tiles: usize,
-        tile_size: usize,
+        x0_p: f64,
+        y0_p: f64,
+        x1_p: f64,
+        y1_p: f64,
+        out_w: usize,
+        out_h: usize,
     ) -> Result<Option<Vec<u8>>> {
-        let (x0_p, y0_p, _, _) = scheme.tile_proj_bounds(z, base_x0, base_y0);
-        let (_, _, x1_p, y1_p) = scheme.tile_proj_bounds(
-            z,
-            base_x0 + side_tiles as u32 - 1,
-            base_y0 + side_tiles as u32 - 1,
-        );
-        let side_px = side_tiles * tile_size;
-        let dx = (x1_p - x0_p) / side_px as f64;
-        let dy = (y1_p - y0_p) / side_px as f64;
+        let out_w = out_w.max(2);
+        let out_h = out_h.max(2);
+        let dx = (x1_p - x0_p) / out_w as f64;
+        let dy = (y1_p - y0_p) / out_h as f64;
 
         // Build coarse 64-px control grid (top-down: row 0 = North = y1_p - 0.5*dy)
         const STEP: usize = 64;
-        let mut g_idx = Vec::with_capacity(side_px / STEP + 2);
-        let mut p = 0usize;
-        while p < side_px - 1 {
-            g_idx.push(p);
-            p += STEP;
-        }
-        g_idx.push(side_px - 1);
-        let cg_n = g_idx.len();
+        let build_axis_idx = |len: usize| -> Vec<usize> {
+            let mut v = Vec::with_capacity(len / STEP + 2);
+            let mut p = 0usize;
+            while p < len - 1 {
+                v.push(p);
+                p += STEP;
+            }
+            v.push(len - 1);
+            v
+        };
+        let gx_idx = build_axis_idx(out_w);
+        let gy_idx = build_axis_idx(out_h);
+        let cg_nx = gx_idx.len();
+        let cg_ny = gy_idx.len();
 
-        let mut cxs = Vec::with_capacity(cg_n * cg_n);
-        let mut cys = Vec::with_capacity(cg_n * cg_n);
-        for &py in &g_idx {
+        let mut cxs = Vec::with_capacity(cg_nx * cg_ny);
+        let mut cys = Vec::with_capacity(cg_nx * cg_ny);
+        for &py in &gy_idx {
             let y_val = y1_p - (py as f64 + 0.5) * dy;
-            for &px in &g_idx {
+            for &px in &gx_idx {
                 let x_val = x0_p + (px as f64 + 0.5) * dx;
                 cxs.push(x_val);
                 cys.push(y_val);
             }
         }
         if let Some(ref ct) = self.ct_from_scheme {
-            let mut czs = vec![0.0_f64; cg_n * cg_n];
+            let mut czs = vec![0.0_f64; cg_nx * cg_ny];
             let ok = unsafe {
                 sys::OCTTransform(
                     ct.0,
-                    (cg_n * cg_n) as c_int,
+                    (cg_nx * cg_ny) as c_int,
                     cxs.as_mut_ptr(),
                     cys.as_mut_ptr(),
                     czs.as_mut_ptr(),
@@ -489,7 +490,7 @@ impl DirectZoneReader {
         let mut max_nx = f64::NEG_INFINITY;
         let mut min_ny = f64::INFINITY;
         let mut max_ny = f64::NEG_INFINITY;
-        for i in 0..cg_n * cg_n {
+        for i in 0..cg_nx * cg_ny {
             min_nx = min_nx.min(cxs[i]);
             max_nx = max_nx.max(cxs[i]);
             min_ny = min_ny.min(cys[i]);
@@ -504,8 +505,8 @@ impl DirectZoneReader {
 
         let mut out: Option<Vec<u8>> = None;
         let mut any_opaque = false;
-        let mut cg_cols = vec![0.0_f64; cg_n * cg_n];
-        let mut cg_rows = vec![0.0_f64; cg_n * cg_n];
+        let mut cg_cols = vec![0.0_f64; cg_nx * cg_ny];
+        let mut cg_rows = vec![0.0_f64; cg_nx * cg_ny];
         let cand_len = self.cand_buf.len();
 
         for ci in 0..cand_len {
@@ -519,14 +520,14 @@ impl DirectZoneReader {
             let mut max_c = f64::NEG_INFINITY;
             let mut min_r = f64::INFINITY;
             let mut max_r = f64::NEG_INFINITY;
-            let mut cx_min = cg_n;
+            let mut cx_min = cg_nx;
             let mut cx_max = 0usize;
-            let mut cy_min = cg_n;
+            let mut cy_min = cg_ny;
             let mut cy_max = 0usize;
 
-            for gy in 0..cg_n {
-                for gx in 0..cg_n {
-                    let i = gy * cg_n + gx;
+            for gy in 0..cg_ny {
+                for gx in 0..cg_nx {
+                    let i = gy * cg_nx + gx;
                     let c = ig[0] + ig[1] * cxs[i] + ig[2] * cys[i] - 0.5;
                     let r = ig[3] + ig[4] * cxs[i] + ig[5] * cys[i] - 0.5;
                     cg_cols[i] = c;
@@ -551,14 +552,14 @@ impl DirectZoneReader {
             // Compute tight output pixel sub-rectangle covering this source tile (with 1 coarse-cell margin)
             let (px_min, px_max, py_min, py_max) = if cx_min <= cx_max && cy_min <= cy_max {
                 (
-                    g_idx[cx_min.saturating_sub(1)],
-                    g_idx[(cx_max + 1).min(cg_n - 1)],
-                    g_idx[cy_min.saturating_sub(1)],
-                    g_idx[(cy_max + 1).min(cg_n - 1)],
+                    gx_idx[cx_min.saturating_sub(1)],
+                    gx_idx[(cx_max + 1).min(cg_nx - 1)],
+                    gy_idx[cy_min.saturating_sub(1)],
+                    gy_idx[(cy_max + 1).min(cg_ny - 1)],
                 )
             } else {
                 // Source tile lies strictly inside a single 64-px coarse cell
-                (0, side_px - 1, 0, side_px - 1)
+                (0, out_w - 1, 0, out_h - 1)
             };
 
             let rx0 = ((min_c.floor() as isize) - 1).clamp(0, w - 1);
@@ -712,7 +713,7 @@ impl DirectZoneReader {
             let nodata_byte = tile.nodata.map(|v| v.round().clamp(0.0, 255.0) as u8);
             let nodata_rgb = self.nodata_rgb;
             let raw_slice: &[u8] = raw;
-            let out_buf = out.get_or_insert_with(|| vec![0u8; side_px * side_px * 4]);
+            let out_buf = out.get_or_insert_with(|| vec![0u8; out_w * out_h * 4]);
 
             if all_opaque {
                 let max_x = read_w - 1;
@@ -720,21 +721,21 @@ impl DirectZoneReader {
                 let row_stride = read_w * nb;
                 let mut cy = 0usize;
                 for py in py_min..=py_max {
-                    while cy + 2 < cg_n && py >= g_idx[cy + 1] {
+                    while cy + 2 < cg_ny && py >= gy_idx[cy + 1] {
                         cy += 1;
                     }
-                    let fy = (py - g_idx[cy]) as f64 / (g_idx[cy + 1] - g_idx[cy]).max(1) as f64;
-                    let row_a = cy * cg_n;
-                    let row_b = (cy + 1) * cg_n;
-                    let dst_row = py * side_px * 4;
+                    let fy = (py - gy_idx[cy]) as f64 / (gy_idx[cy + 1] - gy_idx[cy]).max(1) as f64;
+                    let row_a = cy * cg_nx;
+                    let row_b = (cy + 1) * cg_nx;
+                    let dst_row = py * out_w * 4;
 
                     let mut cx = 0usize;
                     for px in px_min..=px_max {
-                        while cx + 2 < cg_n && px >= g_idx[cx + 1] {
+                        while cx + 2 < cg_nx && px >= gx_idx[cx + 1] {
                             cx += 1;
                         }
                         let fx =
-                            (px - g_idx[cx]) as f64 / (g_idx[cx + 1] - g_idx[cx]).max(1) as f64;
+                            (px - gx_idx[cx]) as f64 / (gx_idx[cx + 1] - gx_idx[cx]).max(1) as f64;
 
                         let i00 = row_a + cx;
                         let i10 = row_a + cx + 1;
@@ -833,20 +834,20 @@ impl DirectZoneReader {
 
                 let mut cy = 0usize;
                 for py in py_min..=py_max {
-                    while cy + 2 < cg_n && py >= g_idx[cy + 1] {
+                    while cy + 2 < cg_ny && py >= gy_idx[cy + 1] {
                         cy += 1;
                     }
-                    let fy = (py - g_idx[cy]) as f64 / (g_idx[cy + 1] - g_idx[cy]).max(1) as f64;
-                    let row_a = cy * cg_n;
-                    let row_b = (cy + 1) * cg_n;
+                    let fy = (py - gy_idx[cy]) as f64 / (gy_idx[cy + 1] - gy_idx[cy]).max(1) as f64;
+                    let row_a = cy * cg_nx;
+                    let row_b = (cy + 1) * cg_nx;
 
                     let mut cx = 0usize;
                     for px in px_min..=px_max {
-                        while cx + 2 < cg_n && px >= g_idx[cx + 1] {
+                        while cx + 2 < cg_nx && px >= gx_idx[cx + 1] {
                             cx += 1;
                         }
                         let fx =
-                            (px - g_idx[cx]) as f64 / (g_idx[cx + 1] - g_idx[cx]).max(1) as f64;
+                            (px - gx_idx[cx]) as f64 / (gx_idx[cx + 1] - gx_idx[cx]).max(1) as f64;
 
                         let i00 = row_a + cx;
                         let i10 = row_a + cx + 1;
@@ -906,7 +907,7 @@ impl DirectZoneReader {
                         let sb = (b_sum / a_sum).clamp(0.0, 255.0);
                         let sa = a_sum.clamp(0.0, 255.0);
 
-                        let dst = (py * side_px + px) * 4;
+                        let dst = (py * out_w + px) * 4;
                         let da = out_buf[dst + 3] as f32;
                         if da <= 0.5 || sa >= 254.5 {
                             out_buf[dst] = sr.round() as u8;
@@ -946,14 +947,14 @@ impl DirectZoneReader {
     }
 }
 
-pub(super) struct MultiZoneDirectReader {
+pub(crate) struct MultiZoneDirectReader {
     zones: Vec<(Arc<DirectZoneMosaic>, Option<DirectZoneReader>)>,
     scheme: ImageryScheme,
     nodata_rgb: Option<[u8; 3]>,
 }
 
 impl MultiZoneDirectReader {
-    pub(super) fn new(
+    pub(crate) fn new(
         zones: &[Arc<DirectZoneMosaic>],
         scheme: ImageryScheme,
         nodata_rgb: Option<[u8; 3]>,
@@ -963,6 +964,19 @@ impl MultiZoneDirectReader {
             scheme,
             nodata_rgb,
         }
+    }
+
+    pub(crate) fn read_geodetic_bbox_rgba(
+        &mut self,
+        west: f64,
+        south: f64,
+        east: f64,
+        north: f64,
+        out_w: usize,
+        out_h: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let query = GeoBounds::new(west, south, east, north);
+        self.read_proj_rect_rgba(query, [west, south, east, north], out_w, out_h)
     }
 
     pub(super) fn read_supertile_rgba(
@@ -980,7 +994,24 @@ impl MultiZoneDirectReader {
             base_y0 + side_tiles as u32 - 1,
         );
         let query = GeoBounds::new(b0.west, b0.south, b1.east, b1.north);
+        let (x0_p, y0_p, _, _) = self.scheme.tile_proj_bounds(z, base_x0, base_y0);
+        let (_, _, x1_p, y1_p) = self.scheme.tile_proj_bounds(
+            z,
+            base_x0 + side_tiles as u32 - 1,
+            base_y0 + side_tiles as u32 - 1,
+        );
+        let side_px = side_tiles * tile_size;
+        self.read_proj_rect_rgba(query, [x0_p, y0_p, x1_p, y1_p], side_px, side_px)
+    }
 
+    fn read_proj_rect_rgba(
+        &mut self,
+        query: GeoBounds,
+        rect: [f64; 4],
+        out_w: usize,
+        out_h: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        let [x0_p, y0_p, x1_p, y1_p] = rect;
         let mut merged: Option<Vec<u8>> = None;
         for (zone, slot) in &mut self.zones {
             if !zone.bounds_4326.intersects(&query) {
@@ -994,9 +1025,7 @@ impl MultiZoneDirectReader {
                 )?);
             }
             let rdr = slot.as_mut().unwrap();
-            if let Some(rgba) =
-                rdr.read_supertile_rgba(self.scheme, z, base_x0, base_y0, side_tiles, tile_size)?
-            {
+            if let Some(rgba) = rdr.read_proj_rect_rgba(x0_p, y0_p, x1_p, y1_p, out_w, out_h)? {
                 match &mut merged {
                     None => merged = Some(rgba),
                     Some(acc) => {

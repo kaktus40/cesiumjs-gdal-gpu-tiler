@@ -317,6 +317,15 @@ enum Commands {
         /// Optional DEM source used to drape 2D layers (GDAL raster/VRT, or quantized-mesh .sqlite/.mbtiles terrain pyramid)
         #[arg(long)]
         dem: Option<PathBuf>,
+        /// Optional orthoimagery files or directories to bake onto building roofs (TEXCOORD_0 + JPEG)
+        #[arg(long = "drape")]
+        drape: Vec<PathBuf>,
+        /// Maximum baked roof texture dimension (pixels) per .glb tile (default: 1024)
+        #[arg(long, default_value_t = 1024)]
+        drape_max_size: usize,
+        /// JPEG quality (1..=100) for baked roof textures (default: 78)
+        #[arg(long, default_value_t = 78)]
+        drape_quality: u8,
         /// Parallel worker threads (default: nb_cores - 2)
         #[arg(long)]
         workers: Option<usize>,
@@ -796,6 +805,9 @@ fn main() -> Result<()> {
             buildings_only,
             include_extra,
             dem,
+            drape,
+            drape_max_size,
+            drape_quality,
             workers,
         } => {
             let file_cfg = load_effective_config(cli.config.as_deref(), cli.no_config)?;
@@ -838,6 +850,9 @@ fn main() -> Result<()> {
                 apply_wgs84_geoid: apply_wgs84,
                 geoid_grid: eff_geoid,
                 dem,
+                drape,
+                drape_max_size,
+                drape_quality,
                 vertical_shift: vertical_shift.unwrap_or(file_cfg.tiles3d_vertical_shift),
                 gzip: eff_gzip,
                 include_extra: !eff_buildings_only,

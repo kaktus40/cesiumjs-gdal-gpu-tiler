@@ -257,27 +257,46 @@ struct FeatureMeta {
     year: String,
 }
 
+pub(super) struct DrapeTexture {
+    pub west: f64,
+    pub south: f64,
+    pub east: f64,
+    pub north: f64,
+    pub image_bytes: Vec<u8>,
+    pub mime_type: &'static str,
+}
+
 pub(super) struct TileMeshBuilder {
     center_ecef: [f64; 3],
+    track_uvs: bool,
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     colors: Vec<[u8; 4]>,
     feature_ids: Vec<u32>,
+    lonlats: Vec<[f64; 2]>,
     pub(super) indices: Vec<u32>,
+    pub(super) roof_indices: Vec<u32>,
     features: Vec<FeatureMeta>,
 }
 
 impl TileMeshBuilder {
-    pub(super) fn new(center_ecef: [f64; 3]) -> Self {
+    pub(super) fn new(center_ecef: [f64; 3], track_uvs: bool) -> Self {
         Self {
             center_ecef,
+            track_uvs,
             positions: Vec::new(),
             normals: Vec::new(),
             colors: Vec::new(),
             feature_ids: Vec::new(),
+            lonlats: Vec::new(),
             indices: Vec::new(),
+            roof_indices: Vec::new(),
             features: Vec::new(),
         }
+    }
+
+    pub(super) fn tri_count(&self) -> u64 {
+        ((self.indices.len() + self.roof_indices.len()) / 3) as u64
     }
 
     #[inline]
@@ -295,7 +314,40 @@ impl TileMeshBuilder {
     }
 
     #[inline]
-    fn push_tri_flat(&mut self, a: [f64; 3], b: [f64; 3], c: [f64; 3], rgba: [u8; 4], fid: u32) {
+    fn push_roof_tri(
+        &mut self,
+        a_llz: (f64, f64, f64),
+        b_llz: (f64, f64, f64),
+        c_llz: (f64, f64, f64),
+        rgba: [u8; 4],
+        fid: u32,
+    ) {
+        let a = geodetic_to_ecef(a_llz.0, a_llz.1, a_llz.2);
+        let b = geodetic_to_ecef(b_llz.0, b_llz.1, b_llz.2);
+        let c = geodetic_to_ecef(c_llz.0, c_llz.1, c_llz.2);
+        self.push_tri_inner(
+            a,
+            b,
+            c,
+            [[a_llz.0, a_llz.1], [b_llz.0, b_llz.1], [c_llz.0, c_llz.1]],
+            rgba,
+            fid,
+            true,
+        );
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn push_tri_inner(
+        &mut self,
+        a: [f64; 3],
+        b: [f64; 3],
+        c: [f64; 3],
+        lls: [[f64; 2]; 3],
+        rgba: [u8; 4],
+        fid: u32,
+        is_roof: bool,
+    ) {
         let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
         let nx = e1[1] * e2[2] - e1[2] * e2[1];
@@ -307,13 +359,21 @@ impl TileMeshBuilder {
         }
         let n_gltf = Self::ecef_to_gltf_norm([nx / len, ny / len, nz / len]);
         let base = self.positions.len() as u32;
-        for p in [a, b, c] {
+        for (i, p) in [a, b, c].into_iter().enumerate() {
             self.positions.push(self.ecef_to_gltf_pos(p));
             self.normals.push(n_gltf);
             self.colors.push(rgba);
             self.feature_ids.push(fid);
+            if self.track_uvs {
+                self.lonlats.push(lls[i]);
+            }
         }
-        self.indices.extend_from_slice(&[base, base + 1, base + 2]);
+        let dst = if is_roof && self.track_uvs {
+            &mut self.roof_indices
+        } else {
+            &mut self.indices
+        };
+        dst.extend_from_slice(&[base, base + 1, base + 2]);
     }
 
     #[inline]
@@ -326,6 +386,58 @@ impl TileMeshBuilder {
         rgba: [u8; 4],
         fid: u32,
     ) {
+        self.push_quad_inner(p0, p1, p2, p3, [[0.0, 0.0]; 4], rgba, fid, false);
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn push_roof_quad(
+        &mut self,
+        ll0: (f64, f64),
+        z0: f64,
+        ll1: (f64, f64),
+        z1: f64,
+        ll2: (f64, f64),
+        z2: f64,
+        ll3: (f64, f64),
+        z3: f64,
+        rgba: [u8; 4],
+        fid: u32,
+    ) {
+        let p0 = geodetic_to_ecef(ll0.0, ll0.1, z0);
+        let p1 = geodetic_to_ecef(ll1.0, ll1.1, z1);
+        let p2 = geodetic_to_ecef(ll2.0, ll2.1, z2);
+        let p3 = geodetic_to_ecef(ll3.0, ll3.1, z3);
+        self.push_quad_inner(
+            p0,
+            p1,
+            p2,
+            p3,
+            [
+                [ll0.0, ll0.1],
+                [ll1.0, ll1.1],
+                [ll2.0, ll2.1],
+                [ll3.0, ll3.1],
+            ],
+            rgba,
+            fid,
+            true,
+        );
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn push_quad_inner(
+        &mut self,
+        p0: [f64; 3],
+        p1: [f64; 3],
+        p2: [f64; 3],
+        p3: [f64; 3],
+        lls: [[f64; 2]; 4],
+        rgba: [u8; 4],
+        fid: u32,
+        is_roof: bool,
+    ) {
         let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
         let e2 = [p3[0] - p0[0], p3[1] - p0[1], p3[2] - p0[2]];
         let nx = e1[1] * e2[2] - e1[2] * e2[1];
@@ -337,14 +449,21 @@ impl TileMeshBuilder {
         }
         let n_gltf = Self::ecef_to_gltf_norm([nx / len, ny / len, nz / len]);
         let base = self.positions.len() as u32;
-        for p in [p0, p1, p2, p3] {
+        for (i, p) in [p0, p1, p2, p3].into_iter().enumerate() {
             self.positions.push(self.ecef_to_gltf_pos(p));
             self.normals.push(n_gltf);
             self.colors.push(rgba);
             self.feature_ids.push(fid);
+            if self.track_uvs {
+                self.lonlats.push(lls[i]);
+            }
         }
-        self.indices
-            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        let dst = if is_roof && self.track_uvs {
+            &mut self.roof_indices
+        } else {
+            &mut self.indices
+        };
+        dst.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
     /// Emit a crisp 3D tapered lattice steel pylon with two horizontal cross-arms.
@@ -447,23 +566,50 @@ impl TileMeshBuilder {
             m_w.1 + 0.85 * (m_e.1 - m_w.1),
         );
 
-        let p0 = geodetic_to_ecef(q[0].0, q[0].1, b.z_eaves);
-        let p1 = geodetic_to_ecef(q[1].0, q[1].1, b.z_eaves);
-        let p2 = geodetic_to_ecef(q[2].0, q[2].1, b.z_eaves);
-        let p3 = geodetic_to_ecef(q[3].0, q[3].1, b.z_eaves);
-        let r0 = geodetic_to_ecef(r0_ll.0, r0_ll.1, b.z_top);
-        let r1 = geodetic_to_ecef(r1_ll.0, r1_ll.1, b.z_top);
-
         // 2 main sloped faces + 2 hipped end triangles
-        self.push_quad_flat(p0, p1, r1, r0, b.roof_rgba, fid);
-        self.push_tri_flat(p1, p2, r1, b.roof_rgba, fid);
-        self.push_quad_flat(p2, p3, r0, r1, b.roof_rgba, fid);
-        self.push_tri_flat(p3, p0, r0, b.roof_rgba, fid);
+        self.push_roof_quad(
+            q[0],
+            b.z_eaves,
+            q[1],
+            b.z_eaves,
+            r1_ll,
+            b.z_top,
+            r0_ll,
+            b.z_top,
+            b.roof_rgba,
+            fid,
+        );
+        self.push_roof_tri(
+            (q[1].0, q[1].1, b.z_eaves),
+            (q[2].0, q[2].1, b.z_eaves),
+            (r1_ll.0, r1_ll.1, b.z_top),
+            b.roof_rgba,
+            fid,
+        );
+        self.push_roof_quad(
+            q[2],
+            b.z_eaves,
+            q[3],
+            b.z_eaves,
+            r0_ll,
+            b.z_top,
+            r1_ll,
+            b.z_top,
+            b.roof_rgba,
+            fid,
+        );
+        self.push_roof_tri(
+            (q[3].0, q[3].1, b.z_eaves),
+            (q[0].0, q[0].1, b.z_eaves),
+            (r0_ll.0, r0_ll.1, b.z_top),
+            b.roof_rgba,
+            fid,
+        );
         true
     }
 
     pub(super) fn add_building(&mut self, b: &BuildingFeature) {
-        let start_tris = self.indices.len();
+        let start_tris = self.indices.len() + self.roof_indices.len();
         let fid = self.features.len() as u32;
 
         if b.layer_kind == LayerKind::Tower {
@@ -488,11 +634,19 @@ impl TileMeshBuilder {
                     self.normals.push(up_gltf);
                     self.colors.push(b.roof_rgba);
                     self.feature_ids.push(fid);
+                    if self.track_uvs {
+                        self.lonlats.push([lon, lat]);
+                    }
                 }
+                let dst = if self.track_uvs {
+                    &mut self.roof_indices
+                } else {
+                    &mut self.indices
+                };
                 for [i0, i1, i2] in roof_tris {
-                    self.indices.push(roof_base + i0 as u32);
-                    self.indices.push(roof_base + i1 as u32);
-                    self.indices.push(roof_base + i2 as u32);
+                    dst.push(roof_base + i0 as u32);
+                    dst.push(roof_base + i1 as u32);
+                    dst.push(roof_base + i2 as u32);
                 }
             }
 
@@ -522,7 +676,7 @@ impl TileMeshBuilder {
             }
         }
 
-        if self.indices.len() > start_tris {
+        if self.indices.len() + self.roof_indices.len() > start_tris {
             self.features.push(FeatureMeta {
                 kind: b.layer_kind.label(),
                 usage: b.usage.clone(),
@@ -536,8 +690,14 @@ impl TileMeshBuilder {
         }
     }
 
+    #[allow(dead_code)]
     pub(super) fn encode_glb(&self) -> Result<Vec<u8>> {
-        if self.positions.is_empty() || self.indices.is_empty() || self.features.is_empty() {
+        self.encode_glb_with_drape(None)
+    }
+
+    pub(super) fn encode_glb_with_drape(&self, drape: Option<&DrapeTexture>) -> Result<Vec<u8>> {
+        let total_idx_len = self.indices.len() + self.roof_indices.len();
+        if self.positions.is_empty() || total_idx_len == 0 || self.features.is_empty() {
             return Err(anyhow!("Cannot encode empty GLB mesh"));
         }
         let mut pmin = [f32::INFINITY; 3];
@@ -553,10 +713,17 @@ impl TileMeshBuilder {
             }
         }
 
+        let has_drape = drape.is_some()
+            && !self.roof_indices.is_empty()
+            && self.lonlats.len() == self.positions.len();
+
         let mut bin = Vec::with_capacity(
-            self.positions.len() * 32 + self.indices.len() * 4 + self.features.len() * 48,
+            self.positions.len() * 32
+                + total_idx_len * 4
+                + self.features.len() * 48
+                + drape.map_or(0, |d| d.image_bytes.len()),
         );
-        let mut buffer_views: Vec<serde_json::Value> = Vec::with_capacity(24);
+        let mut buffer_views: Vec<serde_json::Value> = Vec::with_capacity(28);
         let mut push_bv = |bytes: &[u8], target: Option<u32>| -> usize {
             while bin.len() % 4 != 0 {
                 bin.push(0);
@@ -579,7 +746,6 @@ impl TileMeshBuilder {
         let bv_pos = push_bv(bytemuck::cast_slice(&self.positions), Some(34962));
         let bv_nrm = push_bv(bytemuck::cast_slice(&self.normals), Some(34962));
         let bv_col = push_bv(bytemuck::cast_slice(&self.colors), Some(34962));
-        let bv_idx = push_bv(bytemuck::cast_slice(&self.indices), Some(34963));
 
         // _FEATURE_ID_0 vertex attribute (UNSIGNED_SHORT when <= 65535 features, else FLOAT)
         let use_u16_fid = self.features.len() <= u16::MAX as usize;
@@ -596,6 +762,133 @@ impl TileMeshBuilder {
                 5126u32,
             )
         };
+
+        let mut accessors = vec![
+            serde_json::json!({
+                "bufferView": bv_pos, "componentType": 5126, "count": self.positions.len(), "type": "VEC3",
+                "min": [pmin[0], pmin[1], pmin[2]], "max": [pmax[0], pmax[1], pmax[2]]
+            }),
+            serde_json::json!({ "bufferView": bv_nrm, "componentType": 5126, "count": self.normals.len(), "type": "VEC3" }),
+            serde_json::json!({ "bufferView": bv_col, "componentType": 5121, "normalized": true, "count": self.colors.len(), "type": "VEC4" }),
+            serde_json::json!({ "bufferView": bv_fid, "componentType": fid_comp_type, "count": self.feature_ids.len(), "type": "SCALAR" }),
+        ];
+        let acc_pos = 0usize;
+        let acc_nrm = 1usize;
+        let acc_col = 2usize;
+        let acc_fid = 3usize;
+
+        let mut materials = vec![serde_json::json!({
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                "metallicFactor": 0.05,
+                "roughnessFactor": 0.85
+            },
+            "doubleSided": false
+        })];
+
+        let mesh_ext = serde_json::json!({
+            "EXT_mesh_features": {
+                "featureIds": [{
+                    "featureCount": self.features.len(),
+                    "attribute": 0,
+                    "propertyTable": 0
+                }]
+            }
+        });
+
+        let mut primitives = Vec::with_capacity(2);
+        let mut bv_img_opt: Option<usize> = None;
+
+        if has_drape {
+            let tex = drape.unwrap();
+            let inv_w = 1.0 / (tex.east - tex.west).max(1e-12);
+            let inv_h = 1.0 / (tex.north - tex.south).max(1e-12);
+            let uvs: Vec<[f32; 2]> = self
+                .lonlats
+                .iter()
+                .map(|&[lon, lat]| {
+                    let u = ((lon - tex.west) * inv_w).clamp(0.0, 1.0) as f32;
+                    let v = ((tex.north - lat) * inv_h).clamp(0.0, 1.0) as f32;
+                    [u, v]
+                })
+                .collect();
+            let bv_uv = push_bv(bytemuck::cast_slice(&uvs), Some(34962));
+            let acc_uv = accessors.len();
+            accessors.push(serde_json::json!({
+                "bufferView": bv_uv, "componentType": 5126, "count": uvs.len(), "type": "VEC2"
+            }));
+
+            if !self.indices.is_empty() {
+                let bv_wall_idx = push_bv(bytemuck::cast_slice(&self.indices), Some(34963));
+                let acc_wall_idx = accessors.len();
+                accessors.push(serde_json::json!({
+                    "bufferView": bv_wall_idx, "componentType": 5125, "count": self.indices.len(), "type": "SCALAR"
+                }));
+                primitives.push(serde_json::json!({
+                    "attributes": {
+                        "POSITION": acc_pos,
+                        "NORMAL": acc_nrm,
+                        "COLOR_0": acc_col,
+                        "_FEATURE_ID_0": acc_fid
+                    },
+                    "indices": acc_wall_idx,
+                    "material": 0,
+                    "extensions": mesh_ext
+                }));
+            }
+
+            let bv_roof_idx = push_bv(bytemuck::cast_slice(&self.roof_indices), Some(34963));
+            let acc_roof_idx = accessors.len();
+            accessors.push(serde_json::json!({
+                "bufferView": bv_roof_idx, "componentType": 5125, "count": self.roof_indices.len(), "type": "SCALAR"
+            }));
+            bv_img_opt = Some(push_bv(&tex.image_bytes, None));
+            materials.push(serde_json::json!({
+                "pbrMetallicRoughness": {
+                    "baseColorTexture": { "index": 0 },
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 0.9
+                },
+                "doubleSided": false
+            }));
+            primitives.push(serde_json::json!({
+                "attributes": {
+                    "POSITION": acc_pos,
+                    "NORMAL": acc_nrm,
+                    "TEXCOORD_0": acc_uv,
+                    "_FEATURE_ID_0": acc_fid
+                },
+                "indices": acc_roof_idx,
+                "material": 1,
+                "extensions": mesh_ext
+            }));
+        } else {
+            let combined: Vec<u32>;
+            let idx_slice: &[u32] = if self.roof_indices.is_empty() {
+                &self.indices
+            } else if self.indices.is_empty() {
+                &self.roof_indices
+            } else {
+                combined = [self.indices.as_slice(), self.roof_indices.as_slice()].concat();
+                &combined
+            };
+            let bv_idx = push_bv(bytemuck::cast_slice(idx_slice), Some(34963));
+            let acc_idx = accessors.len();
+            accessors.push(serde_json::json!({
+                "bufferView": bv_idx, "componentType": 5125, "count": idx_slice.len(), "type": "SCALAR"
+            }));
+            primitives.push(serde_json::json!({
+                "attributes": {
+                    "POSITION": acc_pos,
+                    "NORMAL": acc_nrm,
+                    "COLOR_0": acc_col,
+                    "_FEATURE_ID_0": acc_fid
+                },
+                "indices": acc_idx,
+                "material": 0,
+                "extensions": mesh_ext
+            }));
+        }
 
         // Helper to pack a STRING column for EXT_structural_metadata
         let mut pack_str_col = |vals: Vec<&str>| -> (usize, usize) {
@@ -636,7 +929,7 @@ impl TileMeshBuilder {
         }
         let bin_len = bin.len();
 
-        let json_val = serde_json::json!({
+        let mut json_val = serde_json::json!({
             "asset": { "version": "2.0", "generator": "cesium-tiler 3D Tiles 1.1" },
             "extensionsUsed": ["EXT_mesh_features", "EXT_structural_metadata"],
             "extensions": {
@@ -678,48 +971,39 @@ impl TileMeshBuilder {
             "scene": 0,
             "scenes": [{ "nodes": [0] }],
             "nodes": [{ "mesh": 0 }],
-            "materials": [{
-                "pbrMetallicRoughness": {
-                    "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
-                    "metallicFactor": 0.05,
-                    "roughnessFactor": 0.85
-                },
-                "doubleSided": false
-            }],
-            "meshes": [{
-                "primitives": [{
-                    "attributes": {
-                        "POSITION": 0,
-                        "NORMAL": 1,
-                        "COLOR_0": 2,
-                        "_FEATURE_ID_0": 4
-                    },
-                    "indices": 3,
-                    "material": 0,
-                    "extensions": {
-                        "EXT_mesh_features": {
-                            "featureIds": [{
-                                "featureCount": self.features.len(),
-                                "attribute": 0,
-                                "propertyTable": 0
-                            }]
-                        }
-                    }
-                }]
-            }],
+            "materials": materials,
+            "meshes": [{ "primitives": primitives }],
             "buffers": [{ "byteLength": bin_len }],
             "bufferViews": buffer_views,
-            "accessors": [
-                {
-                    "bufferView": bv_pos, "componentType": 5126, "count": self.positions.len(), "type": "VEC3",
-                    "min": [pmin[0], pmin[1], pmin[2]], "max": [pmax[0], pmax[1], pmax[2]]
-                },
-                { "bufferView": bv_nrm, "componentType": 5126, "count": self.normals.len(), "type": "VEC3" },
-                { "bufferView": bv_col, "componentType": 5121, "normalized": true, "count": self.colors.len(), "type": "VEC4" },
-                { "bufferView": bv_idx, "componentType": 5125, "count": self.indices.len(), "type": "SCALAR" },
-                { "bufferView": bv_fid, "componentType": fid_comp_type, "count": self.feature_ids.len(), "type": "SCALAR" }
-            ]
+            "accessors": accessors
         });
+
+        if let (Some(bv_img), Some(tex)) = (bv_img_opt, drape) {
+            let obj = json_val.as_object_mut().unwrap();
+            obj.insert(
+                "samplers".to_string(),
+                serde_json::json!([{
+                    "magFilter": 9729,
+                    "minFilter": 9987,
+                    "wrapS": 33071,
+                    "wrapT": 33071
+                }]),
+            );
+            obj.insert(
+                "images".to_string(),
+                serde_json::json!([{
+                    "bufferView": bv_img,
+                    "mimeType": tex.mime_type
+                }]),
+            );
+            obj.insert(
+                "textures".to_string(),
+                serde_json::json!([{
+                    "sampler": 0,
+                    "source": 0
+                }]),
+            );
+        }
 
         let mut json_bytes = serde_json::to_vec(&json_val)?;
         while json_bytes.len() % 4 != 0 {

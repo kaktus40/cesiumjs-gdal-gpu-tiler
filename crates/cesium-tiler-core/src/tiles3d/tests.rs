@@ -96,7 +96,7 @@ fn earcut_triangulates_courtyard_building_and_builds_valid_glb() {
         year: String::new(),
     };
     let c = geodetic_to_ecef(b.lon_c, b.lat_c, 1007.5);
-    let mut mb = TileMeshBuilder::new(c);
+    let mut mb = TileMeshBuilder::new(c, false);
     mb.add_building(&b);
     mb.add_building(&house);
     mb.add_building(&pylon);
@@ -160,4 +160,63 @@ fn layer_kind_and_procedural_specs_cover_all_bdtopo_layers() {
     let ribbon = build_ribbon_polygon(&[(2.35, 48.85), (2.351, 48.85)], 1.5).unwrap();
     assert_eq!(ribbon.len(), 4);
     assert!(vegetation_height_m("Forêt de conifères", None) > vegetation_height_m("Taillis", None));
+}
+
+#[test]
+fn draped_roof_glb_embeds_texcoord0_and_jpeg_texture() {
+    let b = BuildingFeature {
+        rings: vec![vec![
+            (2.35, 48.85),
+            (2.3503, 48.85),
+            (2.3503, 48.8502),
+            (2.35, 48.8502),
+        ]],
+        lon_c: 2.35015,
+        lat_c: 48.8501,
+        z_bot: 35.0,
+        z_eaves: 50.0,
+        z_top: 53.0,
+        approx_area_m2: 400.0,
+        roof_rgba: [176, 92, 68, 255],
+        wall_rgba: [232, 226, 214, 255],
+        layer_kind: LayerKind::Building,
+        usage: "Residential".to_string(),
+        nature: "Building".to_string(),
+        height_m: 18.0,
+        floors: 5,
+        wall_mat: "Stone".to_string(),
+        roof_mat: "Zinc".to_string(),
+        year: "1900".to_string(),
+    };
+    let c = geodetic_to_ecef(b.lon_c, b.lat_c, 44.0);
+    let mut mb = TileMeshBuilder::new(c, true);
+    mb.add_building(&b);
+
+    let rgba = vec![200u8; 16 * 16 * 4];
+    let jpg = crate::imagery::encode_rgba_rect(
+        &rgba,
+        16,
+        16,
+        crate::imagery::ImageryTileFormat::Jpeg,
+        78,
+    )
+    .unwrap();
+    let tex = mesh::DrapeTexture {
+        west: 2.35,
+        south: 48.85,
+        east: 2.3503,
+        north: 48.8502,
+        image_bytes: jpg,
+        mime_type: "image/jpeg",
+    };
+    let glb = mb.encode_glb_with_drape(Some(&tex)).unwrap();
+    assert_eq!(&glb[0..4], b"glTF");
+    let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+    let prims = json["meshes"][0]["primitives"].as_array().unwrap();
+    assert_eq!(prims.len(), 2, "expected walls + draped roof primitives");
+    assert!(prims[0]["attributes"]["COLOR_0"].is_number());
+    assert!(prims[1]["attributes"]["TEXCOORD_0"].is_number());
+    assert_eq!(json["images"][0]["mimeType"], "image/jpeg");
+    assert_eq!(json["textures"][0]["source"], 0);
 }

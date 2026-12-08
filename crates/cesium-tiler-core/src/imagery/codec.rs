@@ -285,6 +285,17 @@ pub fn encode_rgba_tile(
     format: ImageryTileFormat,
     quality: u8,
 ) -> Result<Vec<u8>> {
+    encode_rgba_rect(rgba, tile_size, tile_size, format, quality)
+}
+
+/// Encode an arbitrary `width × height` RGBA buffer (top-down row order) into `WebP` / `JPEG` / `PNG` bytes.
+pub fn encode_rgba_rect(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    format: ImageryTileFormat,
+    quality: u8,
+) -> Result<Vec<u8>> {
     let is_opaque = (3..rgba.len()).step_by(4).all(|i| rgba[i] == 255);
     #[cfg(unix)]
     if format == ImageryTileFormat::Webp {
@@ -297,12 +308,12 @@ pub fn encode_rgba_tile(
             {
                 // Fast speed/size trade-off (~2-4x faster than default method=4 for ~5% larger output).
                 cfg.method = 1;
-                pic.width = tile_size as c_int;
-                pic.height = tile_size as c_int;
+                pic.width = width as c_int;
+                pic.height = height as c_int;
                 let mut out: Vec<u8> = Vec::with_capacity(16 * 1024);
                 pic.writer = Some(webp_vec_writer);
                 pic.custom_ptr = (&mut out as *mut Vec<u8>) as *mut c_void;
-                let stride = (tile_size * 4) as c_int;
+                let stride = (width * 4) as c_int;
                 let imported = if is_opaque {
                     unsafe { (wp.import_rgbx)(&mut pic, rgba.as_ptr(), stride) }
                 } else {
@@ -352,8 +363,8 @@ pub fn encode_rgba_tile(
         let mem_ds = sys::GDALCreate(
             mem_drv,
             empty_name.as_ptr(),
-            tile_size as c_int,
-            tile_size as c_int,
+            width as c_int,
+            height as c_int,
             out_bands as c_int,
             GDAL_TYPE_BYTE,
             ptr::null_mut(),
@@ -368,16 +379,16 @@ pub fn encode_rgba_tile(
             sys::GDALRWFlag::GF_Write,
             0,
             0,
-            tile_size as c_int,
-            tile_size as c_int,
+            width as c_int,
+            height as c_int,
             rgba.as_ptr() as *mut c_void,
-            tile_size as c_int,
-            tile_size as c_int,
+            width as c_int,
+            height as c_int,
             GDAL_TYPE_BYTE,
             out_bands as c_int,
             band_map.as_ptr() as *mut c_int,
             4,
-            (tile_size * 4) as c_int,
+            (width * 4) as c_int,
             1,
         );
         if io_err != sys::CPLErr::CE_None {

@@ -14,6 +14,7 @@ mod sink;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use codec::encode_rgba_rect;
 pub use codec::encode_rgba_tile;
 
 use crate::gdal_io::{ensure_gdal_registered, DemMetadata};
@@ -27,7 +28,7 @@ use anyhow::{anyhow, Context, Result};
 use codec::{decode_rgba_tile, downsample_quad_rgba, extract_subtile_rgba};
 use gdal_sys as sys;
 use rayon::prelude::*;
-use reader::{DirectZoneMosaic, MultiZoneDirectReader};
+pub(crate) use reader::{DirectZoneMosaic, MultiZoneDirectReader};
 use rusqlite::{params, Connection};
 use sink::{
     imagery_format_code, imagery_scheme_code, propagate_imagery_fifo, save_imagery_checkpoint,
@@ -388,6 +389,37 @@ pub fn render_tilemapresource_xml(
     }
     xml.push_str("  </TileSets>\n</TileMap>\n");
     xml
+}
+
+/// Index one or more orthoimagery inputs for 3D Tiles roof draping.
+/// Returns `(zones, finest_pixel_res_meters)`.
+pub(crate) fn open_drape_mosaic(
+    inputs: &[PathBuf],
+    pool: &rayon::ThreadPool,
+) -> Result<(Vec<Arc<DirectZoneMosaic>>, f64)> {
+    let (_, _, groups) = discover_and_classify_rasters(inputs, None)?;
+    if groups.is_empty() {
+        return Err(anyhow!("No valid orthoimagery rasters found for --drape"));
+    }
+    let mut finest_res_m = f64::INFINITY;
+    let mut zones = Vec::with_capacity(groups.len());
+    for grp in &groups {
+        let mosaic = DirectZoneMosaic::build(grp, pool)?;
+        let is_deg = grp.px_res < 0.01;
+        let res_m = if is_deg {
+            grp.px_res * 111_320.0
+        } else {
+            grp.px_res
+        };
+        if res_m > 0.0 && res_m < finest_res_m {
+            finest_res_m = res_m;
+        }
+        zones.push(Arc::new(mosaic));
+    }
+    if !finest_res_m.is_finite() {
+        finest_res_m = 0.20;
+    }
+    Ok((zones, finest_res_m))
 }
 
 pub fn build_imagery_pyramid(cfg: &ImageryConfig) -> Result<ImageryStats> {

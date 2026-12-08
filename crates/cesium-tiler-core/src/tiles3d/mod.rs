@@ -139,6 +139,12 @@ pub struct Tiles3dConfig {
     pub geoid_grid: Option<PathBuf>,
     /// Optional GDAL DEM raster/VRT used to drape 2D layers (e.g. cadastral parcels, 2D forests).
     pub dem: Option<PathBuf>,
+    /// Optional orthoimagery files/directories to bake onto building roofs (`TEXCOORD_0` + JPEG).
+    pub drape: Vec<PathBuf>,
+    /// Maximum baked roof texture dimension (width/height in pixels) per `.glb` tile (default `1024`).
+    pub drape_max_size: usize,
+    /// JPEG quality `1..=100` for baked roof textures (default `78`).
+    pub drape_quality: u8,
     pub vertical_shift: f64,
     /// Gzip-compress `.glb` tiles (default: true for SQLite / Apache / Nginx).
     pub gzip: bool,
@@ -162,6 +168,9 @@ impl Default for Tiles3dConfig {
             apply_wgs84_geoid: true,
             geoid_grid: None,
             dem: None,
+            drape: Vec::new(),
+            drape_max_size: 1024,
+            drape_quality: 78,
             vertical_shift: 0.0,
             gzip: true,
             include_extra: true,
@@ -913,70 +922,150 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
         }
         let bucket_vec: Vec<(TileCoord, Vec<usize>)> = tile_buckets.into_iter().collect();
 
+        let drape_mosaic = if !cfg.drape.is_empty() {
+            let (zones, res_m) = crate::imagery::open_drape_mosaic(&cfg.drape, &pool)?;
+            log::info!(
+                "3D Tiles roof draping enabled: {} imagery zone(s), ~{:.2} m/px native, max_size={} px, q={}",
+                zones.len(),
+                res_m,
+                cfg.drape_max_size,
+                cfg.drape_quality
+            );
+            Some((zones, res_m))
+        } else {
+            None
+        };
+        let drape_enabled = drape_mosaic.is_some();
+        let drape_max_size = cfg.drape_max_size.max(64);
+        let drape_quality = cfg.drape_quality.clamp(1, 100);
+
         let encoded_tiles: Vec<EncodedTileInfo> = pool.install(|| {
             bucket_vec
                 .into_par_iter()
-                .filter_map(|(coord, idxs)| -> Option<EncodedTileInfo> {
-                    let mut w = f64::INFINITY;
-                    let mut s = f64::INFINITY;
-                    let mut e = f64::NEG_INFINITY;
-                    let mut n = f64::NEG_INFINITY;
-                    let mut h_min = f64::INFINITY;
-                    let mut h_max = f64::NEG_INFINITY;
-                    for &i in &idxs {
-                        let b = &mc_buildings[i];
-                        if b.z_bot < h_min {
-                            h_min = b.z_bot;
+                .map_init(
+                    || {
+                        drape_mosaic.as_ref().map(|(zones, _)| {
+                            crate::imagery::MultiZoneDirectReader::new(
+                                zones,
+                                crate::imagery::ImageryScheme::Geodetic,
+                                None,
+                            )
+                        })
+                    },
+                    |drape_rdr, (coord, idxs)| -> Option<EncodedTileInfo> {
+                        let mut w = f64::INFINITY;
+                        let mut s = f64::INFINITY;
+                        let mut e = f64::NEG_INFINITY;
+                        let mut n = f64::NEG_INFINITY;
+                        let mut h_min = f64::INFINITY;
+                        let mut h_max = f64::NEG_INFINITY;
+                        for &i in &idxs {
+                            let b = &mc_buildings[i];
+                            if b.z_bot < h_min {
+                                h_min = b.z_bot;
+                            }
+                            if b.z_top > h_max {
+                                h_max = b.z_top;
+                            }
+                            for &(lon, lat) in &b.rings[0] {
+                                if lon < w {
+                                    w = lon;
+                                }
+                                if lon > e {
+                                    e = lon;
+                                }
+                                if lat < s {
+                                    s = lat;
+                                }
+                                if lat > n {
+                                    n = lat;
+                                }
+                            }
                         }
-                        if b.z_top > h_max {
-                            h_max = b.z_top;
+                        let center_ecef =
+                            geodetic_to_ecef(0.5 * (w + e), 0.5 * (s + n), 0.5 * (h_min + h_max));
+                        let mut builder = TileMeshBuilder::new(center_ecef, drape_enabled);
+                        for &i in &idxs {
+                            builder.add_building(&mc_buildings[i]);
                         }
-                        for &(lon, lat) in &b.rings[0] {
-                            if lon < w {
-                                w = lon;
-                            }
-                            if lon > e {
-                                e = lon;
-                            }
-                            if lat < s {
-                                s = lat;
-                            }
-                            if lat > n {
-                                n = lat;
-                            }
+                        let tri_count = builder.tri_count();
+                        if tri_count == 0 {
+                            return None;
                         }
-                    }
-                    let center_ecef =
-                        geodetic_to_ecef(0.5 * (w + e), 0.5 * (s + n), 0.5 * (h_min + h_max));
-                    let mut builder = TileMeshBuilder::new(center_ecef);
-                    for &i in &idxs {
-                        builder.add_building(&mc_buildings[i]);
-                    }
-                    let tri_count = (builder.indices.len() / 3) as u64;
-                    if tri_count == 0 {
-                        return None;
-                    }
-                    let raw_glb = builder.encode_glb().ok()?;
-                    let payload = if cfg.gzip {
-                        gzip_compress(&raw_glb, DEFAULT_GZIP_LEVEL).ok()?
-                    } else {
-                        raw_glb
-                    };
-                    Some(EncodedTileInfo {
-                        coord,
-                        region: [
-                            w.to_radians(),
-                            s.to_radians(),
-                            e.to_radians(),
-                            n.to_radians(),
-                            h_min,
-                            h_max,
-                        ],
-                        center_ecef,
-                        triangles: tri_count,
-                        payload,
-                    })
-                })
+
+                        let drape_tex = if let (Some(rdr), Some((_, res_m))) =
+                            (drape_rdr.as_mut(), drape_mosaic.as_ref())
+                        {
+                            if !builder.roof_indices.is_empty() && e > w && n > s {
+                                let lat_mid = 0.5 * (s + n);
+                                let span_x_m =
+                                    (e - w) * 111_320.0 * lat_mid.to_radians().cos().abs().max(0.1);
+                                let span_y_m = (n - s) * 111_320.0;
+                                let raw_w = (span_x_m / res_m).ceil().max(16.0);
+                                let raw_h = (span_y_m / res_m).ceil().max(16.0);
+                                let max_dim = raw_w.max(raw_h);
+                                let scale = if max_dim > drape_max_size as f64 {
+                                    drape_max_size as f64 / max_dim
+                                } else {
+                                    1.0
+                                };
+                                let tex_w =
+                                    (raw_w * scale).round().clamp(16.0, drape_max_size as f64)
+                                        as usize;
+                                let tex_h =
+                                    (raw_h * scale).round().clamp(16.0, drape_max_size as f64)
+                                        as usize;
+                                rdr.read_geodetic_bbox_rgba(w, s, e, n, tex_w, tex_h)
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|rgba| {
+                                        crate::imagery::encode_rgba_rect(
+                                            &rgba,
+                                            tex_w,
+                                            tex_h,
+                                            crate::imagery::ImageryTileFormat::Jpeg,
+                                            drape_quality,
+                                        )
+                                        .ok()
+                                    })
+                                    .map(|image_bytes| mesh::DrapeTexture {
+                                        west: w,
+                                        south: s,
+                                        east: e,
+                                        north: n,
+                                        image_bytes,
+                                        mime_type: "image/jpeg",
+                                    })
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+
+                        let raw_glb = builder.encode_glb_with_drape(drape_tex.as_ref()).ok()?;
+                        let payload = if cfg.gzip {
+                            gzip_compress(&raw_glb, DEFAULT_GZIP_LEVEL).ok()?
+                        } else {
+                            raw_glb
+                        };
+                        Some(EncodedTileInfo {
+                            coord,
+                            region: [
+                                w.to_radians(),
+                                s.to_radians(),
+                                e.to_radians(),
+                                n.to_radians(),
+                                h_min,
+                                h_max,
+                            ],
+                            center_ecef,
+                            triangles: tri_count,
+                            payload,
+                        })
+                    },
+                )
+                .flatten()
                 .collect()
         });
 
