@@ -65,3 +65,18 @@ Reproducible native-binary comparison ([`bench/benchmark_terrain.sh`](../bench/b
 
 - **Head-to-head on `3 × 10 km × 10 km` crops (`1 m`, `z = 0..17`, where all 3 tools succeed `3/3`):** `cesium-tiler` completes all 3 zones in **`4.26 s` total** (`1.42 s` each, `5,720–5,982 tiles/s`, `1.5 GiB` RAM) vs **`40.91 s`** (`9.6×` slower, `8.5–9.5 GiB` RAM) for `ctb-tile` and **`126.77 s`** (`29.8×` slower, up to `57.2×` slower in alpine Savoie) for `tin-terrain`.
 - Full breakdown across all 3 campaigns: **[`bench/ANALYSIS.md`](../bench/ANALYSIS.md)**.
+
+---
+
+## 5. Paris (`D075`) 3D Tiles Texturing & PMTiles v3 Demo Benchmark
+
+Reproducible via [`recipes/build_pmtiles_dept_demo.sh`](../recipes/build_pmtiles_dept_demo.sh) on **Paris (`D075`, ~105 km², `564,633` buildings, `15,734,975` triangles)** with `--dem` (`RGE ALTI® 1 m`, `z = 0..18` + `watermask`) and `BD ORTHO® 15 cm` (`z = 0..18`, WebP `q=78`):
+
+| Variant (`build3dtiles` + `cesium-export --to-pmtiles --max-shard-size 90M`) | Zoom & LODs | Tiles | Build Time | Export Time | PMTiles Output | Total Demo Size *(with 33 MiB terrain + 348 MiB imagery)* |
+|---|---|---:|---:|---:|---|---:|
+| **`style`** (`COLOR_0` + `_FEATURE_ID_0`) | `z = 12..14` (`3` LODs) | `638` | **5.55 s** | **0.27 s** | **274 MiB** (`4` shards + `88 KiB` meta) | **~655 MiB** *(fits GitHub Pages `<= 1 GiB`)* |
+| **`fine`** (finer tiles for client draping) | `z = 16..17` (`2` LODs) | `27,883` | **7.38 s** | **0.60 s** | **325 MiB** (`6` shards + `3.1 MiB` meta) | **~706 MiB** *(fits GitHub Pages `<= 1 GiB`)* |
+| **`drape`** (`--drape` 15 cm roof JPEG, `max=1024 px`, `q=78`) | `z = 12..14` (`3` LODs) | `638` | **37.19 s** | **0.34 s** | **343 MiB** (`4` shards + `88 KiB` meta) | **~724 MiB** *(fits GitHub Pages `<= 1 GiB`)* |
+
+- All 20 generated `.pmtiles` archives (`terrain_1m_z18.pmtiles`, `imagery_15cm_z18_p0..p4`, and all 3 `buildings_3dtiles*` variants) passed `pmtiles verify`.
+- Baking `15 cm` roof textures directly into `.glb` (`--drape`) adds only **+69 MiB** (`+25%`) over untextured `COLOR_0` buildings and **+31.6 s** for full `D075` (including JP2 mosaic indexing and JPEG encoding).
