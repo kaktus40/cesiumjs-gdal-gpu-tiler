@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Resolve project root so the recipe works regardless of the caller's cwd.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+cd "${PROJECT_ROOT}"
+
 # =============================================================================
 # Autonomous Geotagged Drone Photos (EXIF GPS -> OpenDroneMap -> CesiumJS)
 # =============================================================================
@@ -18,7 +23,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./recipes/build_drone_geotagged_demo.sh [--download-only] [--exif-only] [--force-odm] [--serve] [-h|--help]
+Usage: ./recipes/terrain/build_drone_geotagged_demo.sh [--download-only] [--exif-only] [--force-odm] [--serve] [-h|--help]
 
 Options:
   --download-only  Download/extract geotagged drone photos into ./input/drone_brighton/, then exit
@@ -210,7 +215,7 @@ if [[ "${EXIF_ONLY}" == "1" ]]; then
   echo "Camera GeoJSON written to: ${CAM_GEOJSON}"
   echo ""
   echo "Next: run the full photogrammetry + tiling pipeline (pulls ~3.5 GiB opendronemap/odm Docker image once):"
-  echo "  ./recipes/build_drone_geotagged_demo.sh --serve"
+  echo "  ./recipes/terrain/build_drone_geotagged_demo.sh --serve"
   exit 0
 fi
 

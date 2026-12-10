@@ -254,10 +254,10 @@
 cargo build --release --workspace
 
 # 1. Generate a quantized-mesh terrain pyramid with 3D polygon grading
-./recipes/build_flatten_example.sh
+./recipes/terrain/build_flatten_example.sh
 
 # 2. Build OGC 3D Tiles 1.1 from a LiDAR .laz point cloud (pure Rust, auto-downloaded)
-./recipes/build_pointcloud_example.sh
+./recipes/pointcloud/build_pointcloud_example.sh
 
 # 3. Preview terrain + 3D Tiles + style in CesiumJS
 ./target/release/cesium-viewer ./output/flatten_demo_terrain.sqlite \

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Resolve project root so the recipe works regardless of the caller's cwd.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+cd "${PROJECT_ROOT}"
+
 # =============================================================================
 # Zoom Budget Sweep: What Fits Under 1 GiB (GitHub Pages Quota)?
 # =============================================================================
@@ -22,12 +27,12 @@ set -euo pipefail
 # only changes the file split, not the total payload (a few KiB of trailer).
 #
 # Prerequisites (one-time, all provided by the demo recipe):
-#   ./recipes/build_pmtiles_dept_demo.sh
+#   ./recipes/terrain/build_pmtiles_dept_demo.sh
 # This leaves the full-resolution pyramids under work/pmtiles_demo/<ZONE>/.
 #
 # Usage:
-#   ./recipes/compare_zoom_budget.sh
-#   BUDGET_BYTES=$((1024*1024*1024)) ZONE=D075 ./recipes/compare_zoom_budget.sh
+#   ./recipes/comparisons/compare_zoom_budget.sh
+#   BUDGET_BYTES=$((1024*1024*1024)) ZONE=D075 ./recipes/comparisons/compare_zoom_budget.sh
 #
 # The script prints a Markdown table plus a decision block listing the total
 # for the maximum-quality combination, a leaner combination, and how much
@@ -58,9 +63,9 @@ die() {
   exit 1
 }
 
-[[ -s "${TERRAIN_DB}" ]] || die "missing ${TERRAIN_DB}; run ./recipes/build_pmtiles_dept_demo.sh first"
-[[ -s "${IMAGERY_DB}" ]] || die "missing ${IMAGERY_DB}; run ./recipes/build_pmtiles_dept_demo.sh first"
-[[ -n "${BATI_SRC}" && -s "${BATI_SRC}" ]] || die "missing batiment.fgb under ${WORK_DIR}; run ./recipes/build_pmtiles_dept_demo.sh first"
+[[ -s "${TERRAIN_DB}" ]] || die "missing ${TERRAIN_DB}; run ./recipes/terrain/build_pmtiles_dept_demo.sh first"
+[[ -s "${IMAGERY_DB}" ]] || die "missing ${IMAGERY_DB}; run ./recipes/terrain/build_pmtiles_dept_demo.sh first"
+[[ -n "${BATI_SRC}" && -s "${BATI_SRC}" ]] || die "missing batiment.fgb under ${WORK_DIR}; run ./recipes/terrain/build_pmtiles_dept_demo.sh first"
 
 mkdir -p "${OUT_DIR}"
 rm -rf "${OUT_DIR}"/*

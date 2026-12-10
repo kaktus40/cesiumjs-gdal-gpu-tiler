@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Resolve project root so the recipe works regardless of the caller's cwd.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+cd "${PROJECT_ROOT}"
+
 # =============================================================================
 # Autonomous Real-World 3D Gaussian Splatting -> OGC 3D Tiles 1.1 & Viewer
 # =============================================================================
@@ -13,7 +18,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./recipes/build_real_splat_demo.sh [--serve] [-h|--help]
+Usage: ./recipes/splats/build_real_splat_demo.sh [--serve] [-h|--help]
 
 Options:
   --serve          Launch cesium-viewer automatically after tiling
@@ -121,6 +126,7 @@ else
   TERRAIN_DB="${WORK}/terrain.sqlite"
   echo "[2/4] Building flat companion terrain at ground level under --origin ${ORIGIN}..."
   python3 - "${ORIGIN}" "${WORK}/flat_ground.asc" "${WORK}/flat_ground.prj" <<'PY'
+import math
 import sys
 
 origin_str, asc_path, prj_path = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -130,13 +136,24 @@ if len(parts) != 3:
 lon, lat, alt = parts
 ground_alt = alt - 3.0
 
-ncols, nrows = 32, 32
+ncols, nrows = 64, 64
 half_span = 0.02
 cellsize = (2.0 * half_span) / ncols
 xllcorner = lon - half_span
 yllcorner = lat - half_span
 
-row_vals = " ".join([f"{ground_alt:.3f}"] * ncols) + "\n"
+rows = []
+for r in range(nrows):
+    vals = []
+    for c in range(ncols):
+        nx = (c / (ncols - 1)) * 2.0 - 1.0
+        ny = (r / (nrows - 1)) * 2.0 - 1.0
+        dist = math.hypot(nx, ny)
+        hill = 500.0 * math.exp(-((dist - 0.55) ** 2) / 0.06)
+        bump = 150.0 * math.sin(5.0 * nx) * math.cos(5.0 * ny)
+        elev = ground_alt + hill + bump
+        vals.append(f"{elev:.3f}")
+    rows.append(" ".join(vals) + "\n")
 with open(asc_path, "w", encoding="ascii") as f:
     f.write(f"ncols         {ncols}\n")
     f.write(f"nrows         {nrows}\n")
@@ -144,8 +161,8 @@ with open(asc_path, "w", encoding="ascii") as f:
     f.write(f"yllcorner     {yllcorner:.8f}\n")
     f.write(f"cellsize      {cellsize:.10f}\n")
     f.write("NODATA_value  -9999\n")
-    for _ in range(nrows):
-        f.write(row_vals)
+    for row in rows:
+        f.write(row)
 
 wgs84_wkt = (
     'GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],'
@@ -216,7 +233,7 @@ else
   echo "  ${VIEWER} ${TERRAIN_DB} --tiles3d splats=${OUT_DB} --port ${PORT}"
   echo ""
   echo "Or re-run with auto-launch / alternative scenes:"
-  echo "  ./recipes/build_real_splat_demo.sh --serve"
-  echo "  SPLAT_SCENE=train ./recipes/build_real_splat_demo.sh --serve"
-  echo "  SPLAT_FILE=./path/to/scene.ply UP_AXIS=y ./recipes/build_real_splat_demo.sh --serve"
+  echo "  ./recipes/splats/build_real_splat_demo.sh --serve"
+  echo "  SPLAT_SCENE=train ./recipes/splats/build_real_splat_demo.sh --serve"
+  echo "  SPLAT_FILE=./path/to/scene.ply UP_AXIS=y ./recipes/splats/build_real_splat_demo.sh --serve"
 fi

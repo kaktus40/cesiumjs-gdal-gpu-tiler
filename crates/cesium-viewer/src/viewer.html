@@ -150,7 +150,7 @@
         if (key === "eox_s2") {
           return new Cesium.WebMapServiceImageryProvider({
             url: "https://tiles.maps.eox.at/wms",
-            layers: "s2cloudless-2021_3857",
+            layers: "s2cloudless-2021",
             parameters: { service: "WMS", version: "1.1.1", format: "image/jpeg", transparent: false },
             credit: "Sentinel-2 cloudless — EOX",
           });
@@ -191,30 +191,33 @@
       let rect = null;
       const extInfo = [];
       try {
-        const layer = await (await fetch("/tiles/layer.json")).json();
-        const exts = layer.extensions || [];
-        const provider = await Cesium.CesiumTerrainProvider.fromUrl("/tiles", {
-          requestVertexNormals: exts.includes("octvertexnormals"),
-          requestWaterMask: exts.includes("watermask"),
-        });
-        viewer.terrainProvider = provider;
-        viewer.scene.globe.enableLighting = exts.includes("octvertexnormals");
-        const [w, s, e, n] = layer.bounds;
-        // Set summer solar noon directly over the dataset center longitude for crisp lighting & water glint
-        const centerLon = 0.5 * (w + e);
-        const utcHour = ((12.0 - centerLon / 15.0) % 24 + 24) % 24;
-        const hh = String(Math.floor(utcHour)).padStart(2, "0");
-        const mm = String(Math.floor((utcHour % 1) * 60)).padStart(2, "0");
-        viewer.clock.currentTime = Cesium.JulianDate.fromIso8601(`2025-07-15T${hh}:${mm}:00Z`);
+        const layerResp = await fetch("/tiles/layer.json");
+        if (layerResp.ok) {
+          const layer = await layerResp.json();
+          const exts = layer.extensions || [];
+          const provider = await Cesium.CesiumTerrainProvider.fromUrl("/tiles", {
+            requestVertexNormals: exts.includes("octvertexnormals"),
+            requestWaterMask: exts.includes("watermask"),
+          });
+          viewer.terrainProvider = provider;
+          viewer.scene.globe.enableLighting = exts.includes("octvertexnormals");
+          const [w, s, e, n] = layer.bounds;
+          // Set summer solar noon directly over the dataset center longitude for crisp lighting & water glint
+          const centerLon = 0.5 * (w + e);
+          const utcHour = ((12.0 - centerLon / 15.0) % 24 + 24) % 24;
+          const hh = String(Math.floor(utcHour)).padStart(2, "0");
+          const mm = String(Math.floor((utcHour % 1) * 60)).padStart(2, "0");
+          viewer.clock.currentTime = Cesium.JulianDate.fromIso8601(`2025-07-15T${hh}:${mm}:00Z`);
 
-        const viewRect = (w < -20 && e > 20)
-          ? Cesium.Rectangle.fromDegrees(-5.2, 41.3, 9.6, 51.1)
-          : Cesium.Rectangle.fromDegrees(w, s, e, n);
-        rect = Cesium.Rectangle.fromDegrees(w, s, e, n);
-        viewer.camera.flyTo({ destination: viewRect, duration: 1.5 });
-        const metaTxt = layer.metadataAvailability ? ` | ext4=${layer.metadataAvailability}` : "";
-        extInfo.push(`Zoom ${layer.minzoom}..${layer.maxzoom} | ${layer.projection} | ext: ${exts.join(", ") || "none"}${metaTxt}`);
-        statusEl.textContent = extInfo[0];
+          const viewRect = (w < -20 && e > 20)
+            ? Cesium.Rectangle.fromDegrees(-5.2, 41.3, 9.6, 51.1)
+            : Cesium.Rectangle.fromDegrees(w, s, e, n);
+          rect = Cesium.Rectangle.fromDegrees(w, s, e, n);
+          viewer.camera.flyTo({ destination: viewRect, duration: 1.5 });
+          const metaTxt = layer.metadataAvailability ? ` | ext4=${layer.metadataAvailability}` : "";
+          extInfo.push(`Zoom ${layer.minzoom}..${layer.maxzoom} | ${layer.projection} | ext: ${exts.join(", ") || "none"}${metaTxt}`);
+          statusEl.textContent = extInfo[0];
+        }
       } catch (err) {
         statusEl.textContent = `Error: ${err.message}`;
         console.error(err);

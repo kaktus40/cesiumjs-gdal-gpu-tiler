@@ -327,6 +327,8 @@ What is a **3D Gaussian Splat** (3DGS), and why does [`splats/`](../crates/cesiu
    - **Quaternions (`rot_0..3`):** Standard `.ply` and `.splat` put scalar `w` first `(w, x, y, z)`; glTF `VEC4` puts `w` last `[x, y, z, w]`, normalized to unit length.
    - **Spherical Harmonics (`f_rest_0..44`):** `.ply` files store higher-order bands planarly (all R, then all G, then all B). We dynamically detect `K = f_rest.len() / 3` and interleave RGB triplets into `KHR_gaussian_splatting:SH_DEGREE_{d}_COEF_{m}`, plus emit a linear `COLOR_0` fallback so non-splat glTF viewers still render a point cloud cleanly.
    - **GlTF primitive metadata:** Emits `mode: 0` (`POINTS`), `"extensionsUsed": ["KHR_gaussian_splatting"]`, `"kernel": "ellipse"`, `"colorSpace": "srgb_rec709_display"`, `"sortingMethod": "cameraDistance"`, `"projection": "perspective"` (supported natively in CesiumJS `1.139+`).
+   - **`.spz` (Niantic SPZ) input:** [`splats/io.rs`](../crates/cesium-tiler-core/src/splats/io.rs) also streams `.spz` (v2/v3) directly into the same `Splat` representation, decompressing the entropy-coded payload and converting quaternions/colors to the same internal conventions, so `.spz` scenes follow the identical LOD + GLB path as `.ply`/`.splat`.
+   - **CesiumJS recognition:** [`splats/lod.rs::assemble_tileset_json`](../crates/cesium-tiler-core/src/splats/lod.rs) declares `3DTILES_content_gltf` in both `extensionsUsed` and `extensionsRequired` (alongside `KHR_gaussian_splatting` and the SPZ compression extension). Without `3DTILES_content_gltf` in `extensionsRequired`, CesiumJS `1.145` does not switch the GLB primitive to the Gaussian-splatting shader and fails with a `':' : syntax error` in the fragment shader.
 3. **Why each tile uses an ENU-aligned glTF Y-up transform (`east, up, -north`) on Earth ([`splats/math.rs`](../crates/cesium-tiler-core/src/splats/math.rs)):**
    - A local scan (`--origin lon,lat,alt`) uses local studio coordinates (e.g. `UpAxis::Y`, `Z`, or COLMAP `NegY`). If we rotated splats directly into raw ECEF axes, `SH_DEGREE_1..3` lobes (which live in tile-local coordinates) would point sideways at mid-latitudes!
    - Instead, each tile sets its 3D Tiles `transform` to `[east, up, -north, center_ecef]` (`det = +1`) at the tile's WGS84 `(lon, lat)` center, and `encode_splats_glb()` conjugates the ellipsoid quaternion into that tangent frame (`ecef_to_tile_yup_quat`). Thus `UpAxis::Y` remains locally upright anywhere on Earth and curves smoothly over wide areas.
@@ -420,7 +422,7 @@ cesiumjs-gdal-gpu-tiler/
     │   │   │   └── sink.rs            # MBTiles 1.3 ROWID / Dir writer
     │   │   ├── nvjpeg2k.rs            # Optional runtime dlopen NVIDIA nvJPEG2000 GPU decoder
     │   │   ├── pointcloud.rs          # .las/.laz/.copc.laz -> OGC 3D Tiles 1.1 (.glb POINTS + meshopt)
-    │   │   ├── splats/                # 3D Gaussian Splatting (.ply/.splat -> KHR_gaussian_splatting)
+    │   │   ├── splats/                # 3D Gaussian Splatting (.ply/.splat/.spz -> KHR_gaussian_splatting)
     │   │   │   ├── mod.rs             # Orchestrator, SplatConfig, SplatStats & Pass 1/Pass 2 flow
     │   │   │   ├── math.rs            # UpAxis, sigmoid, Bowring ECEF, ENU<->glTF Y-up quaternions
     │   │   │   ├── ply.rs             # Streaming binary/ASCII 3DGS .ply parser (SH 0..3)
@@ -497,7 +499,7 @@ cargo doc --workspace --no-deps --document-private-items --open
 | Terrain mesh error, borders, or `.terrain` binary bytes | `crates/cesium-tiler-core/src/rtin_cpu.rs`, `shaders/*.wgsl`, `quantized_mesh.rs` |
 | 3D polygon terrain flattening (`--flatten-polygon`) | `crates/cesium-tiler-core/src/flatten_poly.rs` |
 | LiDAR point cloud 3D Tiles (`build-pointcloud`) & meshopt | `crates/cesium-tiler-core/src/pointcloud.rs`, `meshopt_codec.rs` |
-| 3D Gaussian Splatting (`build-splats`, `.ply`/`.splat`) | `crates/cesium-tiler-core/src/splats/{mod.rs, io.rs, glb.rs, math.rs}` |
+| 3D Gaussian Splatting (`build-splats`, `.ply`/`.splat`/`.spz`) | `crates/cesium-tiler-core/src/splats/{mod.rs, io.rs, glb.rs, math.rs, lod.rs}` |
 | 3D building extrusion, roofs, quantization & `meshopt` | `crates/cesium-tiler-core/src/tiles3d/{mod.rs, mesh.rs}`, `meshopt_codec.rs` |
 | Orthoimagery & 3D roof drape formats (`jpeg`/`webp`/`ktx2`) | `crates/cesium-tiler-core/src/imagery/{mod.rs, codec.rs}`, `nvjpeg2k.rs` |
 | `.osm.pbf` parsing or tag filtering | `crates/cesium-osm/src/lib.rs`, `filter.rs`, `decode.rs` |

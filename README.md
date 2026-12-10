@@ -7,7 +7,7 @@
 <p align="center">
   <img src="docs/images/demo_ign_lidar_rgb_paris.gif" alt="Live 3D showcase: 17.1M IGN LiDAR HD points colorized with ORTHO HR RGB over 0.50 m WGS84 terrain in CesiumJS" width="760" />
   <br/>
-  <em>360° live CesiumJS flyover of Paris Trocadéro — 17.1M IGN LiDAR HD points colorized with ORTHO HR® RGB + 0.50 m WGS84 terrain + WebP orthoimagery, tiled in seconds with <code>cesium-tiler</code> (reproduced by <a href="recipes/build_ign_lidar_hd_demo.sh"><code>recipes/build_ign_lidar_hd_demo.sh</code></a>).</em>
+  <em>360° live CesiumJS flyover of Paris Trocadéro — 17.1M IGN LiDAR HD points colorized with ORTHO HR® RGB + 0.50 m WGS84 terrain + WebP orthoimagery, tiled in seconds with <code>cesium-tiler</code> (reproduced by <a href="recipes/terrain/build_ign_lidar_hd_demo.sh"><code>recipes/terrain/build_ign_lidar_hd_demo.sh</code></a>).</em>
 </p>
 
 A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tiling suite that converts any GDAL-readable **Digital Elevation Model (DEM)**, any OGR-readable **3D vector dataset**, any GDAL-readable **aerial/satellite orthoimagery** (GeoTIFF, COG, JPEG2000, Sentinel-2, NAIP, national ortho), and any OGR-readable **2D/3D vector dataset** into CesiumJS-ready and Mapbox-compatible tile pyramids:
@@ -90,9 +90,9 @@ None of these tools are required to run the core `cesium-tiler`, `cesium-export`
 |---|---|---|
 | **`toktx`** (KTX-Software) or **`basisu`** | `cesium-tiler build3dtiles --drape-format ktx2` | Encodes GPU block-compressed KTX2 (`KHR_texture_basisu`) roof textures |
 | **`python3`** + **`curl`** | Most scripts in [`recipes/`](recipes/README.md) | Synthetic demo generation, IGN/HuggingFace fetches, and archive inspection |
-| **`pdal`** | [`recipes/build_ign_lidar_hd_demo.sh`](recipes/build_ign_lidar_hd_demo.sh) | IGN ORTHO HR® RGB colorization (`filters.colorization`) & local COPC cropping |
-| **`exiftool`** + **`docker`** (`opendronemap/odm`) | [`recipes/build_drone_geotagged_demo.sh`](recipes/build_drone_geotagged_demo.sh) | EXIF GPS inspection (`--exif-only`) and OpenDroneMap photogrammetry reconstruction |
-| **`opensplat`** *(optional)* | [`recipes/build_drone_geotagged_demo.sh`](recipes/build_drone_geotagged_demo.sh) | Optional 3D Gaussian Splat training from OpenDroneMap camera poses |
+| **`pdal`** | [`recipes/terrain/build_ign_lidar_hd_demo.sh`](recipes/terrain/build_ign_lidar_hd_demo.sh) | IGN ORTHO HR® RGB colorization (`filters.colorization`) & local COPC cropping |
+| **`exiftool`** + **`docker`** (`opendronemap/odm`) | [`recipes/terrain/build_drone_geotagged_demo.sh`](recipes/terrain/build_drone_geotagged_demo.sh) | EXIF GPS inspection (`--exif-only`) and OpenDroneMap photogrammetry reconstruction |
+| **`opensplat`** *(optional)* | [`recipes/terrain/build_drone_geotagged_demo.sh`](recipes/terrain/build_drone_geotagged_demo.sh) | Optional 3D Gaussian Splat training from OpenDroneMap camera poses |
 | **`pmtiles`** *(optional)* | PMTiles recipes (`build_splats_example.sh`, …) | Runs `pmtiles verify` on exported PMTiles v3 shards |
 
 ```bash
@@ -247,7 +247,7 @@ All `cesium-tiler.toml` keys, CLI flags, tuning guidance, and utility subcommand
 - **Orthoimagery (`cesium-tiler build-imagery`) & JPEG 2000 Note:** `tile_format` (`webp`/`jpeg`/`png`), `quality`, `scheme`, `nvJPEG2000` / `OPJ_NUM_THREADS=0`, `relaunch_imagery.sh`.
 - **Vector Pyramids (`cesium-tiler build-vector`):** Mapbox GL Style v8 JSON → WebP/PNG/MVT `.pbf`.
 - **Exporter (`cesium-export`) & Viewer (`cesium-viewer`):** `--archive`, `--to-pmtiles`, `--unpack-meta-json`, `--shards`/`--max-shard-size`, `--to-mysql`/`--to-postgis`, `--tiles3d NAME=PATH`, `--tiles3d-style`, `--imagery`, `--geocoder`.
-- **Utilities & Recipes:** `init`, `merge`, `build-mapsforge`, `build-pointcloud`, `build-splats`, `inspect`, `repair-roots`, `generate-test-dem`, `info`, `cesium-ign-downloader --pipeline`, plus the autonomous demos ([`build_ign_lidar_hd_demo.sh`](recipes/build_ign_lidar_hd_demo.sh), [`build_drone_geotagged_demo.sh`](recipes/build_drone_geotagged_demo.sh), [`build_pmtiles_dept_demo.sh`](recipes/build_pmtiles_dept_demo.sh), [`build_real_splat_demo.sh`](recipes/build_real_splat_demo.sh)) and zero-download comparison recipes in [`recipes/`](recipes/README.md).
+- **Utilities & Recipes:** `init`, `merge`, `build-mapsforge`, `build-pointcloud`, `build-splats`, `inspect`, `repair-roots`, `generate-test-dem`, `info`, `cesium-ign-downloader --pipeline`, plus the autonomous demos ([`build_ign_lidar_hd_demo.sh`](recipes/terrain/build_ign_lidar_hd_demo.sh), [`build_drone_geotagged_demo.sh`](recipes/terrain/build_drone_geotagged_demo.sh), [`build_pmtiles_dept_demo.sh`](recipes/terrain/build_pmtiles_dept_demo.sh), [`build_real_splat_demo.sh`](recipes/splats/build_real_splat_demo.sh)) and zero-download comparison recipes in [`recipes/`](recipes/README.md).
 
 ---
 

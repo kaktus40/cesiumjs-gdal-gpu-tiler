@@ -94,7 +94,7 @@ Applies to `build`, `build3dtiles` (`workers`), and `export` (`workers`).
 
 > **Why this study matters.** Draping orthoimagery onto roofs (`--drape`) turns geometry-only tiles into textured tiles: every affected `.glb` embeds one JPEG/WebP/KTX2 image, and that image dominates both the archive and GPU memory. The cost is **quadratic in `--drape-max-size`** (a `2048` px texture holds 4× the pixels of a `1024` px one and 16× those of a `512` px one), but the benefit is **not** quadratic: a tile can never show more detail than the source ortho contains. Choosing the largest value "to be safe" is therefore the most expensive default mistake in a draped pyramid — on the Paris `D075` department it multiplies the archive by **2.4×** for no visible gain on roofs. The measurements below locate that cliff precisely, so you can set the flag from evidence rather than intuition.
 
-#### Synthetic, fully reproducible run (`recipes/compare_drape_max_size.sh`)
+#### Synthetic, fully reproducible run (`recipes/comparisons/compare_drape_max_size.sh`)
 
 120 buildings, identical geometry, z=14 leaf zoom, JPEG q=72, 2048×2048 ortho (~1.09 m/px native), warm-up build discarded:
 
@@ -128,14 +128,14 @@ Identical 472 root children, 27,883 tiles and 564,633 features in all three vari
 Reproduce the synthetic study at any time (no download; needs `python3` and `gdal_translate`):
 
 ```bash
-./recipes/compare_drape_max_size.sh
+./recipes/comparisons/compare_drape_max_size.sh
 ```
 
 Re-run the real department comparison end to end (IGN recipe prerequisites required):
 
 ```bash
-REUSE_BUILTINS=1 BUILDINGS_MODE=drape DRAPE_MAX_SIZE=512 ./recipes/build_pmtiles_dept_demo.sh
-REUSE_BUILTINS=1 BUILDINGS_MODE=drape DRAPE_MAX_SIZE=1024 ./recipes/build_pmtiles_dept_demo.sh
+REUSE_BUILTINS=1 BUILDINGS_MODE=drape DRAPE_MAX_SIZE=512 ./recipes/terrain/build_pmtiles_dept_demo.sh
+REUSE_BUILTINS=1 BUILDINGS_MODE=drape DRAPE_MAX_SIZE=1024 ./recipes/terrain/build_pmtiles_dept_demo.sh
 ```
 
 ---
@@ -144,7 +144,7 @@ REUSE_BUILTINS=1 BUILDINGS_MODE=drape DRAPE_MAX_SIZE=1024 ./recipes/build_pmtile
 
 > **Why this study matters.** A GitHub Pages site is capped at **1 GiB**, and that quota is shared by everything you publish: the viewer, the guides, the demo images, and every archive. Each resource has its own zoom cap (`--max-zoom` for terrain and imagery, `--leaf-zoom` for 3D Tiles), and every extra zoom level multiplies tile count by roughly 4×. The three caps interact: imagery alone can consume more than half of the quota for detail nobody sees at city scale, while buildings cost mostly geometry and barely move between leaf zooms. Measuring each resource separately is the only way to spend the quota on what is actually visible.
 
-The run below uses Paris (`D075`, ~105 km², 564,633 buildings) with the full-detail pyramids already built by `recipes/build_pmtiles_dept_demo.sh`. Each row is a real `cesium-export --to-pmtiles` archive measured with a single shard, so shard splitting (which production uses at `--max-shard-size 90M`) does not distort comparisons. Terrain and imagery are re-exports of the *same* pyramid with a different `--max-zoom`; buildings are rebuilt per `--leaf-zoom` because a partial export would break `tileset.json`.
+The run below uses Paris (`D075`, ~105 km², 564,633 buildings) with the full-detail pyramids already built by `recipes/terrain/build_pmtiles_dept_demo.sh`. Each row is a real `cesium-export --to-pmtiles` archive measured with a single shard, so shard splitting (which production uses at `--max-shard-size 90M`) does not distort comparisons. Terrain and imagery are re-exports of the *same* pyramid with a different `--max-zoom`; buildings are rebuilt per `--leaf-zoom` because a partial export would break `tileset.json`.
 
 | Resource | Max zoom | Tiles | PMTiles size |
 |---|---:|---:|---:|
@@ -180,14 +180,14 @@ The run below uses Paris (`D075`, ~105 km², 564,633 buildings) with the full-de
 Reproduce the sweep (the demo run below is required once; ~30 s afterwards):
 
 ```bash
-./recipes/build_pmtiles_dept_demo.sh
-./recipes/compare_zoom_budget.sh
+./recipes/terrain/build_pmtiles_dept_demo.sh
+./recipes/comparisons/compare_zoom_budget.sh
 ```
 
 Publish the shared-site shape by overriding the imagery cap (add `BUILDINGS_STYLE_ZOOM=17` for the leaner variant):
 
 ```bash
-IMAGERY_MAX_ZOOM=17 BUILDINGS_STYLE_ZOOM=18 TERRAIN_MAX_ZOOM=18 ./recipes/build_pmtiles_dept_demo.sh
+IMAGERY_MAX_ZOOM=17 BUILDINGS_STYLE_ZOOM=18 TERRAIN_MAX_ZOOM=18 ./recipes/terrain/build_pmtiles_dept_demo.sh
 ```
 
 ---
@@ -323,7 +323,7 @@ The browser reads `/viewer-config.json` (`terrain`, `tilesets3d`, imagery/WMS se
 | **`cesium-tiler build-vector`** | `-i <SHP\|GPKG\|FGB...>`, `--style <STYLE.json>`, `-o <MBTILES>`, `--tile-format <webp\|png\|mvt>`, `--quality <1..=100>`, `--layer`, `--bbox`, `--min-zoom/--max-zoom`, `--simplification`, `--attributes`, `--format`, `--gzip/--no-gzip` | Builds a Mapbox-style WebP/PNG raster or MVT vector pyramid (`--quality` defaults to `55` for vector overlays, independent of `build-imagery` ortho `--quality`). |
 | **`cesium-tiler build-mapsforge`** | `-i <OSM.PBF\|GPKG\|PARQUET\|FGB\|SHP>...`, `-o <FILE.map>`, `--tag-mapping <FILE.xml\|json>`, `--comment <TEXT>` | Builds a native parallel **MapsForge v3 (`.map`)** offline vector map (Locus Map / Cruiser) with tag-mapping filtering, Douglas-Peucker simplification, tile clipping, and adaptive single/double-delta VBE encoding across 3 zoom intervals (`0..7`, `8..11`, `12..21`). |
 | **`cesium-tiler build-pointcloud`** | `-i <LAS\|LAZ\|DIR>...`, `-o <SQLITE\|DIR>`, `--source-srs <SRS>`, `--leaf-zoom <Z>`, `--lod-levels <N>`, `--vertical-datum <wgs84\|preserve>`, `--geoid-grid <PATH>`, `--compression <none\|quantize\|meshopt>`, `--meshopt`, `--quantize`/`--no-quantize`, `--no-gzip` | Converts `.las` / `.laz` / `.copc.laz` LiDAR point clouds into OGC 3D Tiles 1.1 `.glb` `POINTS` pyramids with `COLOR_0`, quantization/`meshopt` compression, and `EXT_structural_metadata` (`classification`, `intensity`). |
-| **`cesium-tiler build-splats`** | `-i <PLY\|SPLAT\|DIR>...`, `-o <SQLITE\|DIR>`, `--origin "LON,LAT,ALT"`, `--up-axis <y\|z\|neg-y>`, `--source-srs <SRS>`, `--vertical-datum <wgs84\|preserve>`, `--leaf-zoom <Z>`, `--lod-levels <N>`, `--max-splats-per-tile <N>`, `--sh-degree <0..=3>`, `--refine <replace\|add>`, `--min-opacity <F>`, `--no-gzip` | Converts 3D Gaussian Splatting `.ply` (binary/ASCII, SH `0..=3`) and `.splat` scenes into OGC 3D Tiles 1.1 `.glb` `KHR_gaussian_splatting` pyramids with voxel-merged `REPLACE` LODs (`CesiumJS 1.139+`). |
+| **`cesium-tiler build-splats`** | `-i <PLY\|SPLAT\|SPZ\|DIR>...`, `-o <SQLITE\|DIR>`, `--origin "LON,LAT,ALT"`, `--up-axis <y\|z\|neg-y>`, `--source-srs <SRS>`, `--vertical-datum <wgs84\|preserve>`, `--leaf-zoom <Z>`, `--lod-levels <N>`, `--max-splats-per-tile <N>`, `--sh-degree <0..=3>`, `--refine <replace\|add>`, `--min-opacity <F>`, `--no-gzip` | Converts 3D Gaussian Splatting `.ply` (binary/ASCII, SH `0..=3`), `.splat`, and `.spz` (Niantic SPZ) scenes into OGC 3D Tiles 1.1 `.glb` `KHR_gaussian_splatting` pyramids with voxel-merged `REPLACE` LODs (`CesiumJS 1.139+`). |
 | **`cesium-tiler inspect`** | `<FILE \| SQLITE>`, `--tile z/x/y` | Decodes a `.terrain` file (or SQLite entry) and prints ECEF header, height range, Horizon Occlusion Point, vertex/triangle counts, normals, watermask, and Extension 4 metadata. |
 | **`cesium-tiler repair-roots`** | `<SQLITE>` | Repairs low-zoom (`z <= 5`) root tiles in-place (< 1 s) for legacy archives so CesiumJS 3D mode renders the globe immediately. |
 | **`cesium-tiler generate-test-dem`** | `-o <TIF>`, `--west/--south/--east/--north`, `--width/--height` | Generates a synthetic alpine GeoTIFF DEM for zero-download testing and benchmarking. |

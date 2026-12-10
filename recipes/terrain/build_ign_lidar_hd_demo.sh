@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Resolve project root so the recipe works regardless of the caller's cwd.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+cd "${PROJECT_ROOT}"
+
 # =============================================================================
 # Autonomous IGN Geoplateforme LiDAR HD + ORTHO RGB -> OGC 3D Tiles 1.1
 # =============================================================================
@@ -20,7 +25,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./recipes/build_ign_lidar_hd_demo.sh [--download-only] [--serve] [-h|--help]
+Usage: ./recipes/terrain/build_ign_lidar_hd_demo.sh [--download-only] [--serve] [-h|--help]
 
 Options:
   --download-only  Query WFS and download IGN inputs into ./input/ign_lidar_hd/, then exit
@@ -381,6 +386,6 @@ else
     echo ""
   fi
   echo "Or re-run with auto-launch / smaller local crop:"
-  echo "  ./recipes/build_ign_lidar_hd_demo.sh --serve"
-  echo "  CLIP_SIZE_M=250 ./recipes/build_ign_lidar_hd_demo.sh --serve"
+  echo "  ./recipes/terrain/build_ign_lidar_hd_demo.sh --serve"
+  echo "  CLIP_SIZE_M=250 ./recipes/terrain/build_ign_lidar_hd_demo.sh --serve"
 fi

@@ -343,7 +343,24 @@ pub(super) fn assemble_tileset_json(
             "gltfUpAxis": "Y",
             "generator": "cesium-tiler build-splats (KHR_gaussian_splatting)"
         },
-        "extensionsUsed": ["KHR_gaussian_splatting"],
+        "extensionsUsed": [
+            "KHR_gaussian_splatting",
+            "KHR_gaussian_splatting_compression_spz_2",
+            "3DTILES_content_gltf"
+        ],
+        "extensionsRequired": ["3DTILES_content_gltf"],
+        "extensions": {
+            "3DTILES_content_gltf": {
+                "extensionsUsed": [
+                    "KHR_gaussian_splatting",
+                    "KHR_gaussian_splatting_compression_spz_2"
+                ],
+                "extensionsRequired": [
+                    "KHR_gaussian_splatting",
+                    "KHR_gaussian_splatting_compression_spz_2"
+                ]
+            }
+        },
         "geometricError": root_geom_err * 2.0,
         "root": root_node
     })

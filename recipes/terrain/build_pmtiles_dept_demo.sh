@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Resolve project root so the recipe works regardless of the caller's cwd.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+cd "${PROJECT_ROOT}"
+
 # =============================================================================
 # Autonomous Department-Scale PMTiles v3 Demo (for `cesium-pmtiles` plugin)
 # =============================================================================
@@ -11,7 +16,7 @@ set -euo pipefail
 #   3. `./output/pmtiles_demo/buildings_3dtiles.shards.json` (sharded <=90M: OGC 3D Tiles 1.1 .glb, style z18, ~347 MiB in meshopt)
 #
 # Measured PMTiles sizes for Paris (`D075`, ~105 km2, see
-# `docs/BENCHMARKS.md` and `recipes/compare_zoom_budget.sh`):
+# `docs/BENCHMARKS.md` and `recipes/comparisons/compare_zoom_budget.sh`):
 #   - Terrain RGE ALTI 1m + watermask (z=0..18, ~0.85m/post): 48,852 tiles (~32.7 MiB)
 #   - Imagery BD ORTHO 15cm           (z=0..18, ~0.39m/px)  : 24,974 tiles (~345.5 MiB)
 #   - Buildings 3D Tiles 1.1 style z18 (--compression meshopt): 84,020 tiles (~346.8 MiB)
@@ -19,7 +24,7 @@ set -euo pipefail
 # quota. Imagery is the dominant cost; set IMAGERY_MAX_ZOOM=17 to bring the
 # total down to ~484 MiB when the site also hosts the viewer, guides, or other
 # demos (add BUILDINGS_STYLE_ZOOM=17 to reach ~375 MiB). Run
-# `./recipes/compare_zoom_budget.sh` after this script to reproduce the
+# `./recipes/comparisons/compare_zoom_budget.sh` after this script to reproduce the
 # per-resource zoom table.
 #
 # Sharding rule:
@@ -49,7 +54,7 @@ TERRAIN_MAX_ERROR="${TERRAIN_MAX_ERROR:-1.0}"
 # leaf_zoom automatically when the department extent is too small for stable draping.
 #
 # Reuse already-built terrain/imagery pyramids (skips their expensive rebuild):
-#   REUSE_BUILTINS=1 ./recipes/build_pmtiles_dept_demo.sh
+#   REUSE_BUILTINS=1 ./recipes/terrain/build_pmtiles_dept_demo.sh
 # The existing SQLite pyramids under work/pmtiles_demo/<ZONE>/ must be complete.
 REUSE_BUILTINS="${REUSE_BUILTINS:-0}"
 BUILDINGS_MODE="${BUILDINGS_MODE:-style}"

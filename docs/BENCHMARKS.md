@@ -27,7 +27,7 @@ All benchmarks below were measured on the reference development workstation unle
 
 ## 2. National OpenStreetMap France Pipeline (`france-latest.osm.pbf`, 4.8 GiB)
 
-Reproducible via [`recipes/build_osm_example.sh`](../recipes/build_osm_example.sh).
+Reproducible via [`recipes/terrain/build_osm_example.sh`](../recipes/terrain/build_osm_example.sh).
 
 | Stage (`cesium-osm` Pure-Rust) | Input / Scope | Output Produced | File Size | Elapsed Time |
 |---|---|---|---:|---:|
@@ -70,7 +70,7 @@ Reproducible native-binary comparison ([`bench/benchmark_terrain.sh`](../bench/b
 
 ## 5. Paris (`D075`) 3D Tiles Texturing & PMTiles v3 Demo Benchmark
 
-Reproducible via [`recipes/build_pmtiles_dept_demo.sh`](../recipes/build_pmtiles_dept_demo.sh) on **Paris (`D075`, ~105 km², `564,633` buildings, `15,734,975` triangles)** with `--dem` (`RGE ALTI® 1 m`, `z = 0..18` + `watermask`) and `BD ORTHO® 15 cm` (`z = 0..18`, WebP `q=78`):
+Reproducible via [`recipes/terrain/build_pmtiles_dept_demo.sh`](../recipes/terrain/build_pmtiles_dept_demo.sh) on **Paris (`D075`, ~105 km², `564,633` buildings, `15,734,975` triangles)** with `--dem` (`RGE ALTI® 1 m`, `z = 0..18` + `watermask`) and `BD ORTHO® 15 cm` (`z = 0..18`, WebP `q=78`):
 
 | Variant (`build3dtiles` + `cesium-export --to-pmtiles --max-shard-size 90M`) | Zoom & LODs | Tiles | Build Time | Export Time | PMTiles Output | Total Demo Size *(with 33 MiB terrain + 348 MiB imagery)* |
 |---|---|---:|---:|---:|---|---:|
@@ -89,7 +89,7 @@ Reproducible via [`recipes/build_pmtiles_dept_demo.sh`](../recipes/build_pmtiles
 
 ### Per-Resource Zoom Budget for a 1 GiB GitHub Pages Site
 
-Reproducible via [`recipes/compare_zoom_budget.sh`](../recipes/compare_zoom_budget.sh) (reuses the full pyramids built by the demo recipe; ~31 s total). Each row is one real `cesium-export --to-pmtiles --shards 1` archive: terrain and imagery are the same `z=18` pyramid re-exported with `--max-zoom`, buildings are rebuilt per `--leaf-zoom` (`meshopt`) because a partial export would break `tileset.json`.
+Reproducible via [`recipes/comparisons/compare_zoom_budget.sh`](../recipes/comparisons/compare_zoom_budget.sh) (reuses the full pyramids built by the demo recipe; ~31 s total). Each row is one real `cesium-export --to-pmtiles --shards 1` archive: terrain and imagery are the same `z=18` pyramid re-exported with `--max-zoom`, buildings are rebuilt per `--leaf-zoom` (`meshopt`) because a partial export would break `tileset.json`.
 
 | Resource | Max zoom | Tiles | PMTiles size |
 |---|---:|---:|---:|
