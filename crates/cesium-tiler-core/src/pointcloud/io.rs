@@ -1,0 +1,375 @@
+//! LAS / LAZ / COPC streaming reader helpers for the point-cloud pipeline.
+//!
+//! Pure-Rust LAS 1.0-1.4 and LAZ/COPC decoding via the `laz` crate, plus CRS
+//! reprojection and bounded-RAM chunk flushing. Used by
+//! [`crate::pointcloud::build_pointcloud_pyramid`].
+
+use super::{LasHeader, LasPoint};
+use crate::gdal_io::ensure_gdal_registered;
+use crate::geoid::GeoidModel;
+use anyhow::{bail, Context, Result};
+use gdal_sys as sys;
+use std::ffi::CString;
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+pub(crate) fn read_u16_le(b: &[u8]) -> u16 {
+    u16::from_le_bytes([b[0], b[1]])
+}
+pub(crate) fn read_u32_le(b: &[u8]) -> u32 {
+    u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+}
+pub(crate) fn read_i32_le(b: &[u8]) -> i32 {
+    i32::from_le_bytes([b[0], b[1], b[2], b[3]])
+}
+pub(crate) fn read_u64_le(b: &[u8]) -> u64 {
+    u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+}
+pub(crate) fn read_f64_le(b: &[u8]) -> f64 {
+    f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+}
+
+fn parse_las_header<R: Read + Seek>(r: &mut R) -> Result<LasHeader> {
+    let mut hdr = [0u8; 375];
+    r.read_exact(&mut hdr[..227])
+        .context("Failed to read LAS public header")?;
+    if &hdr[0..4] != b"LASF" {
+        bail!("Not a valid LAS/LAZ file (missing 'LASF' magic)");
+    }
+    let version_major = hdr[24];
+    let version_minor = hdr[25];
+    if version_major != 1 {
+        bail!("Unsupported LAS major version {}", version_major);
+    }
+    let header_size = read_u16_le(&hdr[94..96]);
+    let point_offset = read_u32_le(&hdr[96..100]) as u64;
+    let vlr_count = read_u32_le(&hdr[100..104]);
+    let raw_fmt = hdr[104];
+    let is_laszip = (raw_fmt & 0x80) != 0;
+    let point_format = raw_fmt & 0x3F;
+    let point_record_len = read_u16_le(&hdr[105..107]);
+    let legacy_count = read_u32_le(&hdr[107..111]) as u64;
+    let scale = [
+        read_f64_le(&hdr[131..139]),
+        read_f64_le(&hdr[139..147]),
+        read_f64_le(&hdr[147..155]),
+    ];
+    let offset = [
+        read_f64_le(&hdr[155..163]),
+        read_f64_le(&hdr[163..171]),
+        read_f64_le(&hdr[171..179]),
+    ];
+
+    let point_count = if version_minor >= 4 && header_size >= 375 {
+        r.read_exact(&mut hdr[227..375])?;
+        let ext_count = read_u64_le(&hdr[247..255]);
+        if ext_count > 0 {
+            ext_count
+        } else {
+            legacy_count
+        }
+    } else {
+        legacy_count
+    };
+
+    // Scan VLRs for OGC WKT CRS (LASF_Projection / 2112) and LASzip (laszip encoded / 22204)
+    r.seek(SeekFrom::Start(header_size as u64))?;
+    let mut vlr_wkt = None;
+    let mut laz_vlr = None;
+    for _ in 0..vlr_count {
+        let mut vh = [0u8; 54];
+        if r.read_exact(&mut vh).is_err() {
+            break;
+        }
+        let user_id = String::from_utf8_lossy(&vh[2..18])
+            .trim_end_matches('\0')
+            .to_string();
+        let record_id = read_u16_le(&vh[18..20]);
+        let rec_len = read_u16_le(&vh[20..22]) as usize;
+        if user_id == "LASF_Projection" && record_id == 2112 && rec_len > 0 {
+            let mut buf = vec![0u8; rec_len];
+            r.read_exact(&mut buf)?;
+            let s = String::from_utf8_lossy(&buf)
+                .trim_end_matches('\0')
+                .trim()
+                .to_string();
+            if !s.is_empty() {
+                vlr_wkt = Some(s);
+            }
+        } else if user_id.eq_ignore_ascii_case("laszip encoded")
+            && record_id == 22204
+            && rec_len > 0
+        {
+            let mut buf = vec![0u8; rec_len];
+            r.read_exact(&mut buf)?;
+            laz_vlr = Some(buf);
+        } else {
+            r.seek(SeekFrom::Current(rec_len as i64))?;
+        }
+    }
+    if is_laszip && laz_vlr.is_none() {
+        bail!("LAZ file is missing the required LASzip VLR (record_id 22204)");
+    }
+
+    Ok(LasHeader {
+        version_minor,
+        point_offset,
+        point_format,
+        is_laszip,
+        point_record_len,
+        point_count,
+        scale,
+        offset,
+        vlr_wkt,
+        laz_vlr,
+    })
+}
+
+pub(crate) fn collect_las_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for p in inputs {
+        if p.is_dir() {
+            for entry in std::fs::read_dir(p)? {
+                let ep = entry?.path();
+                if ep.is_dir() {
+                    out.extend(collect_las_files(&[ep])?);
+                } else if is_las_or_laz(&ep) {
+                    out.push(ep);
+                }
+            }
+        } else if p.is_file() {
+            out.push(p.clone());
+        } else {
+            bail!("Point cloud input '{}' does not exist", p.display());
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn is_las_or_laz(p: &Path) -> bool {
+    let low = p.to_string_lossy().to_ascii_lowercase();
+    low.ends_with(".las") || low.ends_with(".laz")
+}
+
+fn classification_fallback_rgb(cls: u8, intensity: u16) -> [u8; 3] {
+    let shade = ((intensity >> 8) as u8).max(90);
+    match cls {
+        2 => [166, 124, 82],               // Ground
+        3..=5 => [64, shade.max(120), 64], // Vegetation
+        6 => [215, 110, 85],               // Building
+        9 => [56, 140, 220],               // Water
+        _ => [shade, shade, shade],
+    }
+}
+
+pub(crate) fn stream_las_points<F>(
+    path: &Path,
+    source_srs: Option<&str>,
+    geoid: Option<&GeoidModel>,
+    vertical_shift: f64,
+    mut on_batch: F,
+) -> Result<()>
+where
+    F: FnMut(&[LasPoint]) -> Result<()>,
+{
+    let f = File::open(path).with_context(|| format!("Failed to open '{}'", path.display()))?;
+    let mut r = BufReader::with_capacity(1024 * 1024, f);
+    let hdr = parse_las_header(&mut r)?;
+    if hdr.point_count == 0 {
+        return Ok(());
+    }
+
+    ensure_gdal_registered();
+    let srs_str = source_srs
+        .map(str::to_string)
+        .or_else(|| hdr.vlr_wkt.clone());
+    let ct = if let Some(ref srs) = srs_str {
+        let c_srs = CString::new(srs.as_str())?;
+        unsafe {
+            let src = sys::OSRNewSpatialReference(ptr_or_null());
+            if sys::OSRSetFromUserInput(src, c_srs.as_ptr()) != 0 {
+                sys::OSRDestroySpatialReference(src);
+                bail!("Invalid source CRS '{}' for '{}'", srs, path.display());
+            }
+            sys::OSRSetAxisMappingStrategy(
+                src,
+                sys::OSRAxisMappingStrategy::OAMS_TRADITIONAL_GIS_ORDER,
+            );
+            let dst = sys::OSRNewSpatialReference(ptr_or_null());
+            sys::OSRImportFromEPSG(dst, 4326);
+            sys::OSRSetAxisMappingStrategy(
+                dst,
+                sys::OSRAxisMappingStrategy::OAMS_TRADITIONAL_GIS_ORDER,
+            );
+            let ct = if sys::OSRIsSame(src, dst) != 0 {
+                std::ptr::null_mut()
+            } else {
+                sys::OCTNewCoordinateTransformation(src, dst)
+            };
+            sys::OSRDestroySpatialReference(src);
+            sys::OSRDestroySpatialReference(dst);
+            ct
+        }
+    } else {
+        std::ptr::null_mut()
+    };
+
+    let res = (|| -> Result<()> {
+        let rlen = hdr.point_record_len as usize;
+        if rlen < 20 {
+            bail!("Invalid LAS point record length {}", rlen);
+        }
+        r.seek(SeekFrom::Start(hdr.point_offset))?;
+
+        let (mut laz_decomp, mut raw_reader) = if hdr.is_laszip {
+            let vlr_bytes = hdr.laz_vlr.as_deref().context("Missing LASzip VLR")?;
+            let vlr = laz::LazVlr::read_from(vlr_bytes).context("Failed to parse LASzip VLR")?;
+            let decomp = laz::LasZipDecompressor::new(r, vlr)
+                .context("Failed to initialize pure-Rust LAZ decompressor")?;
+            (Some(decomp), None)
+        } else {
+            (None, Some(r))
+        };
+
+        let mut batch_pts: Vec<LasPoint> = Vec::with_capacity(8192);
+        let mut rec = vec![0u8; rlen];
+        let fmt = hdr.point_format;
+        let has_rgb_at = match fmt {
+            2 => Some(20usize),
+            3 | 5 => Some(28usize),
+            7 | 8 | 10 => Some(30usize),
+            _ => None,
+        };
+        let is_extended = fmt >= 6 || hdr.version_minor >= 4 && fmt >= 6;
+
+        let mut xs = Vec::with_capacity(8192);
+        let mut ys = Vec::with_capacity(8192);
+        let mut zs = Vec::with_capacity(8192);
+        let mut metas: Vec<([u8; 3], u8, u16)> = Vec::with_capacity(8192);
+
+        for _ in 0..hdr.point_count {
+            if let Some(ref mut decomp) = laz_decomp {
+                decomp.decompress_one(&mut rec)?;
+            } else if let Some(ref mut rr) = raw_reader {
+                rr.read_exact(&mut rec)?;
+            }
+            let x = read_i32_le(&rec[0..4]) as f64 * hdr.scale[0] + hdr.offset[0];
+            let y = read_i32_le(&rec[4..8]) as f64 * hdr.scale[1] + hdr.offset[1];
+            let z = read_i32_le(&rec[8..12]) as f64 * hdr.scale[2] + hdr.offset[2];
+            let intensity = read_u16_le(&rec[12..14]);
+            let classification = if is_extended && rlen > 16 {
+                rec[16]
+            } else if rlen > 15 {
+                rec[15] & 0x1F
+            } else {
+                0
+            };
+            let rgb = if let Some(off) = has_rgb_at {
+                if off + 6 <= rlen {
+                    [
+                        (read_u16_le(&rec[off..off + 2]) >> 8) as u8,
+                        (read_u16_le(&rec[off + 2..off + 4]) >> 8) as u8,
+                        (read_u16_le(&rec[off + 4..off + 6]) >> 8) as u8,
+                    ]
+                } else {
+                    classification_fallback_rgb(classification, intensity)
+                }
+            } else {
+                classification_fallback_rgb(classification, intensity)
+            };
+            xs.push(x);
+            ys.push(y);
+            zs.push(z);
+            metas.push((rgb, classification, intensity));
+
+            if xs.len() >= 8192 {
+                flush_point_chunk(
+                    &mut xs,
+                    &mut ys,
+                    &mut zs,
+                    &mut metas,
+                    ct,
+                    geoid,
+                    vertical_shift,
+                    &mut batch_pts,
+                );
+                on_batch(&batch_pts)?;
+                batch_pts.clear();
+            }
+        }
+        if !xs.is_empty() {
+            flush_point_chunk(
+                &mut xs,
+                &mut ys,
+                &mut zs,
+                &mut metas,
+                ct,
+                geoid,
+                vertical_shift,
+                &mut batch_pts,
+            );
+            on_batch(&batch_pts)?;
+            batch_pts.clear();
+        }
+        Ok(())
+    })();
+
+    if !ct.is_null() {
+        unsafe {
+            sys::OCTDestroyCoordinateTransformation(ct);
+        }
+    }
+    res
+}
+
+#[inline]
+fn ptr_or_null() -> *const std::os::raw::c_char {
+    std::ptr::null()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flush_point_chunk(
+    xs: &mut Vec<f64>,
+    ys: &mut Vec<f64>,
+    zs: &mut Vec<f64>,
+    metas: &mut Vec<([u8; 3], u8, u16)>,
+    ct: sys::OGRCoordinateTransformationH,
+    geoid: Option<&GeoidModel>,
+    vertical_shift: f64,
+    out: &mut Vec<LasPoint>,
+) {
+    if !ct.is_null() {
+        unsafe {
+            sys::OCTTransform(
+                ct,
+                xs.len() as i32,
+                xs.as_mut_ptr(),
+                ys.as_mut_ptr(),
+                zs.as_mut_ptr(),
+            );
+        }
+    }
+    for i in 0..xs.len() {
+        let lon = xs[i];
+        let lat = ys[i];
+        if !lon.is_finite() || !lat.is_finite() || lat.abs() > 90.0 {
+            continue;
+        }
+        let z_m = zs[i] + geoid.map_or(0.0, |g| g.undulation_m(lon, lat)) + vertical_shift;
+        let (rgb, classification, intensity) = metas[i];
+        out.push(LasPoint {
+            lon,
+            lat,
+            z_m,
+            rgb,
+            classification,
+            intensity,
+        });
+    }
+    xs.clear();
+    ys.clear();
+    zs.clear();
+    metas.clear();
+}
