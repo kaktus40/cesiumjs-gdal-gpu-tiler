@@ -171,6 +171,58 @@ fn binary_and_ascii_ply_plus_splat_readers_decode_sh_scale_rot_opacity() {
 }
 
 #[test]
+fn spz_reader_decodes_records_and_dispatches_by_extension() {
+    let tmp = std::env::temp_dir().join("cesium_spz_io_test");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 32-byte Niantic .spz record layout (pos f32 x3, scale f32 x3, rgba u8 x4, rot u8 x4).
+    let spz_file = tmp.join("mini.spz");
+    let mut sb = Vec::new();
+    for v in [1.0f32, 2.0, 3.0, 0.25, 0.5, 0.75] {
+        sb.extend_from_slice(&v.to_le_bytes());
+    }
+    sb.extend_from_slice(&[255u8, 128, 0, 200]); // RGBA
+    sb.extend_from_slice(&[255u8, 128, 128, 128]); // (w, x, y, z) quantized
+    std::fs::write(&spz_file, sb).unwrap();
+
+    let mut s_out = Vec::new();
+    io::stream_nianticsplat(&spz_file, |b| {
+        s_out.extend_from_slice(b);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s_out.len(), 1);
+    assert!((s_out[0].pos[0] - 1.0).abs() < 1e-5);
+    assert!((s_out[0].pos[1] - 2.0).abs() < 1e-5);
+    assert!((s_out[0].pos[2] - 3.0).abs() < 1e-5);
+    assert!((s_out[0].scale[0] - 0.25).abs() < 1e-5);
+    assert!((s_out[0].scale[1] - 0.5).abs() < 1e-5);
+    assert!((s_out[0].scale[2] - 0.75).abs() < 1e-5);
+    // .spz stores normalised RGB directly in sh_dc (not divided by SH_C0).
+    assert!((s_out[0].sh_dc[0] - 1.0).abs() < 1e-5);
+    assert!((s_out[0].sh_dc[1] - 128.0 / 255.0).abs() < 1e-4);
+    assert!((s_out[0].sh_dc[2] - 0.0).abs() < 1e-5);
+    // Opacity is the raw alpha channel.
+    assert!((s_out[0].opacity - 200.0 / 255.0).abs() < 1e-5);
+
+    // stream_splat_file_dispatch routes .spz to the Niantic reader.
+    let mut d_out = Vec::new();
+    io::stream_splat_file_dispatch(&spz_file, 0, |b| {
+        d_out.extend_from_slice(b);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(d_out.len(), 1);
+
+    // collect_splat_files picks up .spz inputs.
+    let collected = io::collect_splat_files(std::slice::from_ref(&tmp)).unwrap();
+    assert!(collected.iter().any(|p| p.extension().unwrap() == "spz"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn builds_splats_3dtiles_replace_and_add_with_khr_gaussian_splatting() {
     let tmp = std::env::temp_dir().join("cesium_splats_e2e_test");
     let _ = std::fs::remove_dir_all(&tmp);
@@ -232,6 +284,16 @@ fn builds_splats_3dtiles_replace_and_add_with_khr_gaussian_splatting() {
         .unwrap();
     let ts: serde_json::Value = serde_json::from_str(&ts_str).unwrap();
     assert_eq!(ts["extensionsUsed"][0], "KHR_gaussian_splatting");
+    // CesiumJS 1.145 only recognises the GLB as a Gaussian splat when the
+    // 3DTILES_content_gltf extension is declared on the tileset (and required).
+    assert!(ts["extensionsUsed"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("3DTILES_content_gltf")));
+    assert!(ts["extensionsRequired"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("3DTILES_content_gltf")));
     assert_eq!(ts["root"]["refine"], "REPLACE");
 
     let glb: Vec<u8> = conn
