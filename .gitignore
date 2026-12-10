@@ -13,6 +13,7 @@
 /cesium-tiler.toml
 /tin.toml
 /.ign-volume-cache.json
+/agy.txt
 
 # Local static exports used to try out viewer/index.html
 /viewer/data/

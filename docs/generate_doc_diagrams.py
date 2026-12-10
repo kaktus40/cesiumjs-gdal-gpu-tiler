@@ -546,7 +546,8 @@ def fig10_gaussian_splatting_pipeline():
         "• log(scale_0..2)   -->  exp(s) linear positive SCALE\n"
         "• logit(opacity)     -->  sigmoid(o) linear [0, 1] OPACITY\n"
         "• rot (w, x, y, z)   -->  unit quaternion [x, y, z, w]\n"
-        "• planar f_rest_*   -->  SH_DEGREE_0..3 RGB + COLOR_0 fallback"
+        "• planar f_rest_*   -->  SH_DEGREE_0..3 RGB + COLOR_0 fallback\n"
+        "• .spz (Niantic)   -->  decompressed into the same Splat"
     )
     ax.text(0.7, 2.15, conv, ha="left", va="center", fontsize=7.4, color="#1e293b", linespacing=1.45)
     ax.axis("off")

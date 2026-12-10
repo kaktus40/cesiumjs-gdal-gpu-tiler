@@ -426,7 +426,7 @@ cesiumjs-gdal-gpu-tiler/
     │   │   │   ├── mod.rs             # Orchestrator, SplatConfig, SplatStats & Pass 1/Pass 2 flow
     │   │   │   ├── math.rs            # UpAxis, sigmoid, Bowring ECEF, ENU<->glTF Y-up quaternions
     │   │   │   ├── ply.rs             # Streaming binary/ASCII 3DGS .ply parser (SH 0..3)
-    │   │   │   ├── io.rs              # Format dispatch, file discovery & Antimatter15 .splat reader
+    │   │   │   ├── io.rs              # Format dispatch, file discovery, Antimatter15 .splat & Niantic .spz streaming
     │   │   │   ├── georef.rs          # --origin ENU placement & GDAL/PROJ georeferenced mapper
     │   │   │   ├── spill.rs           # Bounded-RAM 64-shard binary out-of-core spill I/O
     │   │   │   ├── lod.rs             # 3D voxel clustering (REPLACE) & tileset.json tree builder

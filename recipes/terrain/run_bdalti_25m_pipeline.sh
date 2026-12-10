@@ -7,13 +7,13 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 cd "${PROJECT_ROOT}"
 
 # ==============================================================================
-# Lance le pipeline complet BD ALTI 25m France :
-#   téléchargement par département -> tuilage z_max -> nettoyage -> fusion -> PMTiles (<= 45 Go/shard)
-# Affiche un récapitulatif de métriques en fin d'exécution.
+# Run the complete BD ALTI 25m France pipeline:
+#   per-department download -> tiling at z_max -> cleanup -> merge -> PMTiles (<= 45 GB/shard)
+# Print a metrics summary at the end of the run.
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 DEPLOY_DIR="$REPO_ROOT/deploy/bdalti_25m"
 WORK_DIR="$REPO_ROOT/work/bdalti_25m"
 
@@ -34,19 +34,19 @@ SECS=$((ELAPSED % 60))
 
 echo ""
 echo "========================================================================"
-echo " MÉTRIQUES PIPELINE BD ALTI 25m FRANCE"
+echo " BD ALTI 25m FRANCE PIPELINE METRICS"
 echo "========================================================================"
-printf " Durée totale        : %02dh %02dm %02ds (%ds)\n" "$HOURS" "$MINS" "$SECS" "$ELAPSED"
+printf " Total duration      : %02dh %02dm %02ds (%ds)\n" "$HOURS" "$MINS" "$SECS" "$ELAPSED"
 if [[ -f "$WORK_DIR/.pipeline-state.json" ]]; then
   DEPTS=$(grep -o '"BDALTIV2_[^"]*"' "$WORK_DIR/.pipeline-state.json" | wc -l || echo "?")
-  echo " Livraisons traitées : $DEPTS"
+  echo " Deliveries processed: $DEPTS"
 fi
 if [[ -d "$DEPLOY_DIR" ]]; then
-  echo " Taille déployable   : $(du -sh "$DEPLOY_DIR" | cut -f1)"
-  echo " Fichiers générés    :"
+  echo " Deployable size     : $(du -sh "$DEPLOY_DIR" | cut -f1)"
+  echo " Generated files     :"
   ls -lh "$DEPLOY_DIR"
 fi
-echo " Espace disque libre : $(df -h "$REPO_ROOT" | awk 'NR==2 {print $4 " / " $2}')"
+echo " Free disk space     : $(df -h "$REPO_ROOT" | awk 'NR==2 {print $4 " / " $2}')"
 if [[ -f "$WORK_DIR/benchmark_metrics.md" ]]; then
   echo ""
   cat "$WORK_DIR/benchmark_metrics.md"
