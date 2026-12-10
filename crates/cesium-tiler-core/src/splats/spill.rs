@@ -46,10 +46,11 @@ pub(super) fn ancestor_shard_index(coord: TileCoord, min_z: u8) -> usize {
     ((ax.wrapping_mul(73_856_093) ^ ay.wrapping_mul(19_349_663)) as usize) % NUM_SHARDS
 }
 
-/// Return the fixed binary byte width (`84 + 12 * sh_rest_len`) of one spilled splat record.
+/// Return the fixed binary byte width (`92 + 12 * sh_rest_len`) of one spilled splat record
+/// (84 legacy bytes + 8 bytes for the cached WGS84 altitude).
 #[inline]
 pub(super) fn spill_record_byte_len(sh_rest_len: usize) -> usize {
-    84 + sh_rest_len * 12
+    92 + sh_rest_len * 12
 }
 
 /// Serialize `(coord, rec)` into a compact little-endian spill record inside `buf`.
@@ -77,6 +78,7 @@ pub(super) fn write_spill_record(
         buf.extend_from_slice(&v.to_le_bytes());
     }
     buf.extend_from_slice(&rec.importance.to_le_bytes());
+    buf.extend_from_slice(&rec.alt.to_le_bytes());
     for i in 0..sh_rest_len {
         let t = rec.sh_rest.get(i).copied().unwrap_or([0.0; 3]);
         for v in t {
@@ -98,15 +100,17 @@ pub(super) fn read_spill_record(b: &[u8], sh_rest_len: usize) -> (TileCoord, Spl
     let opacity = f32_at(64);
     let sh_dc = [f32_at(68), f32_at(72), f32_at(76)];
     let importance = f32_at(80);
+    let alt = f64::from_le_bytes(b[84..92].try_into().unwrap());
     let mut sh_rest = Vec::with_capacity(sh_rest_len);
     for i in 0..sh_rest_len {
-        let o = 84 + i * 12;
+        let o = 92 + i * 12;
         sh_rest.push([f32_at(o), f32_at(o + 4), f32_at(o + 8)]);
     }
     (
         TileCoord::new(z, tx, ty),
         SplatTileRecord {
             ecef,
+            alt,
             scale,
             rot_ecef,
             opacity,

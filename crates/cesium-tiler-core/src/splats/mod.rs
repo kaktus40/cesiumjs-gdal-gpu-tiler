@@ -30,8 +30,8 @@ use self::lod::{
     assemble_tileset_json, bounds_to_region, voxel_cluster_splats, EncodedMeta, SplatContent,
     SplatRegion, SplatTileNode,
 };
+use self::math::tile_enu_to_ecef_transform;
 pub use self::math::UpAxis;
-use self::math::{ecef_to_geodetic, tile_enu_to_ecef_transform};
 use self::spill::{
     ancestor_shard_index, read_spill_record, spill_record_byte_len, tile_coord_for_lonlat,
     write_spill_record, SpillDirGuard, NUM_SHARDS,
@@ -278,7 +278,7 @@ fn spill_splats_to_shards(
 /// Encode a single tile's Gaussians into a `.glb` (and optional gzip) payload with tight spatial metadata.
 fn encode_splat_tile_job(
     coord: TileCoord,
-    splats: Vec<SplatTileRecord>,
+    splats: &[SplatTileRecord],
     children_coords: Vec<TileCoord>,
     out_sh_deg: u8,
     gzip: bool,
@@ -290,8 +290,8 @@ fn encode_splat_tile_job(
     let mut sum_z = 0.0f64;
     let mut e_min = [f64::INFINITY; 3];
     let mut e_max = [f64::NEG_INFINITY; 3];
-    for s in &splats {
-        let (_, _, alt) = ecef_to_geodetic(s.ecef);
+    for s in splats {
+        let alt = s.alt;
         min_alt = min_alt.min(alt);
         max_alt = max_alt.max(alt);
         sum_z += alt;
@@ -306,8 +306,8 @@ fn encode_splat_tile_job(
     let diag_m = (dx * dx + dy * dy + dz * dz).sqrt().max(1.0);
     let mean_alt = sum_z / (splats.len() as f64).max(1.0);
     let center = geodetic_to_ecef(clon, clat, mean_alt);
-    let glb = encode_splats_glb(&splats, clon, clat, center, out_sh_deg)?;
-    let payload = if gzip { gzip_compress(&glb, 6)? } else { glb };
+    let glb = encode_splats_glb(splats, clon, clat, center, out_sh_deg)?;
+    let payload = if gzip { gzip_compress(&glb, 9)? } else { glb };
     Ok(EncodedSplatTile {
         coord,
         center_lon: clon,
@@ -383,156 +383,211 @@ pub fn build_splats_pyramid(cfg: &SplatConfig) -> Result<SplatStats> {
         }
     };
 
-    let mut total_bytes = 0u64;
-    let mut tiles_written = 0u64;
-    let mut replace_meta: BTreeMap<TileCoord, EncodedMeta> = BTreeMap::new();
-    let mut add_nodes: Vec<SplatTileNode> = Vec::new();
     let max_cap = cfg.max_splats_per_tile.max(64);
     let out_sh_deg = cfg.sh_degree.min(3);
 
-    // Pass 2: Process each ancestor shard independently under bounded RAM.
-    for sp in &shard_paths {
-        let meta = std::fs::metadata(sp)?;
-        if meta.len() == 0 {
-            let _ = std::fs::remove_file(sp);
-            continue;
-        }
-        let rec_count = (meta.len() as usize) / spill_rec_bytes;
-        let mut tiles_by_coord: BTreeMap<TileCoord, Vec<SplatTileRecord>> = BTreeMap::new();
-        {
-            let mut r = BufReader::with_capacity(512 * 1024, File::open(sp)?);
-            let mut raw = vec![0u8; spill_rec_bytes];
-            for _ in 0..rec_count {
-                r.read_exact(&mut raw)?;
-                let (coord, sp_rec) = read_spill_record(&raw, sh_rest_len);
-                tiles_by_coord.entry(coord).or_default().push(sp_rec);
-            }
-        }
-        let _ = std::fs::remove_file(sp);
+    // Pass 2: Process each ancestor shard. Encoding is parallelised across shards and
+    // within each shard; results are merged sequentially to keep SQLite writes ordered.
+    struct ShardOut {
+        total_bytes: u64,
+        tiles_written: u64,
+        sink_batch: Vec<(TileCoord, Vec<u8>)>,
+        replace_meta: BTreeMap<TileCoord, EncodedMeta>,
+        add_nodes: Vec<SplatTileNode>,
+    }
 
-        let encoded: Vec<EncodedSplatTile> = match cfg.refine {
-            SplatRefineMode::Add => pool.install(|| {
-                tiles_by_coord
-                    .into_par_iter()
-                    .map(|(coord, mut splats)| {
-                        if splats.len() > max_cap {
-                            splats.sort_by(|a, b| b.importance.total_cmp(&a.importance));
-                            splats.truncate(max_cap);
+    let shard_outputs: Vec<ShardOut> = pool.install(|| {
+        shard_paths
+            .par_iter()
+            .filter_map(|sp| -> Option<ShardOut> {
+                let meta = std::fs::metadata(sp).ok()?;
+                if meta.len() == 0 {
+                    let _ = std::fs::remove_file(sp);
+                    return None;
+                }
+                let rec_count = (meta.len() as usize) / spill_rec_bytes;
+                let mut tiles_by_coord: BTreeMap<TileCoord, Vec<SplatTileRecord>> = BTreeMap::new();
+                {
+                    let mut r = BufReader::with_capacity(512 * 1024, File::open(sp).ok()?);
+                    let mut raw = vec![0u8; spill_rec_bytes];
+                    for _ in 0..rec_count {
+                        if r.read_exact(&mut raw).is_err() {
+                            break;
                         }
-                        encode_splat_tile_job(coord, splats, Vec::new(), out_sh_deg, cfg.gzip)
-                    })
-                    .collect::<Result<Vec<_>>>()
-            })?,
-            SplatRefineMode::Replace => {
-                let mut level_tiles: BTreeMap<TileCoord, Vec<SplatTileRecord>> = tiles_by_coord
-                    .into_iter()
-                    .map(|(coord, mut splats)| {
-                        if splats.len() > max_cap {
-                            splats.sort_by(|a, b| b.importance.total_cmp(&a.importance));
-                            splats.truncate(max_cap);
-                        }
-                        (coord, splats)
-                    })
-                    .collect();
-
-                let mut all_jobs: Vec<(TileCoord, Vec<SplatTileRecord>, Vec<TileCoord>)> =
-                    level_tiles
-                        .iter()
-                        .map(|(&c, s)| (c, s.clone(), Vec::new()))
-                        .collect();
-
-                for z in (min_z..leaf_z).rev() {
-                    let mut grouped: BTreeMap<TileCoord, (Vec<TileCoord>, Vec<SplatTileRecord>)> =
-                        BTreeMap::new();
-                    for (child_coord, child_splats) in level_tiles {
-                        let parent_coord =
-                            TileCoord::new(z, child_coord.x >> 1, child_coord.y >> 1);
-                        let entry = grouped.entry(parent_coord).or_default();
-                        entry.0.push(child_coord);
-                        entry.1.extend(child_splats);
+                        let (coord, sp_rec) = read_spill_record(&raw, sh_rest_len);
+                        tiles_by_coord.entry(coord).or_default().push(sp_rec);
                     }
-                    let next_level: BTreeMap<TileCoord, Vec<SplatTileRecord>> = pool
-                        .install(|| {
-                            grouped
+                }
+                let _ = std::fs::remove_file(sp);
+
+                let encoded: Vec<EncodedSplatTile> = match cfg.refine {
+                    SplatRefineMode::Add => tiles_by_coord
+                        .into_par_iter()
+                        .map(|(coord, mut splats)| {
+                            if splats.len() > max_cap {
+                                splats.sort_by(|a, b| b.importance.total_cmp(&a.importance));
+                                splats.truncate(max_cap);
+                            }
+                            encode_splat_tile_job(coord, &splats, Vec::new(), out_sh_deg, cfg.gzip)
+                        })
+                        .collect::<Result<Vec<_>>>()
+                        .ok()?,
+                    SplatRefineMode::Replace => {
+                        let mut level_tiles: BTreeMap<TileCoord, Vec<SplatTileRecord>> =
+                            tiles_by_coord
+                                .into_iter()
+                                .map(|(coord, mut splats)| {
+                                    if splats.len() > max_cap {
+                                        splats
+                                            .sort_by(|a, b| b.importance.total_cmp(&a.importance));
+                                        splats.truncate(max_cap);
+                                    }
+                                    (coord, splats)
+                                })
+                                .collect();
+
+                        let mut encoded: Vec<EncodedSplatTile> = Vec::new();
+                        let leaf_coords: Vec<TileCoord> = level_tiles.keys().copied().collect();
+                        let leaf_encoded: Vec<EncodedSplatTile> = leaf_coords
+                            .par_iter()
+                            .map(|&c| {
+                                let s = level_tiles.get(&c).unwrap();
+                                encode_splat_tile_job(c, s, Vec::new(), out_sh_deg, cfg.gzip)
+                            })
+                            .collect::<Result<Vec<_>>>()
+                            .ok()?;
+                        encoded.extend(leaf_encoded);
+
+                        for z in (min_z..leaf_z).rev() {
+                            let mut grouped: BTreeMap<
+                                TileCoord,
+                                (Vec<TileCoord>, Vec<SplatTileRecord>),
+                            > = BTreeMap::new();
+                            for (child_coord, child_splats) in std::mem::take(&mut level_tiles) {
+                                let parent_coord =
+                                    TileCoord::new(z, child_coord.x >> 1, child_coord.y >> 1);
+                                let entry = grouped.entry(parent_coord).or_default();
+                                entry.0.push(child_coord);
+                                entry.1.extend(child_splats);
+                            }
+                            let (next_level, level_encoded): (
+                                BTreeMap<TileCoord, Vec<SplatTileRecord>>,
+                                Vec<EncodedSplatTile>,
+                            ) = grouped
                                 .into_par_iter()
                                 .map(|(pcoord, (children_coords, pooled))| {
                                     let clustered = voxel_cluster_splats(pooled, max_cap);
-                                    (pcoord, (clustered, children_coords))
+                                    let level_sh =
+                                        out_sh_deg.saturating_sub(leaf_z.saturating_sub(pcoord.z));
+                                    let job = encode_splat_tile_job(
+                                        pcoord,
+                                        &clustered,
+                                        children_coords,
+                                        level_sh,
+                                        cfg.gzip,
+                                    )?;
+                                    Ok((pcoord, clustered, job))
                                 })
-                                .collect::<Vec<_>>()
-                        })
-                        .into_iter()
-                        .map(|(pcoord, (clustered, children_coords))| {
-                            all_jobs.push((pcoord, clustered.clone(), children_coords));
-                            (pcoord, clustered)
-                        })
-                        .collect();
-                    level_tiles = next_level;
+                                .collect::<Result<Vec<_>>>()
+                                .ok()?
+                                .into_iter()
+                                .fold(
+                                    (BTreeMap::new(), Vec::new()),
+                                    |(mut m, mut v), (pcoord, clustered, job)| {
+                                        m.insert(pcoord, clustered);
+                                        v.push(job);
+                                        (m, v)
+                                    },
+                                );
+                            encoded.extend(level_encoded);
+                            level_tiles = next_level;
+                        }
+
+                        encoded
+                    }
+                };
+
+                let mut sink_batch: Vec<(TileCoord, Vec<u8>)> = Vec::with_capacity(encoded.len());
+                let mut replace_meta: BTreeMap<TileCoord, EncodedMeta> = BTreeMap::new();
+                let mut add_nodes: Vec<SplatTileNode> = Vec::new();
+                let mut total_bytes = 0u64;
+                let mut tiles_written = 0u64;
+                for t in encoded {
+                    let rel_uri = format!("{}/{}/{}.glb", t.coord.z, t.coord.x, t.coord.y);
+                    total_bytes += t.payload.len() as u64;
+                    tiles_written += 1;
+
+                    if sqlite_sink.is_some() {
+                        sink_batch.push((t.coord, t.payload));
+                    } else {
+                        let p = cfg.output.join(&rel_uri);
+                        if let Some(parent) = p.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let _ = std::fs::write(p, &t.payload);
+                    }
+
+                    match cfg.refine {
+                        SplatRefineMode::Replace => {
+                            replace_meta.insert(
+                                t.coord,
+                                EncodedMeta {
+                                    center_lon: t.center_lon,
+                                    center_lat: t.center_lat,
+                                    center: t.center,
+                                    diag_m: t.diag_m,
+                                    min_alt: t.min_alt,
+                                    max_alt: t.max_alt,
+                                    rel_uri,
+                                    children_coords: t.children_coords,
+                                },
+                            );
+                        }
+                        SplatRefineMode::Add => {
+                            let b = t.coord.bounds();
+                            add_nodes.push(SplatTileNode {
+                                bounding_volume: SplatRegion {
+                                    region: bounds_to_region(&b, t.min_alt - 1.0, t.max_alt + 1.0),
+                                },
+                                geometric_error: (t.diag_m / 16.0).max(1.0),
+                                refine: Some("ADD"),
+                                transform: Some(tile_enu_to_ecef_transform(
+                                    t.center_lon,
+                                    t.center_lat,
+                                    t.center,
+                                )),
+                                content: Some(SplatContent { uri: rel_uri }),
+                                children: Vec::new(),
+                            });
+                        }
+                    }
                 }
 
-                pool.install(|| {
-                    all_jobs
-                        .into_par_iter()
-                        .map(|(c, s, ch)| encode_splat_tile_job(c, s, ch, out_sh_deg, cfg.gzip))
-                        .collect::<Result<Vec<_>>>()
-                })?
-            }
-        };
+                Some(ShardOut {
+                    total_bytes,
+                    tiles_written,
+                    sink_batch,
+                    replace_meta,
+                    add_nodes,
+                })
+            })
+            .collect()
+    });
 
-        let mut sink_batch: Vec<(TileCoord, Vec<u8>)> = Vec::with_capacity(encoded.len());
-        for t in encoded {
-            let rel_uri = format!("{}/{}/{}.glb", t.coord.z, t.coord.x, t.coord.y);
-            total_bytes += t.payload.len() as u64;
-            tiles_written += 1;
-
-            if sqlite_sink.is_some() {
-                sink_batch.push((t.coord, t.payload));
-            } else {
-                let p = cfg.output.join(&rel_uri);
-                if let Some(parent) = p.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(p, &t.payload)?;
-            }
-
-            match cfg.refine {
-                SplatRefineMode::Replace => {
-                    replace_meta.insert(
-                        t.coord,
-                        EncodedMeta {
-                            center_lon: t.center_lon,
-                            center_lat: t.center_lat,
-                            center: t.center,
-                            diag_m: t.diag_m,
-                            min_alt: t.min_alt,
-                            max_alt: t.max_alt,
-                            rel_uri,
-                            children_coords: t.children_coords,
-                        },
-                    );
-                }
-                SplatRefineMode::Add => {
-                    let b = t.coord.bounds();
-                    add_nodes.push(SplatTileNode {
-                        bounding_volume: SplatRegion {
-                            region: bounds_to_region(&b, t.min_alt - 1.0, t.max_alt + 1.0),
-                        },
-                        geometric_error: (t.diag_m / 16.0).max(1.0),
-                        refine: Some("ADD"),
-                        transform: Some(tile_enu_to_ecef_transform(
-                            t.center_lon,
-                            t.center_lat,
-                            t.center,
-                        )),
-                        content: Some(SplatContent { uri: rel_uri }),
-                        children: Vec::new(),
-                    });
-                }
-            }
-        }
-        if let Some(ref mut sink) = sqlite_sink {
-            sink.write_batch(sink_batch)?;
-        }
+    let mut total_bytes = 0u64;
+    let mut tiles_written = 0u64;
+    let mut sink_batch: Vec<(TileCoord, Vec<u8>)> = Vec::new();
+    let mut replace_meta: BTreeMap<TileCoord, EncodedMeta> = BTreeMap::new();
+    let mut add_nodes: Vec<SplatTileNode> = Vec::new();
+    for out in shard_outputs {
+        total_bytes += out.total_bytes;
+        tiles_written += out.tiles_written;
+        sink_batch.extend(out.sink_batch);
+        replace_meta.extend(out.replace_meta);
+        add_nodes.extend(out.add_nodes);
+    }
+    if let Some(ref mut sink) = sqlite_sink {
+        sink.write_batch(sink_batch)?;
     }
 
     let tileset_json =

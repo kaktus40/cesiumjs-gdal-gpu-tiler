@@ -157,6 +157,7 @@ fn merge_cluster_bucket(
 
     let mut w_sum = 0.0f64;
     let mut mean_p = [0.0f64; 3];
+    let mut mean_alt = 0.0f64;
     let mut mean_dc = [0.0f64; 3];
     let mut mean_rest = vec![[0.0f64; 3]; sh_rest_len];
     let mut mean_scale = [0.0f64; 3];
@@ -177,6 +178,7 @@ fn merge_cluster_bucket(
             mean_dc[k] += s.sh_dc[k] as f64 * w;
             mean_scale[k] += s.scale[k] as f64 * w;
         }
+        mean_alt += s.alt * w;
         for (r_idx, acc) in mean_rest.iter_mut().enumerate() {
             let t = s.sh_rest.get(r_idx).copied().unwrap_or([0.0; 3]);
             for k in 0..3 {
@@ -191,6 +193,7 @@ fn merge_cluster_bucket(
         mean_p[k] *= inv_w;
         mean_scale[k] *= inv_w;
     }
+    let mean_alt = mean_alt * inv_w;
     let mut var_p = 0.0f64;
     for &i in idxs {
         let s = &splats[i];
@@ -231,6 +234,7 @@ fn merge_cluster_bucket(
         .collect();
     SplatTileRecord {
         ecef: mean_p,
+        alt: mean_alt,
         scale,
         rot_ecef: splats[best_idx].rot_ecef,
         opacity,

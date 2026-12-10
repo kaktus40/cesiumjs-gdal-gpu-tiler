@@ -142,6 +142,7 @@ impl GeoMapper {
                         alt,
                         SplatTileRecord {
                             ecef,
+                            alt,
                             scale: s.scale,
                             rot_ecef: quat_mul(*q_to_ecef, s.rot),
                             opacity: s.opacity,
@@ -191,6 +192,7 @@ impl GeoMapper {
                         alt,
                         SplatTileRecord {
                             ecef,
+                            alt,
                             scale: s.scale,
                             rot_ecef,
                             opacity: s.opacity,

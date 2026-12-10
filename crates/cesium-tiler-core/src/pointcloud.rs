@@ -1255,7 +1255,7 @@ pub fn build_pointcloud_pyramid(cfg: &PointCloudConfig) -> Result<PointCloudStat
                     let center = geodetic_to_ecef(clon, clat, 0.5 * (t_min_z + t_max_z));
                     let glb = encode_pointcloud_glb(pts, center, cfg.compression)?;
                     let payload = if cfg.gzip {
-                        gzip_compress(&glb, 6)?
+                        gzip_compress(&glb, 9)?
                     } else {
                         glb
                     };

@@ -10,7 +10,7 @@ use flate2::read::GzDecoder;
 use std::io::Read;
 
 /// Default gzip compression level (`6`: optimal speed/ratio balance).
-pub const DEFAULT_GZIP_LEVEL: i32 = 6;
+pub const DEFAULT_GZIP_LEVEL: i32 = 9;
 
 #[cfg(feature = "libdeflate")]
 mod imp {

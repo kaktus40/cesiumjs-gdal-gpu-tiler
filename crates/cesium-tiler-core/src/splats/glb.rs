@@ -10,6 +10,8 @@ use serde_json::{json, Map, Value};
 pub struct SplatTileRecord {
     /// Center coordinates `(X, Y, Z)` in WGS84 ECEF meters.
     pub ecef: [f64; 3],
+    /// Cached WGS84 ellipsoid altitude (meters) of `ecef`, avoiding repeated ECEF->geodetic conversions.
+    pub alt: f64,
     /// Strictly positive linear semi-axis radii `(sx, sy, sz)` in meters.
     pub scale: [f32; 3],
     /// Unit quaternion `[x, y, z, w]` oriented in WGS84 ECEF.
