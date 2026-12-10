@@ -279,7 +279,7 @@ fn handle_imagery(
                 stream,
                 "200 OK",
                 &img.meta.mime,
-                "Cache-Control: public, max-age=3600\r\n",
+                "Cache-Control: no-store\r\n",
                 body,
                 keep_alive,
             )
@@ -386,9 +386,9 @@ fn handle_tiles3d(
         return Some(if let Some(bytes) = sub_opt {
             let is_gzip = bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;
             let extra = if is_gzip {
-                "Content-Encoding: gzip\r\nCache-Control: public, max-age=3600\r\n"
+                "Content-Encoding: gzip\r\nCache-Control: no-store\r\n"
             } else {
-                "Cache-Control: public, max-age=3600\r\n"
+                "Cache-Control: no-store\r\n"
             };
             let body = if method == "HEAD" {
                 &[][..]
@@ -423,9 +423,9 @@ fn handle_tiles3d(
         return Some(if let Some(bytes) = tile_opt {
             let is_gzip = bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;
             let extra = if is_gzip {
-                "Content-Encoding: gzip\r\nCache-Control: public, max-age=3600\r\n"
+                "Content-Encoding: gzip\r\nCache-Control: no-store\r\n"
             } else {
-                "Cache-Control: public, max-age=3600\r\n"
+                "Cache-Control: no-store\r\n"
             };
             let body = if method == "HEAD" {
                 &[][..]
@@ -518,9 +518,9 @@ fn handle_terrain_tile(
     if let Some(bytes) = tile_opt {
         let is_gzip = bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;
         let extra = if is_gzip {
-            "Content-Encoding: gzip\r\nCache-Control: public, max-age=3600\r\n"
+            "Content-Encoding: gzip\r\nCache-Control: no-store\r\n"
         } else {
-            "Cache-Control: public, max-age=3600\r\n"
+            "Cache-Control: no-store\r\n"
         };
         let body = if method == "HEAD" {
             &[][..]

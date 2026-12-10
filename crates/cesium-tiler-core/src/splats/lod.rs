@@ -5,11 +5,11 @@
 //! - Clusters dense child Gaussians into coarse parent Gaussians weighted by visual
 //!   importance (`opacity * cbrt(volume)`), preserving semi-transparent silhouette fill.
 //! - Serializes hierarchical `REPLACE` quadtrees or additive `ADD` node arrays with
-//!   ENU-aligned tile transforms (`tile_yup_to_ecef_transform`).
+//!   ENU-aligned tile transforms (`tile_enu_to_ecef_transform`).
 
 use super::georef::splat_importance;
 use super::glb::SplatTileRecord;
-use super::math::tile_yup_to_ecef_transform;
+use super::math::{mat4_inverse_rigid, mat4_mul, tile_enu_to_ecef_transform};
 use super::{Pass1Bounds, SplatRefineMode};
 use crate::ellipsoid::geodetic_to_ecef;
 use crate::tiling::{GeoBounds, TileCoord};
@@ -240,18 +240,27 @@ fn merge_cluster_bucket(
     }
 }
 
-/// Recursively construct a `REPLACE` subtree rooted at `coord` from `meta_map`.
+/// Recursively construct a `REPLACE` subtree rooted at `coord` from `meta_map`,
+/// encoding descendant transforms relative to their parent (`inv(T_parent) * T_child`)
+/// so CesiumJS's inherited transform matrix chain stays exact at WGS84 ECEF scale.
 fn build_replace_node(
     coord: TileCoord,
     meta_map: &BTreeMap<TileCoord, EncodedMeta>,
     leaf_z: u8,
+    parent_world_inv: Option<[f64; 16]>,
 ) -> Option<SplatTileNode> {
     let m = meta_map.get(&coord)?;
+    let world = tile_enu_to_ecef_transform(m.center_lon, m.center_lat, m.center);
+    let local = match parent_world_inv {
+        Some(pinv) => mat4_mul(pinv, world),
+        None => world,
+    };
+    let world_inv = mat4_inverse_rigid(world);
     let b = coord.bounds();
     let children: Vec<SplatTileNode> = m
         .children_coords
         .iter()
-        .filter_map(|&cc| build_replace_node(cc, meta_map, leaf_z))
+        .filter_map(|&cc| build_replace_node(cc, meta_map, leaf_z, Some(world_inv)))
         .collect();
     let geom_err = if coord.z >= leaf_z || children.is_empty() {
         0.0
@@ -264,11 +273,7 @@ fn build_replace_node(
         },
         geometric_error: geom_err,
         refine: Some("REPLACE"),
-        transform: Some(tile_yup_to_ecef_transform(
-            m.center_lon,
-            m.center_lat,
-            m.center,
-        )),
+        transform: Some(local),
         content: Some(SplatContent {
             uri: m.rel_uri.clone(),
         }),
@@ -307,7 +312,7 @@ pub(super) fn assemble_tileset_json(
                 .keys()
                 .filter(|c| c.z == min_z)
                 .copied()
-                .filter_map(|c| build_replace_node(c, replace_meta, leaf_z))
+                .filter_map(|c| build_replace_node(c, replace_meta, leaf_z, None))
                 .collect();
             SplatTileNode {
                 bounding_volume: SplatRegion {

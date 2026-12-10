@@ -232,7 +232,7 @@ Instead of crisp polygon walls, a **3D Gaussian Splat (3DGS)** scene reconstruct
 ./target/release/cesium-viewer ./output/terrain.sqlite --tiles3d splats=./output/splats.sqlite --port 8080
 ```
 
-> **Try it zero-download:** Run [`recipes/build_splats_example.sh`](../recipes/build_splats_example.sh) for a runnable monument + PMTiles export, or [`recipes/compare_splats_modes.sh`](../recipes/compare_splats_modes.sh) to compare `.ply` vs `.splat`, SH degree `0/1/3`, and `replace` vs `add` LODs side-by-side.
+> **Try it:** Run [`recipes/build_splats_example.sh`](../recipes/build_splats_example.sh) for a zero-download synthetic monument + PMTiles export, [`recipes/build_real_splat_demo.sh`](../recipes/build_real_splat_demo.sh) to auto-download a real public capture (`nike.splat`) and preview it with `--serve`, or [`recipes/compare_splats_modes.sh`](../recipes/compare_splats_modes.sh) to compare `.ply` vs `.splat`, SH degree `0/1/3`, and `replace` vs `add` LODs side-by-side.
 
 For the exhaustive table of every `cesium-tiler.toml` key and CLI flag (with implications), see [README.md](../README.md#complete-parameter-reference-cesium-tilertoml--cli-flags).
 
@@ -661,5 +661,5 @@ The [`recipes/`](../recipes/) directory ships ready-to-run national pipelines:
   - Streams 104 IGN Geoplateforme deliveries (`keep_raw = false`, `max_in_flight_departments = 2`), merges border tiles (`cesium-tiler merge`), and exports 4 sharded PMTiles v3 archives (`rgealti_1m_p0..p3.pmtiles` + `rgealti_1m.shards.json`, `100.51 GiB` total).
 - **Zero-Dependency PHP Shared-Hosting Server ([`specifics/server/php/`](../specifics/server/php/README.md)):**
   - [`specifics/server/php/config.php`](../specifics/server/php/config.php) auto-detects `shards/rgealti_1m.shards.json` (4 shards `< 50 GiB` each) alongside `batiments.pmtiles` / `batiments_meta.sqlite` and serves HTTP `Range` requests directly on standard PHP hosting (e.g. o2switch).
-- **3D Styling, Terrain Flattening & Point Clouds:**
-  - [`recipes/tiles3d_style_example.json`](../recipes/tiles3d_style_example.json) (`cesium-viewer --tiles3d-style`), [`recipes/build_flatten_example.sh`](../recipes/build_flatten_example.sh) (`--flatten-polygon` 3D grading), and [`recipes/build_pointcloud_example.sh`](../recipes/build_pointcloud_example.sh) (`build-pointcloud` `.las`/`.laz` → OGC 3D Tiles 1.1).
+- **3D Styling, Terrain Flattening, IGN LiDAR HD & Geotagged Drone Photogrammetry:**
+  - [`recipes/tiles3d_style_example.json`](../recipes/tiles3d_style_example.json) (`cesium-viewer --tiles3d-style`), [`recipes/build_flatten_example.sh`](../recipes/build_flatten_example.sh) (`--flatten-polygon` 3D grading), [`recipes/build_pointcloud_example.sh`](../recipes/build_pointcloud_example.sh) (`build-pointcloud` `.las`/`.laz` → OGC 3D Tiles 1.1), [`recipes/build_ign_lidar_hd_demo.sh`](../recipes/build_ign_lidar_hd_demo.sh) (live IGN Geoplateforme LiDAR HD `.copc.laz` + 0.50 m MNT + ORTHO HR® RGB colorization via `pdal` → WGS84 `terrain_mnt.sqlite` + `ortho_ign.mbtiles` + `meshopt` 3D Tiles 1.1), and [`recipes/build_drone_geotagged_demo.sh`](../recipes/build_drone_geotagged_demo.sh) (geotagged drone JPEGs → EXIF GPS inspection, OpenDroneMap Docker reconstruction, optional OpenSplat `build-splats`, and multi-layer CesiumJS tiling).

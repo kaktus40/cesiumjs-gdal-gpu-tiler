@@ -7,7 +7,7 @@ use std::f32::consts::FRAC_1_SQRT_2;
 pub const SH_C0: f32 = 0.282_094_8_f32;
 
 /// Rotation quaternion `[x, y, z, w]` mapping ECEF `(X, Y, Z)` into glTF Y-up `(X, Z, -Y)`
-/// (`-90°` around `+X`, inverse of [`crate::pointcloud`] `gltf_yup_to_ecef_transform`).
+/// (`-90°` around `+X`, inverse of CesiumJS's automatic `Y_UP_TO_Z_UP` glTF conversion).
 pub const Q_ECEF_TO_GLTF_YUP: [f32; 4] = [-FRAC_1_SQRT_2, 0.0, 0.0, FRAC_1_SQRT_2];
 
 /// Input scene up-axis convention when placing an un-georeferenced splat asset
@@ -159,27 +159,60 @@ pub fn enu_to_ecef_quat(lon_deg: f64, lat_deg: f64) -> [f32; 4] {
     rot_mat3_to_quat(east, north, up)
 }
 
-/// Column-major 4×4 matrix mapping tile-local glTF Y-up `(east, up, -north)` to WGS84 ECEF at `center`.
+/// Column-major 4×4 Z-up ENU-to-ECEF transform matrix at `(lon_deg, lat_deg, center_ecef)`
+/// matching CesiumJS `Transforms.eastNorthUpToFixedFrame`.
+///
+/// glTF `.glb` payloads store splats in local ENU glTF Y-up `(east, up, -north)`;
+/// CesiumJS automatically applies `Y_UP_TO_Z_UP` (`(x, y, z) -> (x, -z, y)`) to restore
+/// Z-up ENU `(east, north, up)` before multiplying by this `tile.transform`.
 #[inline]
-pub fn tile_yup_to_ecef_transform(lon_deg: f64, lat_deg: f64, center_ecef: [f64; 3]) -> [f64; 16] {
+pub fn tile_enu_to_ecef_transform(lon_deg: f64, lat_deg: f64, center_ecef: [f64; 3]) -> [f64; 16] {
     let (east, north, up) = enu_to_ecef_basis(lon_deg, lat_deg);
     [
         east[0],
         east[1],
         east[2],
         0.0,
+        north[0],
+        north[1],
+        north[2],
+        0.0,
         up[0],
         up[1],
         up[2],
-        0.0,
-        -north[0],
-        -north[1],
-        -north[2],
         0.0,
         center_ecef[0],
         center_ecef[1],
         center_ecef[2],
         1.0,
+    ]
+}
+
+/// Column-major 4×4 matrix product `a * b`.
+#[inline]
+pub fn mat4_mul(a: [f64; 16], b: [f64; 16]) -> [f64; 16] {
+    let mut out = [0.0_f64; 16];
+    for col in 0..4 {
+        for row in 0..4 {
+            out[col * 4 + row] = (0..4).map(|k| a[k * 4 + row] * b[col * 4 + k]).sum();
+        }
+    }
+    out
+}
+
+/// Exact inverse `[R^T | -R^T * t; 0 1]` of a rigid column-major 4×4 SE(3) matrix
+/// (orthonormal 3×3 rotation plus translation), used to compute child-relative 3D Tiles transforms.
+#[inline]
+pub fn mat4_inverse_rigid(m: [f64; 16]) -> [f64; 16] {
+    let (r00, r10, r20) = (m[0], m[1], m[2]);
+    let (r01, r11, r21) = (m[4], m[5], m[6]);
+    let (r02, r12, r22) = (m[8], m[9], m[10]);
+    let (tx, ty, tz) = (m[12], m[13], m[14]);
+    let itx = -(r00 * tx + r10 * ty + r20 * tz);
+    let ity = -(r01 * tx + r11 * ty + r21 * tz);
+    let itz = -(r02 * tx + r12 * ty + r22 * tz);
+    [
+        r00, r01, r02, 0.0, r10, r11, r12, 0.0, r20, r21, r22, 0.0, itx, ity, itz, 1.0,
     ]
 }
 

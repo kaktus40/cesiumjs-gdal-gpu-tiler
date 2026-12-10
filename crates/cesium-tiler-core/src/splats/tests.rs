@@ -2,8 +2,9 @@
 
 use super::io::stream_ply_splats;
 use super::math::{
-    ecef_to_geodetic, ecef_to_tile_yup_quat, enu_to_ecef_basis, enu_to_ecef_quat, quat_mul,
-    quat_normalize, quat_rotate_vec, tile_yup_to_ecef_transform,
+    ecef_to_geodetic, ecef_to_tile_yup_quat, enu_to_ecef_basis, enu_to_ecef_quat,
+    mat4_inverse_rigid, mat4_mul, quat_mul, quat_normalize, quat_rotate_vec,
+    tile_enu_to_ecef_transform,
 };
 use super::*;
 use rusqlite::Connection;
@@ -22,11 +23,32 @@ fn enu_to_gltf_quaternion_keeps_up_axis_vertical() {
     );
 
     let c = geodetic_to_ecef(2.3522, 48.8566, 123.45);
-    let m = tile_yup_to_ecef_transform(2.3522, 48.8566, c);
+    let m = tile_enu_to_ecef_transform(2.3522, 48.8566, c);
     let (east, north, up) = enu_to_ecef_basis(2.3522, 48.8566);
     assert!((m[0] - east[0]).abs() < 1e-9);
-    assert!((m[4] - up[0]).abs() < 1e-9);
-    assert!((m[8] + north[0]).abs() < 1e-9);
+    assert!((m[4] - north[0]).abs() < 1e-9);
+    assert!((m[8] - up[0]).abs() < 1e-9);
+
+    // Simulate CesiumJS Y_UP_TO_Z_UP ((x, y, z) -> (x, -z, y)) applied to [east, up, -north]
+    let (gx, gy, gz) = (10.0_f64, 5.0_f64, -7.0_f64); // 10m E, 5m U, 7m N
+    let (zx, zy, zz) = (gx, -gz, gy); // (10m E, 7m N, 5m U)
+    let wx = m[0] * zx + m[4] * zy + m[8] * zz + m[12];
+    let wy = m[1] * zx + m[5] * zy + m[9] * zz + m[13];
+    let wz = m[2] * zx + m[6] * zy + m[10] * zz + m[14];
+    for k in 0..3 {
+        let exp = c[k] + 10.0 * east[k] + 7.0 * north[k] + 5.0 * up[k];
+        let got = [wx, wy, wz][k];
+        assert!((got - exp).abs() < 1e-9);
+    }
+
+    // Check rigid inverse transform composition matches child world transform
+    let c2 = geodetic_to_ecef(2.3530, 48.8570, 130.0);
+    let m2 = tile_enu_to_ecef_transform(2.3530, 48.8570, c2);
+    let rel = mat4_mul(mat4_inverse_rigid(m), m2);
+    let recomposed = mat4_mul(m, rel);
+    for i in 0..16 {
+        assert!((recomposed[i] - m2[i]).abs() < 1e-7);
+    }
 
     let (lon, lat, alt) = ecef_to_geodetic(c);
     assert!((lon - 2.3522).abs() < 1e-6);
@@ -231,6 +253,85 @@ fn builds_splats_3dtiles_replace_and_add_with_khr_gaussian_splatting() {
         prim["extensions"]["KHR_gaussian_splatting"]["kernel"],
         "ellipse"
     );
+
+    // Verify cumulative REPLACE transform matrix chain across every tile level keeps
+    // vertices anchored within the true WGS84 scene origin & altitude band (not 6371 km away!).
+    let origin_ecef = geodetic_to_ecef(2.3522, 48.8566, 40.0);
+    let mut checked_tiles = 0usize;
+    let ident = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    fn verify_replace_tree(
+        node: &serde_json::Value,
+        parent_m: [f64; 16],
+        conn: &Connection,
+        origin_ecef: [f64; 3],
+        checked: &mut usize,
+    ) {
+        let local_m = node.get("transform").and_then(|v| v.as_array()).map(|arr| {
+            let mut m = [0.0_f64; 16];
+            for (i, x) in arr.iter().enumerate() {
+                m[i] = x.as_f64().unwrap();
+            }
+            m
+        });
+        let world_m = local_m.map_or(parent_m, |lm| mat4_mul(parent_m, lm));
+        if let Some(uri) = node
+            .get("content")
+            .and_then(|c| c.get("uri"))
+            .and_then(|u| u.as_str())
+        {
+            let mut parts = uri.trim_end_matches(".glb").split('/');
+            let z: u8 = parts.next().unwrap().parse().unwrap();
+            let x: u32 = parts.next().unwrap().parse().unwrap();
+            let y: u32 = parts.next().unwrap().parse().unwrap();
+            let glb_b: Vec<u8> = conn
+                .query_row(
+                    "SELECT tile_data FROM tiles WHERE zoom_level=?1 AND tile_column=?2 AND tile_row=?3",
+                    rusqlite::params![z, x, y],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let jl = u32::from_le_bytes(glb_b[12..16].try_into().unwrap()) as usize;
+            let gj: serde_json::Value = serde_json::from_slice(&glb_b[20..20 + jl]).unwrap();
+            let bin_off = 20 + jl + 8;
+            let acc = &gj["accessors"][0];
+            let cnt = acc["count"].as_u64().unwrap() as usize;
+            let bv = &gj["bufferViews"][acc["bufferView"].as_u64().unwrap() as usize];
+            let off = bin_off + bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            for i in 0..cnt {
+                let b0 = off + i * 12;
+                let gx = f32::from_le_bytes(glb_b[b0..b0 + 4].try_into().unwrap()) as f64;
+                let gy = f32::from_le_bytes(glb_b[b0 + 4..b0 + 8].try_into().unwrap()) as f64;
+                let gz = f32::from_le_bytes(glb_b[b0 + 8..b0 + 12].try_into().unwrap()) as f64;
+                let (zx, zy, zz) = (gx, -gz, gy);
+                let wx = world_m[0] * zx + world_m[4] * zy + world_m[8] * zz + world_m[12];
+                let wy = world_m[1] * zx + world_m[5] * zy + world_m[9] * zz + world_m[13];
+                let wz = world_m[2] * zx + world_m[6] * zy + world_m[10] * zz + world_m[14];
+                let dist = ((wx - origin_ecef[0]).powi(2)
+                    + (wy - origin_ecef[1]).powi(2)
+                    + (wz - origin_ecef[2]).powi(2))
+                .sqrt();
+                assert!(
+                    dist < 1500.0,
+                    "tile {uri} vertex exploded to {dist:.1}m from origin"
+                );
+                let (_, _, alt) = ecef_to_geodetic([wx, wy, wz]);
+                assert!(
+                    (alt - 45.0).abs() < 12.0,
+                    "tile {uri} vertex altitude {alt:.2}m outside expected 45m band"
+                );
+            }
+            *checked += 1;
+        }
+        if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
+            for ch in children {
+                verify_replace_tree(ch, world_m, conn, origin_ecef, checked);
+            }
+        }
+    }
+    verify_replace_tree(&ts["root"], ident, &conn, origin_ecef, &mut checked_tiles);
+    assert_eq!(checked_tiles as u64, stats_r.tiles_written);
 
     // Verify ADD mode too
     let db_add = tmp.join("splats_add.sqlite");

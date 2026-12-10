@@ -94,7 +94,7 @@
       let tilesets3d = [];
       let tiles3dStyle = null;
       try {
-        const cfg = await (await fetch("/viewer-config.json")).json();
+        const cfg = await (await fetch("/viewer-config.json", { cache: "no-store" })).json();
         hasGeocoder = !!(cfg && cfg.hasGeocoder);
         tilesets3d = (cfg && Array.isArray(cfg.tilesets3d)) ? cfg.tilesets3d : [];
         tiles3dStyle = (cfg && cfg.tiles3dStyle) ? cfg.tiles3dStyle : null;
@@ -289,6 +289,13 @@
                 maximumCacheOverflowBytes: 32 * 1024 * 1024,
                 preloadWhenHidden: false,
               });
+              if (ts.pointCloudShading) {
+                ts.pointCloudShading.attenuation = true;
+                ts.pointCloudShading.baseResolution = 0.35;
+                ts.pointCloudShading.maximumAttenuation = 5.0;
+                ts.pointCloudShading.eyeDomeLighting = true;
+                ts.pointCloudShading.eyeDomeLightingStrength = 0.6;
+              }
               if (tiles3dStyle) {
                 ts.style = new Cesium.Cesium3DTileStyle(tiles3dStyle);
               }

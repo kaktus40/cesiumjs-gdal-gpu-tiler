@@ -31,7 +31,7 @@ use self::lod::{
     SplatRegion, SplatTileNode,
 };
 pub use self::math::UpAxis;
-use self::math::{ecef_to_geodetic, tile_yup_to_ecef_transform};
+use self::math::{ecef_to_geodetic, tile_enu_to_ecef_transform};
 use self::spill::{
     ancestor_shard_index, read_spill_record, spill_record_byte_len, tile_coord_for_lonlat,
     write_spill_record, SpillDirGuard, NUM_SHARDS,
@@ -519,7 +519,7 @@ pub fn build_splats_pyramid(cfg: &SplatConfig) -> Result<SplatStats> {
                         },
                         geometric_error: (t.diag_m / 16.0).max(1.0),
                         refine: Some("ADD"),
-                        transform: Some(tile_yup_to_ecef_transform(
+                        transform: Some(tile_enu_to_ecef_transform(
                             t.center_lon,
                             t.center_lat,
                             t.center,

@@ -240,6 +240,10 @@ pub fn run_server(
         None => None,
     };
 
+    let session_ver = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let mut cfg_parts: Vec<String> = Vec::new();
     if let (Some(u), Some(l)) = (wms_url, wms_layer) {
@@ -254,10 +258,11 @@ pub fn run_server(
             let img = &n.imagery;
             let b = img.meta.bounds;
             format!(
-                "{{\"name\":\"{}\",\"url\":\"/imagery/{}/{{z}}/{{x}}/{{reverseY}}.{}\",\"projection\":\"{}\",\"minzoom\":{},\"maxzoom\":{},\"tileSize\":{},\"bounds\":[{:.8},{:.8},{:.8},{:.8}]}}",
+                "{{\"name\":\"{}\",\"url\":\"/imagery/{}/{{z}}/{{x}}/{{reverseY}}.{}?v={}\",\"projection\":\"{}\",\"minzoom\":{},\"maxzoom\":{},\"tileSize\":{},\"bounds\":[{:.8},{:.8},{:.8},{:.8}]}}",
                 esc(&n.name),
                 esc(&n.name),
                 esc(&img.meta.ext),
+                session_ver,
                 esc(&img.meta.projection),
                 img.meta.minzoom,
                 img.meta.maxzoom,
@@ -280,9 +285,10 @@ pub fn run_server(
             .iter()
             .map(|t| {
                 format!(
-                    "{{\"name\":\"{}\",\"url\":\"/tiles3d/{}/tileset.json\"}}",
+                    "{{\"name\":\"{}\",\"url\":\"/tiles3d/{}/tileset.json?v={}\"}}",
                     esc(&t.name),
-                    esc(&t.name)
+                    esc(&t.name),
+                    session_ver
                 )
             })
             .collect();

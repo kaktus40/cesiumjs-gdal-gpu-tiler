@@ -4,6 +4,12 @@
 [![Release](https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/actions/workflows/release.yml/badge.svg)](https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/actions/workflows/release.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](Cargo.toml)
 
+<p align="center">
+  <img src="docs/images/demo_ign_lidar_rgb_paris.gif" alt="Live 3D showcase: 17.1M IGN LiDAR HD points colorized with ORTHO HR RGB over 0.50 m WGS84 terrain in CesiumJS" width="760" />
+  <br/>
+  <em>360° live CesiumJS flyover of Paris Trocadéro — 17.1M IGN LiDAR HD points colorized with ORTHO HR® RGB + 0.50 m WGS84 terrain + WebP orthoimagery, tiled in seconds with <code>cesium-tiler</code> (reproduced by <a href="recipes/build_ign_lidar_hd_demo.sh"><code>recipes/build_ign_lidar_hd_demo.sh</code></a>).</em>
+</p>
+
 A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tiling suite that converts any GDAL-readable **Digital Elevation Model (DEM)**, any OGR-readable **3D vector dataset**, any GDAL-readable **aerial/satellite orthoimagery** (GeoTIFF, COG, JPEG2000, Sentinel-2, NAIP, national ortho), and any OGR-readable **2D/3D vector dataset** into CesiumJS-ready and Mapbox-compatible tile pyramids:
 
 1. **`cesium-tiler` — Core GPGPU Tiling Engine (`quantized-mesh-1.0`, OGC 3D Tiles 1.1, Gaussian Splatting & Orthoimagery)** *(worldwide, provider-agnostic)*:
@@ -23,13 +29,13 @@ A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tilin
    - Features 7-day cached volume estimation, interactive + non-interactive CLI modes, anti-HTTP 429 `aria2c` downloads (`curl` fallback), async `7z` extraction + flat `.jp2`/`.tif` consolidation (`--flatten`), parallel ASCII DEM → Float32 GeoTIFF conversion, and atomic `.download-session.json` resume.
    - **Disk-bounded orchestrator (`--pipeline`):** Can also act as a pipeline orchestrator (`max_in_flight_departments`, `keep_raw = false`) to minimize disk footprint by streaming and purging raw archives department-by-department, at the trade-off of slower total throughput compared to pre-downloading all raw data upfront.
 
-![From regular DEM to adaptive TIN and CesiumJS pyramid](docs/images/01_dem_vers_tin.png)
-
 | Adaptive RTIN Mesh (`cesium-viewer` Wireframe) | Paris OSM 3D Buildings (`build3dtiles` + Geocoder) |
 | :---: | :---: |
 | ![Adaptive RTIN quantized-mesh-1.0 wireframe in cesium-viewer](docs/images/viewer_alpine_terrain.png) | ![Paris OGC 3D Tiles 1.1 buildings and offline geocoder in cesium-viewer](docs/images/viewer_3d_buildings_paris.png) |
-| **3D Tiles Compression & WebP/KTX2 Draping** | **3D Gaussian Splatting (`KHR_gaussian_splatting`)** |
-| ![3D Tiles quantization, meshopt compression, and WebP/KTX2 draping](docs/images/09_glb_compression_meshopt_drape.png) | ![3D Gaussian Splatting KHR_gaussian_splatting pipeline](docs/images/10_gaussian_splatting_pipeline.png) |
+| **IGN LiDAR HD 17.1M ORTHO RGB + 0.50 m MNT (`build-pointcloud`)** | **3D Tiles Compression (`meshopt`) & `KHR_gaussian_splatting`** |
+| ![IGN LiDAR HD Paris Trocadéro colorized with ORTHO HR RGB in cesium-viewer](docs/images/viewer_ign_lidar_rgb_paris.png) | ![3D Gaussian Splatting KHR_gaussian_splatting pipeline](docs/images/10_gaussian_splatting_pipeline.png) |
+| **3D Tiles Compression & WebP/KTX2 Roof Draping** | **Geospatial Raster-to-TIN Pipeline Overview** |
+| ![3D Tiles quantization, meshopt compression, and WebP/KTX2 draping](docs/images/09_glb_compression_meshopt_drape.png) | ![From regular DEM to adaptive TIN and CesiumJS pyramid](docs/images/01_dem_vers_tin.png) |
 
 ---
 
@@ -73,6 +79,25 @@ sudo pacman -S gdal libdeflate clang pkgconf base-devel
 brew install gdal libdeflate
 
 # Windows (prebuilt zip): GDAL, PROJ, and libdeflate DLLs are bundled in the release archive.
+```
+
+### Optional External Tools (`--drape-format ktx2` & `recipes/`)
+
+None of these tools are required to run the core `cesium-tiler`, `cesium-export`, or `cesium-viewer` binaries, except when using the specific workflows below:
+
+| Tool | Required By | Purpose |
+|---|---|---|
+| **`toktx`** (KTX-Software) or **`basisu`** | `cesium-tiler build3dtiles --drape-format ktx2` | Encodes GPU block-compressed KTX2 (`KHR_texture_basisu`) roof textures |
+| **`python3`** + **`curl`** | Most scripts in [`recipes/`](recipes/README.md) | Synthetic demo generation, IGN/HuggingFace fetches, and archive inspection |
+| **`pdal`** | [`recipes/build_ign_lidar_hd_demo.sh`](recipes/build_ign_lidar_hd_demo.sh) | IGN ORTHO HR® RGB colorization (`filters.colorization`) & local COPC cropping |
+| **`exiftool`** + **`docker`** (`opendronemap/odm`) | [`recipes/build_drone_geotagged_demo.sh`](recipes/build_drone_geotagged_demo.sh) | EXIF GPS inspection (`--exif-only`) and OpenDroneMap photogrammetry reconstruction |
+| **`opensplat`** *(optional)* | [`recipes/build_drone_geotagged_demo.sh`](recipes/build_drone_geotagged_demo.sh) | Optional 3D Gaussian Splat training from OpenDroneMap camera poses |
+| **`pmtiles`** *(optional)* | PMTiles recipes (`build_splats_example.sh`, …) | Runs `pmtiles verify` on exported PMTiles v3 shards |
+
+```bash
+# Quick Ubuntu / Debian install for optional recipe tools
+sudo apt install pdal libimage-exiftool-perl python3 curl
+# Arch Linux: sudo pacman -S pdal perl-image-exiftool python curl docker
 ```
 
 > **Tip for bare production web servers:** You do **not** need GDAL, PROJ, SQLite, or GPU drivers on your Apache/Nginx hosting server — copy only the standalone `cesium-export` binary to unpack your `.sqlite` archive directly into `/var/www/`.

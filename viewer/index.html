@@ -1,46 +1,77 @@
 <!DOCTYPE html>
-<html lang="fr">
+<!--
+  cesium-gpuTiler — Static Multi-Layer CesiumJS Viewer (zero build step, zero backend)
+
+  Purpose:
+    Single-file viewer for static exports produced by `cesium-export` (plain directories or
+    any static host: GitHub Pages, Apache, Nginx, S3/R2). It displays every layer type the
+    tiler can produce:
+      - quantized-mesh-1.0 terrain (`layer.json` + `{z}/{x}/{y}.terrain`)
+      - TMS / XYZ orthoimagery and transparent draped vector overlays
+      - OGC 3D Tiles 1.1 buildings, LiDAR point clouds, and 3D Gaussian Splats
+        (`KHR_gaussian_splatting`, native in CesiumJS 1.139+)
+
+  Configuration (precedence: query string > manifest > defaults):
+    - `?manifest=<url>` (default `./layers.json`), see `layers.example.json` and `README.md`.
+    - Quick overrides: `?terrain=`, `?imagery=`, `?buildings=`, `?pointcloud=`, `?splats=`.
+
+  Keep this file in sync with `crates/cesium-viewer/src/viewer.html` whenever a new layer
+  type or rendering capability is added (see AGENTS.md).
+-->
+<html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>TIN Quantized-Mesh — Visualiseur CesiumJS + WMS</title>
-  <script src="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Cesium.js"></script>
-  <link href="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>cesium-gpuTiler — Static 3D Viewer</title>
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.145/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.145/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
   <style>
     html, body, #cesiumContainer { width: 100%; height: 100%; margin: 0; padding: 0; overflow: hidden; }
     #hud {
-      position: absolute; top: 12px; left: 12px; z-index: 10;
-      background: rgba(15, 23, 42, 0.90); color: #f8fafc;
-      padding: 12px 16px; border-radius: 10px; font-family: system-ui, sans-serif; font-size: 13px;
-      box-shadow: 0 4px 18px rgba(0,0,0,0.4); max-width: 380px;
+      position: absolute; top: 12px; left: 12px; z-index: 10; max-width: 380px;
+      max-height: calc(100% - 40px); overflow-y: auto;
+      background: rgba(15, 23, 42, 0.92); color: #f8fafc; border-radius: 10px;
+      padding: 12px 16px; font-family: system-ui, sans-serif; font-size: 13px;
+      box-shadow: 0 4px 18px rgba(0,0,0,0.4);
     }
+    #hud h1 { font-size: 14px; margin: 0; }
     #hud .row { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    #hud .section { margin-top: 12px; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: #93c5fd; }
     #hud label { font-size: 12px; color: #cbd5e1; }
     #hud select, #hud button {
-      padding: 5px 9px; border-radius: 5px; border: 1px solid #475569;
+      padding: 4px 9px; border-radius: 5px; border: 1px solid #475569;
       background: #1e293b; color: #f8fafc; cursor: pointer; font-size: 12px;
     }
     #hud button:hover, #hud select:hover { background: #334155; }
-    #cursorInfo { margin-top: 8px; font-family: monospace; font-size: 11px; color: #94a3b8; }
+    #hud button.on { background: #15803d; border-color: #22c55e; }
+    #hud input[type=range] { width: 120px; }
+    #status { margin-top: 4px; color: #93c5fd; font-size: 12px; }
+    #cursorInfo { margin-top: 10px; font-family: monospace; font-size: 11px; color: #94a3b8; }
+    #featureCard {
+      display: none; position: absolute; top: 12px; right: 12px; z-index: 10; max-width: 340px;
+      background: rgba(15, 23, 42, 0.94); color: #f8fafc; border-radius: 10px; padding: 10px 14px;
+      font-family: system-ui, sans-serif; font-size: 12px;
+    }
+    #featureCard table { border-collapse: collapse; width: 100%; margin-top: 6px; }
+    #featureCard td { padding: 2px 6px; border-bottom: 1px solid #334155; }
+    #featureCard td:first-child { color: #93c5fd; }
   </style>
 </head>
 <body>
   <div id="cesiumContainer"></div>
   <div id="hud">
-    <div><strong>TIN Quantized-Mesh 1.0 (GPGPU RTIN/LEB)</strong></div>
-    <div id="status" style="margin-top:4px; color:#93c5fd;">Chargement…</div>
+    <h1 id="title">cesium-gpuTiler — Static 3D Viewer</h1>
+    <div id="status">Loading…</div>
+
+    <div class="section">Base imagery</div>
+    <div class="row"><select id="imagerySelect"></select></div>
+    <div class="row" id="overlayRow"></div>
+
+    <div class="section">Terrain</div>
     <div class="row">
-      <label for="imagerySelect">Imagerie WMS :</label>
-      <select id="imagerySelect">
-        <option value="ign_ortho" selected>IGN Orthophotos (WMS Géoplateforme)</option>
-        <option value="ign_plan">IGN Plan v2 (WMS Géoplateforme)</option>
-        <option value="eox_s2">EOX Sentinel-2 Cloudless (WMS mondial)</option>
-        <option value="osm">OpenStreetMap</option>
-      </select>
-    </div>
-    <div class="row">
-      <button id="toggleWire">Wireframe</button>
-      <button id="toggleLight">Éclairage</button>
-      <button id="flyZone">Emprise</button>
+      <button id="btnWire">Wireframe</button>
+      <button id="btnLight">Lighting</button>
+      <button id="btnFit">Fit Extent</button>
       <select id="exagSelect">
         <option value="1" selected>Relief 1×</option>
         <option value="1.5">Relief 1.5×</option>
@@ -48,95 +79,284 @@
         <option value="3">Relief 3×</option>
       </select>
     </div>
-    <div id="cursorInfo">Survolez le terrain pour voir lon / lat / altitude…</div>
+
+    <div class="section" id="tilesSection" style="display:none">3D Tiles layers</div>
+    <div id="tilesRows"></div>
+
+    <div id="pcControls" style="display:none">
+      <div class="section">Point cloud rendering</div>
+      <div class="row">
+        <label for="pcColor">Color</label>
+        <select id="pcColor">
+          <option value="rgb" selected>True RGB</option>
+          <option value="asprs">ASPRS classification</option>
+          <option value="intensity">Intensity</option>
+        </select>
+        <button id="pcEdl" class="on">EDL</button>
+      </div>
+      <div class="row">
+        <label for="pcSize">Max point size</label>
+        <input id="pcSize" type="range" min="1" max="10" step="0.5" value="5" />
+        <span id="pcSizeVal">5</span>
+      </div>
+    </div>
+
+    <div id="cursorInfo">Hover the globe for lon / lat / WGS84 ellipsoidal height…</div>
   </div>
+  <div id="featureCard"><strong id="fcTitle">Feature</strong><table id="fcBody"></table></div>
+
   <script>
     (async () => {
-      const tilesUrl = new URLSearchParams(window.location.search).get("tiles") || "/tiles";
+      const params = new URLSearchParams(window.location.search);
       const statusEl = document.getElementById("status");
-      const cursorEl = document.getElementById("cursorInfo");
+      const setStatus = (t) => { statusEl.textContent = t; };
 
-      function createImageryProvider(key) {
-        if (key === "ign_ortho") {
-          return new Cesium.WebMapServiceImageryProvider({
-            url: "https://data.geopf.fr/wms-r/wms",
-            layers: "ORTHOIMAGERY.ORTHOPHOTOS",
-            parameters: { service: "WMS", version: "1.3.0", format: "image/jpeg", transparent: false, styles: "" },
-            credit: "IGN Géoplateforme — Orthophotos",
-          });
-        }
-        if (key === "ign_plan") {
-          return new Cesium.WebMapServiceImageryProvider({
-            url: "https://data.geopf.fr/wms-r/wms",
-            layers: "GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2",
-            parameters: { service: "WMS", version: "1.3.0", format: "image/png", transparent: false, styles: "" },
-            credit: "IGN Géoplateforme — Plan IGN v2",
-          });
-        }
-        if (key === "eox_s2") {
-          return new Cesium.WebMapServiceImageryProvider({
-            url: "https://tiles.maps.eox.at/wms",
-            layers: "s2cloudless-2021_3857",
-            parameters: { service: "WMS", version: "1.1.1", format: "image/jpeg", transparent: false },
-            credit: "Sentinel-2 cloudless — EOX",
-          });
-        }
-        return new Cesium.OpenStreetMapImageryProvider({ url: "https://tile.openstreetmap.org/" });
+      // ---------------------------------------------------------------------
+      // 1. Configuration: manifest (optional) + query-string overrides
+      // ---------------------------------------------------------------------
+      let manifest = {};
+      const manifestUrl = params.get("manifest") || "./layers.json";
+      try {
+        const r = await fetch(manifestUrl, { cache: "no-store" });
+        if (r.ok) manifest = await r.json();
+      } catch (_) { /* manifest is optional */ }
+
+      const cfg = {
+        title: manifest.title,
+        terrain: params.get("terrain") || params.get("tiles") || (manifest.terrain && manifest.terrain.url) || null,
+        imagery: Array.isArray(manifest.imagery) ? manifest.imagery.slice() : [],
+        overlays: Array.isArray(manifest.overlays) ? manifest.overlays.slice() : [],
+        tilesets: Array.isArray(manifest.tilesets) ? manifest.tilesets.slice() : [],
+        camera: manifest.camera || null,
+      };
+      if (params.get("imagery")) {
+        cfg.imagery.unshift({ name: "Static imagery", url: params.get("imagery"), scheme: params.get("scheme") || "tms" });
       }
+      for (const kind of ["buildings", "pointcloud", "splats"]) {
+        const u = params.get(kind);
+        if (u) cfg.tilesets.push({ name: kind, kind, url: u });
+      }
+      if (cfg.title) document.getElementById("title").textContent = cfg.title;
+
+      // ---------------------------------------------------------------------
+      // 2. Imagery providers (static TMS/XYZ + online fallbacks)
+      // ---------------------------------------------------------------------
+      /** Build a UrlTemplateImageryProvider for a static TMS (`{reverseY}`) or XYZ (`{y}`) pyramid. */
+      function staticProvider(info) {
+        let url = info.url;
+        if (!/\{[xyz]|reverseY\}/.test(url)) {
+          const ext = info.ext || "webp";
+          url = url.replace(/\/$/, "") + `/{z}/{x}/${(info.scheme || "tms") === "tms" ? "{reverseY}" : "{y}"}.${ext}`;
+        }
+        const opts = {
+          url,
+          tilingScheme: info.projection === "EPSG:4326" ? new Cesium.GeographicTilingScheme() : new Cesium.WebMercatorTilingScheme(),
+          minimumLevel: info.minzoom || 0,
+          maximumLevel: info.maxzoom || 19,
+          credit: info.credit || info.name || "Static imagery",
+        };
+        if (Array.isArray(info.bounds)) opts.rectangle = Cesium.Rectangle.fromDegrees(...info.bounds);
+        return new Cesium.UrlTemplateImageryProvider(opts);
+      }
+      const online = {
+        ign_ortho: () => new Cesium.WebMapServiceImageryProvider({
+          url: "https://data.geopf.fr/wms-r/wms", layers: "ORTHOIMAGERY.ORTHOPHOTOS",
+          parameters: { service: "WMS", version: "1.3.0", format: "image/jpeg", transparent: false, styles: "" },
+          credit: "IGN Géoplateforme — Orthophotos" }),
+        ign_plan: () => new Cesium.WebMapServiceImageryProvider({
+          url: "https://data.geopf.fr/wms-r/wms", layers: "GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2",
+          parameters: { service: "WMS", version: "1.3.0", format: "image/png", transparent: false, styles: "" },
+          credit: "IGN Géoplateforme — Plan IGN v2" }),
+        eox_s2: () => new Cesium.WebMapServiceImageryProvider({
+          url: "https://tiles.maps.eox.at/wms", layers: "s2cloudless-2021_3857",
+          parameters: { service: "WMS", version: "1.1.1", format: "image/jpeg", transparent: false },
+          credit: "Sentinel-2 cloudless — EOX" }),
+        esri: () => new Cesium.UrlTemplateImageryProvider({
+          url: "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+          credit: "Esri World Imagery" }),
+        osm: () => new Cesium.OpenStreetMapImageryProvider({ url: "https://tile.openstreetmap.org/" }),
+      };
+      const onlineLabels = {
+        ign_ortho: "IGN Orthophotos (WMS)", ign_plan: "IGN Plan v2 (WMS)",
+        eox_s2: "EOX Sentinel-2 Cloudless", esri: "Esri World Imagery", osm: "OpenStreetMap",
+      };
+      const imgSelect = document.getElementById("imagerySelect");
+      cfg.imagery.forEach((info, i) => imgSelect.add(new Option(info.name || `Static imagery ${i + 1}`, `static:${i}`)));
+      for (const [k, label] of Object.entries(onlineLabels)) imgSelect.add(new Option(label, k));
+      imgSelect.value = cfg.imagery.length ? "static:0" : (manifest.defaultImagery || "ign_ortho");
+      const providerFor = (key) => key.startsWith("static:") ? staticProvider(cfg.imagery[+key.slice(7)]) : online[key]();
 
       const viewer = new Cesium.Viewer("cesiumContainer", {
-        baseLayer: new Cesium.ImageryLayer(createImageryProvider("ign_ortho")),
+        baseLayer: new Cesium.ImageryLayer(providerFor(imgSelect.value)),
         baseLayerPicker: false, geocoder: false, timeline: false, animation: false,
       });
-
-      document.getElementById("imagerySelect").onchange = (ev) => {
-        viewer.imageryLayers.removeAll();
-        viewer.imageryLayers.addImageryProvider(createImageryProvider(ev.target.value));
-      };
-      document.getElementById("exagSelect").onchange = (ev) => {
-        viewer.scene.verticalExaggeration = parseFloat(ev.target.value) || 1.0;
+      window.cesiumViewer = viewer;
+      imgSelect.onchange = () => {
+        viewer.imageryLayers.remove(viewer.imageryLayers.get(0), true);
+        viewer.imageryLayers.add(new Cesium.ImageryLayer(providerFor(imgSelect.value)), 0);
       };
 
-      let rect = null;
-      try {
-        const layer = await (await fetch(`${tilesUrl}/layer.json`)).json();
-        const exts = layer.extensions || [];
-        const provider = await Cesium.CesiumTerrainProvider.fromUrl(tilesUrl, {
-          requestVertexNormals: exts.includes("octvertexnormals"),
-          requestWaterMask: exts.includes("watermask"),
-        });
-        viewer.terrainProvider = provider;
-        viewer.scene.globe.enableLighting = exts.includes("octvertexnormals");
-        const [w, s, e, n] = layer.bounds;
-        rect = Cesium.Rectangle.fromDegrees(w, s, e, n);
-        viewer.camera.flyTo({ destination: rect, duration: 1.5 });
-        const metaTxt = layer.metadataAvailability ? ` | ext4=${layer.metadataAvailability}` : "";
-        statusEl.textContent = `Zoom ${layer.minzoom}..${layer.maxzoom} | ${layer.projection} | ext: ${exts.join(", ") || "aucune"}${metaTxt}`;
-      } catch (err) {
-        statusEl.textContent = `Erreur : ${err.message}`;
-        console.error(err);
+      // Transparent draped overlays (styled vector pyramids, cadastre, ...)
+      const overlayRow = document.getElementById("overlayRow");
+      for (const info of cfg.overlays) {
+        const layer = viewer.imageryLayers.addImageryProvider(staticProvider(info));
+        layer.alpha = info.opacity ?? 0.85;
+        const btn = document.createElement("button");
+        btn.textContent = info.name || "Overlay";
+        btn.className = "on";
+        btn.onclick = () => { layer.show = !layer.show; btn.classList.toggle("on", layer.show); };
+        overlayRow.appendChild(btn);
       }
 
-      const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
-      handler.setInputAction((movement) => {
-        const ray = viewer.camera.getPickRay(movement.endPosition);
-        if (!ray) return;
-        const pos = viewer.scene.globe.pick(ray, viewer.scene);
-        if (!pos) return;
-        const carto = Cesium.Cartographic.fromCartesian(pos);
-        cursorEl.textContent = `Lon ${Cesium.Math.toDegrees(carto.longitude).toFixed(5)}° | Lat ${Cesium.Math.toDegrees(carto.latitude).toFixed(5)}° | h = ${carto.height.toFixed(1)} m`;
-      }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
-
-      document.getElementById("toggleWire").onclick = () => {
-        viewer.scene.globe._surface.tileProvider._debug.wireframe =
-          !viewer.scene.globe._surface.tileProvider._debug.wireframe;
+      // ---------------------------------------------------------------------
+      // 3. Terrain (quantized-mesh-1.0)
+      // ---------------------------------------------------------------------
+      let extent = null;
+      const info = [];
+      if (cfg.terrain) {
+        try {
+          const base = cfg.terrain.replace(/\/$/, "");
+          const layer = await (await fetch(`${base}/layer.json`, { cache: "no-store" })).json();
+          const exts = layer.extensions || [];
+          viewer.terrainProvider = await Cesium.CesiumTerrainProvider.fromUrl(base, {
+            requestVertexNormals: exts.includes("octvertexnormals"),
+            requestWaterMask: exts.includes("watermask"),
+          });
+          viewer.scene.globe.enableLighting = exts.includes("octvertexnormals");
+          if (Array.isArray(layer.bounds)) extent = Cesium.Rectangle.fromDegrees(...layer.bounds);
+          info.push(`Terrain z${layer.minzoom ?? 0}..${layer.maxzoom ?? "?"}${exts.length ? " (" + exts.join(", ") + ")" : ""}`);
+        } catch (err) {
+          info.push(`Terrain error: ${err.message}`);
+        }
+      }
+      document.getElementById("btnWire").onclick = (e) => {
+        const dbg = viewer.scene.globe._surface.tileProvider._debug;
+        dbg.wireframe = !dbg.wireframe;
+        e.target.classList.toggle("on", dbg.wireframe);
       };
-      document.getElementById("toggleLight").onclick = () => {
+      document.getElementById("btnLight").onclick = (e) => {
         viewer.scene.globe.enableLighting = !viewer.scene.globe.enableLighting;
+        e.target.classList.toggle("on", viewer.scene.globe.enableLighting);
       };
-      document.getElementById("flyZone").onclick = () => {
-        if (rect) viewer.camera.flyTo({ destination: rect, duration: 1.0 });
+      document.getElementById("exagSelect").onchange = (e) => {
+        viewer.scene.verticalExaggeration = parseFloat(e.target.value) || 1.0;
       };
+
+      // ---------------------------------------------------------------------
+      // 4. OGC 3D Tiles 1.1: buildings, point clouds, Gaussian splats
+      // ---------------------------------------------------------------------
+      const tilesRows = document.getElementById("tilesRows");
+      const pointClouds = [];
+      const loaded = [];
+      const ASPRS_STYLE = {
+        color: { conditions: [
+          ["${classification} === 2", "color('#a67c52')"],
+          ["${classification} >= 3 && ${classification} <= 5", "color('#22c55e')"],
+          ["${classification} === 6", "color('#ef4444')"],
+          ["${classification} === 9", "color('#38bdf8')"],
+          ["${classification} === 17", "color('#f59e0b')"],
+          ["true", "color('#e2e8f0')"],
+        ] },
+      };
+      const INTENSITY_STYLE = {
+        color: "mix(color('#1e3a8a'), color('#fde047'), clamp(${intensity} / 3000.0, 0.0, 1.0))",
+      };
+
+      /** Apply the HUD point-cloud color mode, EDL, and max point size to one tileset. */
+      function applyPointCloudSettings(ts) {
+        const mode = document.getElementById("pcColor").value;
+        ts.style = mode === "asprs" ? new Cesium.Cesium3DTileStyle(ASPRS_STYLE)
+          : mode === "intensity" ? new Cesium.Cesium3DTileStyle(INTENSITY_STYLE)
+          : undefined;
+        const s = ts.pointCloudShading;
+        s.attenuation = true;
+        s.baseResolution = 0.35;
+        s.maximumAttenuation = parseFloat(document.getElementById("pcSize").value);
+        s.eyeDomeLighting = document.getElementById("pcEdl").classList.contains("on");
+        s.eyeDomeLightingStrength = 0.6;
+      }
+
+      for (const src of cfg.tilesets) {
+        const kind = src.kind || "buildings";
+        try {
+          const ts = await Cesium.Cesium3DTileset.fromUrl(src.url, { maximumScreenSpaceError: src.maximumScreenSpaceError || 16 });
+          viewer.scene.primitives.add(ts);
+          loaded.push(ts);
+          if (kind === "pointcloud") { pointClouds.push(ts); applyPointCloudSettings(ts); }
+          if (kind === "buildings" && src.styleUrl) {
+            try { ts.style = new Cesium.Cesium3DTileStyle(await (await fetch(src.styleUrl)).json()); } catch (_) {}
+          }
+          const row = document.createElement("div");
+          row.className = "row";
+          const toggle = document.createElement("button");
+          toggle.textContent = `${src.name || kind} (${kind})`;
+          toggle.className = "on";
+          toggle.onclick = () => { ts.show = !ts.show; toggle.classList.toggle("on", ts.show); };
+          const fly = document.createElement("button");
+          fly.textContent = "⌖";
+          fly.title = "Fly to layer";
+          fly.onclick = () => viewer.flyTo(ts, { duration: 1.2 });
+          row.append(toggle, fly);
+          tilesRows.appendChild(row);
+          info.push(`3D Tiles [${src.name || kind}]`);
+        } catch (err) {
+          info.push(`3D Tiles [${src.name || kind}] error: ${err.message}`);
+          console.warn(err);
+        }
+      }
+      if (cfg.tilesets.length) document.getElementById("tilesSection").style.display = "";
+      if (pointClouds.length) {
+        document.getElementById("pcControls").style.display = "";
+        const refresh = () => pointClouds.forEach(applyPointCloudSettings);
+        document.getElementById("pcColor").onchange = refresh;
+        document.getElementById("pcEdl").onclick = (e) => { e.target.classList.toggle("on"); refresh(); };
+        document.getElementById("pcSize").oninput = (e) => {
+          document.getElementById("pcSizeVal").textContent = e.target.value;
+          refresh();
+        };
+      }
+
+      // ---------------------------------------------------------------------
+      // 5. Initial camera, feature picking, cursor readout
+      // ---------------------------------------------------------------------
+      const fitAll = () => {
+        if (cfg.camera && Number.isFinite(cfg.camera.lon)) {
+          viewer.camera.flyTo({
+            destination: Cesium.Cartesian3.fromDegrees(cfg.camera.lon, cfg.camera.lat, cfg.camera.height || 1500),
+            orientation: { heading: Cesium.Math.toRadians(cfg.camera.heading || 0), pitch: Cesium.Math.toRadians(cfg.camera.pitch ?? -45) },
+            duration: 1.5,
+          });
+        } else if (loaded.length) {
+          viewer.flyTo(loaded[0], { duration: 1.5 });
+        } else if (extent) {
+          viewer.camera.flyTo({ destination: extent, duration: 1.5 });
+        }
+      };
+      document.getElementById("btnFit").onclick = fitAll;
+      fitAll();
+      setStatus(info.length ? info.join(" | ") : "No static layers configured — see layers.example.json");
+
+      const card = document.getElementById("featureCard");
+      const body = document.getElementById("fcBody");
+      const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+      const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+      handler.setInputAction((click) => {
+        const picked = viewer.scene.pick(click.position);
+        if (!(picked instanceof Cesium.Cesium3DTileFeature)) { card.style.display = "none"; return; }
+        const ids = picked.getPropertyIds ? picked.getPropertyIds() : [];
+        body.innerHTML = ids.map((id) => `<tr><td>${esc(id)}</td><td>${esc(picked.getProperty(id))}</td></tr>`).join("")
+          || "<tr><td colspan='2'>No attributes available</td></tr>";
+        card.style.display = "block";
+      }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+      const cursorEl = document.getElementById("cursorInfo");
+      handler.setInputAction((m) => {
+        const ray = viewer.camera.getPickRay(m.endPosition);
+        const pos = ray && viewer.scene.globe.pick(ray, viewer.scene);
+        if (!pos) return;
+        const c = Cesium.Cartographic.fromCartesian(pos);
+        cursorEl.textContent = `Lon ${Cesium.Math.toDegrees(c.longitude).toFixed(5)}° | Lat ${Cesium.Math.toDegrees(c.latitude).toFixed(5)}° | h = ${c.height.toFixed(1)} m (WGS84)`;
+      }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
     })();
   </script>
 </body>

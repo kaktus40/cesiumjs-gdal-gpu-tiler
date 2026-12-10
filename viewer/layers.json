@@ -1,0 +1,9 @@
+{
+  "_doc": "Default manifest for the static viewer. Copy layers.example.json over this file and point the URLs to your cesium-export output (see viewer/README.md).",
+  "title": "cesium-gpuTiler — Static 3D Viewer",
+  "defaultImagery": "ign_ortho",
+  "terrain": null,
+  "imagery": [],
+  "overlays": [],
+  "tilesets": []
+}

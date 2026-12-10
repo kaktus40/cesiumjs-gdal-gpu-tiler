@@ -1,0 +1,33 @@
+{
+  "_doc": "Complete multi-layer example. Every URL is relative to viewer/index.html and points to a static directory produced by cesium-export (see viewer/README.md).",
+  "title": "Paris Trocadéro — IGN LiDAR HD + ORTHO HR + 0.50 m terrain",
+  "defaultImagery": "ign_ortho",
+  "camera": { "lon": 2.2845, "lat": 48.8565, "height": 650, "heading": 10, "pitch": -35 },
+  "terrain": { "url": "./data/terrain_mnt" },
+  "imagery": [
+    {
+      "name": "IGN ORTHO HR (static WebP)",
+      "url": "./data/ortho_ign",
+      "scheme": "tms",
+      "ext": "webp",
+      "projection": "EPSG:3857",
+      "minzoom": 0,
+      "maxzoom": 18,
+      "bounds": [2.2775, 48.8559, 2.2913, 48.8649]
+    }
+  ],
+  "overlays": [
+    {
+      "name": "Cadastre overlay",
+      "url": "./data/cadastre",
+      "scheme": "tms",
+      "ext": "webp",
+      "opacity": 0.8
+    }
+  ],
+  "tilesets": [
+    { "name": "Buildings", "kind": "buildings", "url": "./data/buildings/tileset.json", "styleUrl": "./data/buildings_style.json" },
+    { "name": "LiDAR HD RGB", "kind": "pointcloud", "url": "./data/lidar_hd_rgb/tileset.json" },
+    { "name": "Splats", "kind": "splats", "url": "./data/splats/tileset.json" }
+  ]
+}
