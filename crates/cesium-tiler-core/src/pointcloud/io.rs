@@ -351,13 +351,18 @@ fn flush_point_chunk(
             );
         }
     }
+    // Batch geoid lookup once for the whole chunk (avoids per-point grid re-scan).
+    let mut undulations = vec![0.0f64; xs.len()];
+    if let Some(g) = geoid {
+        g.undulation_batch(xs, ys, &mut undulations);
+    }
     for i in 0..xs.len() {
         let lon = xs[i];
         let lat = ys[i];
         if !lon.is_finite() || !lat.is_finite() || lat.abs() > 90.0 {
             continue;
         }
-        let z_m = zs[i] + geoid.map_or(0.0, |g| g.undulation_m(lon, lat)) + vertical_shift;
+        let z_m = zs[i] + undulations[i] + vertical_shift;
         let (rgb, classification, intensity) = metas[i];
         out.push(LasPoint {
             lon,

@@ -217,6 +217,7 @@ Instead of crisp polygon walls, a **3D Gaussian Splat (3DGS)** scene reconstruct
 - **`--sh-degree 0..3`:** Spherical Harmonics degree controlling view-dependent reflections/glint. `0` = smallest file size (flat matte color); `1`–`3` = richer specular highlights at larger `.glb` weight.
 - **`--refine replace|add`:** `replace` *(default)* merges splats into 3D voxels at coarser zoom levels so silhouettes stay solid when zoomed out; `add` streams additive detail slices.
 - **`--min-opacity`:** Drops nearly invisible floating "smoke" splats (default `0.01`) to slim tiles cleanly.
+- **`--min-importance`:** Drops splats whose visual importance (`opacity * cbrt(volume)`) is below the threshold (default `0.0`); useful to prune noise on captures.
 
 ```bash
 # Place an un-georeferenced Nerfstudio / Three.js Y-up scene on Paris WGS84

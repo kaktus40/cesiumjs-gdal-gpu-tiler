@@ -88,6 +88,9 @@ pub struct SplatConfig {
     pub refine: SplatRefineMode,
     /// Discard ultra-transparent splats below this linear alpha `[0, 1]` (default: `0.01`).
     pub min_opacity: f32,
+    /// Discard splats whose visual importance (`opacity * cbrt(volume)`) is below this threshold (default: `0.0`).
+    /// Useful to prune noise and reduce tile counts on noisy captures; `0.0` keeps all splats above `min_opacity`.
+    pub min_importance: f32,
     /// Gzip-compress emitted `.glb` tile payloads in SQLite/directory output (default: `true`).
     pub gzip: bool,
     /// Optional Rayon worker thread count (`None` defaults to `cores - 2`).
@@ -112,6 +115,7 @@ impl Default for SplatConfig {
             sh_degree: 0,
             refine: SplatRefineMode::Replace,
             min_opacity: 0.01,
+            min_importance: 0.0,
             gzip: true,
             workers: None,
         }
@@ -178,8 +182,10 @@ fn spill_splats_to_shards(
 
     for path in files {
         let mut transformed = Vec::new();
+        // Reuse one spill buffer per shard across batches to avoid repeated allocations.
+        let mut per_shard: Vec<Vec<u8>> = vec![Vec::new(); NUM_SHARDS];
         stream_splat_file_dispatch(path, cfg.sh_degree, |batch| {
-            mapper.transform_batch(batch, cfg.min_opacity, &mut transformed);
+            mapper.transform_batch(batch, cfg.min_opacity, cfg.min_importance, &mut transformed);
             if transformed.is_empty() {
                 return Ok(());
             }
@@ -187,9 +193,18 @@ fn spill_splats_to_shards(
             let mut lb = [180.0_f64, 90.0, -180.0, -90.0];
             let mut l_min_z = f64::INFINITY;
             let mut l_max_z = f64::NEG_INFINITY;
-            let mut per_shard: Vec<Vec<u8>> = vec![Vec::new(); NUM_SHARDS];
+            for buf in &mut per_shard {
+                buf.clear();
+            }
 
-            for (lon, lat, alt, rec) in &transformed {
+            // Batch the global counter once per input batch (was: one fetch_add per splat).
+            let base_id = if matches!(cfg.refine, SplatRefineMode::Add) {
+                global_idx.fetch_add(transformed.len() as u64, Ordering::Relaxed)
+            } else {
+                0
+            };
+
+            for (i, (lon, lat, alt, rec)) in transformed.iter().enumerate() {
                 lb[0] = lb[0].min(*lon);
                 lb[1] = lb[1].min(*lat);
                 lb[2] = lb[2].max(*lon);
@@ -201,7 +216,7 @@ fn spill_splats_to_shards(
                 let target_coord = match cfg.refine {
                     SplatRefineMode::Replace => TileCoord::new(leaf_z, lx, ly),
                     SplatRefineMode::Add => {
-                        let id = global_idx.fetch_add(1, Ordering::Relaxed);
+                        let id = base_id + i as u64;
                         let mut chosen_z = leaf_z;
                         for (lvl_idx, z) in (min_z..leaf_z).enumerate() {
                             let step = 1u64 << ((lods - 1 - lvl_idx as u8) * 2).min(12);
@@ -229,9 +244,9 @@ fn spill_splats_to_shards(
                 g.splats_total += transformed.len() as u64;
             }
 
-            for (s, buf) in per_shard.into_iter().enumerate() {
+            for (s, buf) in per_shard.iter().enumerate() {
                 if !buf.is_empty() {
-                    shard_writers[s].lock().unwrap().write_all(&buf)?;
+                    shard_writers[s].lock().unwrap().write_all(buf)?;
                 }
             }
             Ok(())

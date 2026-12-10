@@ -360,6 +360,18 @@ impl GeoidModel {
         }
         builtin_undulation_m(lon_deg, lat_deg)
     }
+
+    /// Batch variant: fill `out[i]` with the undulation for `(lons[i], lats[i])`.
+    ///
+    /// Avoids re-acquiring the grid slice per point and keeps the per-point work in a
+    /// tight loop; semantically identical to calling [`Self::undulation_m`] per point.
+    pub fn undulation_batch(&self, lons: &[f64], lats: &[f64], out: &mut [f64]) {
+        debug_assert_eq!(lons.len(), lats.len());
+        debug_assert_eq!(lons.len(), out.len());
+        for i in 0..lons.len() {
+            out[i] = self.undulation_m(lons[i], lats[i]);
+        }
+    }
 }
 
 /// Compact built-in offline WGS84 geoid undulation fallback (in meters).

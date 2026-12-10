@@ -139,8 +139,9 @@ pub(super) fn voxel_cluster_splats(
 
     let mut out = best_merged.unwrap_or(splats);
     if out.len() > target_cap {
-        out.sort_by(|a, b| b.importance.total_cmp(&a.importance));
+        out.select_nth_unstable_by(target_cap, |a, b| b.importance.total_cmp(&a.importance));
         out.truncate(target_cap);
+        out.sort_by(|a, b| b.importance.total_cmp(&a.importance));
     }
     out
 }

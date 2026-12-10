@@ -20,7 +20,7 @@ mod tests;
 use crate::ellipsoid::geodetic_to_ecef;
 use crate::gdal_io::VerticalDatumMode;
 use crate::geoid::GeoidModel;
-use crate::gzip_fast::gzip_compress;
+use crate::gzip_fast::{gzip_compress_if_beneficial, GZIP_MIN_SIZE};
 use crate::storage::{OutputFormat, SqliteSink, TileSink};
 use crate::tiling::{GeoBounds, TileCoord};
 use anyhow::{bail, Context, Result};
@@ -330,7 +330,7 @@ pub fn build_pointcloud_pyramid(cfg: &PointCloudConfig) -> Result<PointCloudStat
                     let center = geodetic_to_ecef(clon, clat, 0.5 * (t_min_z + t_max_z));
                     let glb = glb::encode_pointcloud_glb(pts, center, cfg.compression)?;
                     let payload = if cfg.gzip {
-                        gzip_compress(&glb, 9)?
+                        gzip_compress_if_beneficial(&glb, 9, GZIP_MIN_SIZE)?
                     } else {
                         glb
                     };

@@ -13,7 +13,7 @@ use super::math::tile_enu_to_ecef_transform;
 use super::spill::{read_spill_record, spill_record_byte_len};
 use super::{SplatConfig, SplatRefineMode};
 use crate::ellipsoid::geodetic_to_ecef;
-use crate::gzip_fast::gzip_compress;
+use crate::gzip_fast::{gzip_compress_if_beneficial, GZIP_MIN_SIZE};
 use crate::storage::OutputFormat;
 use crate::tiling::TileCoord;
 use anyhow::Result;
@@ -77,7 +77,11 @@ pub(super) fn encode_splat_tile_job(
     let mean_alt = sum_z / (splats.len() as f64).max(1.0);
     let center = geodetic_to_ecef(clon, clat, mean_alt);
     let glb = encode_splats_glb(splats, clon, clat, center, out_sh_deg)?;
-    let payload = if gzip { gzip_compress(&glb, 9)? } else { glb };
+    let payload = if gzip {
+        gzip_compress_if_beneficial(&glb, 9, GZIP_MIN_SIZE)?
+    } else {
+        glb
+    };
     Ok(EncodedSplatTile {
         coord,
         center_lon: clon,
@@ -163,8 +167,11 @@ pub(super) fn run_pass2(
                         .into_par_iter()
                         .map(|(coord, mut splats)| {
                             if splats.len() > max_cap {
-                                splats.sort_by(|a, b| b.importance.total_cmp(&a.importance));
+                                splats.select_nth_unstable_by(max_cap, |a, b| {
+                                    b.importance.total_cmp(&a.importance)
+                                });
                                 splats.truncate(max_cap);
+                                splats.sort_by(|a, b| b.importance.total_cmp(&a.importance));
                             }
                             encode_splat_tile_job(coord, &splats, Vec::new(), out_sh_deg, cfg.gzip)
                         })
@@ -176,9 +183,12 @@ pub(super) fn run_pass2(
                                 .into_iter()
                                 .map(|(coord, mut splats)| {
                                     if splats.len() > max_cap {
+                                        splats.select_nth_unstable_by(max_cap, |a, b| {
+                                            b.importance.total_cmp(&a.importance)
+                                        });
+                                        splats.truncate(max_cap);
                                         splats
                                             .sort_by(|a, b| b.importance.total_cmp(&a.importance));
-                                        splats.truncate(max_cap);
                                     }
                                     (coord, splats)
                                 })

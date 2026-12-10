@@ -340,6 +340,13 @@ What is a **3D Gaussian Splat** (3DGS), and why does [`splats/`](../crates/cesiu
    - **Parallel Pass 2 across shards** ([`splats/mod.rs`](../crates/cesium-tiler-core/src/splats/mod.rs)): the 64 ancestor-aligned spill shards are now encoded concurrently on the Rayon pool (instead of a sequential `for sp in &shard_paths` loop), with results merged sequentially to keep SQLite writes ordered; unnecessary `Vec` clones of splat tiles were removed.
    - **LTO release profile** ([`Cargo.toml`](../Cargo.toml)): `lto = "thin"` + `codegen-units = 1` in `[profile.release]`.
    - **Gzip level 9** ([`gzip_fast.rs`](../crates/cesium-tiler-core/src/gzip_fast.rs), `pointcloud.rs`, `splats/mod.rs`): `DEFAULT_GZIP_LEVEL` raised from 6 to 9 for smaller `.glb`/`.terrain` payloads.
+   - **Selective gzip** ([`gzip_fast.rs`](../crates/cesium-tiler-core/src/gzip_fast.rs), `pointcloud/mod.rs`, `splats/pass2.rs`, `tiles3d/mod.rs`): `gzip_compress_if_beneficial` (256-byte minimum + real size gain) skips compression when it would enlarge the payload.
+   - **Batched geoid lookup** ([`geoid.rs`](../crates/cesium-tiler-core/src/geoid.rs), `pointcloud/io.rs`, `splats/georef.rs`): `GeoidModel::undulation_batch` replaces per-splat Bowring/undulation calls.
+   - **Partial sort / top-k** ([`splats/pass2.rs`](../crates/cesium-tiler-core/src/splats/pass2.rs), [`splats/lod.rs`](../crates/cesium-tiler-core/src/splats/lod.rs)): `select_nth_unstable_by` + `truncate` + final top-k sort instead of full sorting.
+   - **Reduced atomic contention** ([`splats/mod.rs`](../crates/cesium-tiler-core/src/splats/mod.rs)): `global_idx.fetch_add` is batched once per input batch (Add mode) instead of once per Gaussian.
+   - **Noise pruning** ([`splats/mod.rs`](../crates/cesium-tiler-core/src/splats/mod.rs), [`splats/georef.rs`](../crates/cesium-tiler-core/src/splats/georef.rs)): new `SplatConfig::min_importance` (default `0.0`) drops splats whose `opacity * cbrt(volume)` is below the threshold, reducing tile counts on noisy captures.
+   - **Spill buffer reuse** ([`splats/mod.rs`](../crates/cesium-tiler-core/src/splats/mod.rs)): per-shard spill buffers are cleared and reused across batches instead of reallocated.
+   - **Not applicable / deferred**: rotation quantization is not applied because `KHR_gaussian_splatting:ROTATION` requires `VEC4 f32`; point-cloud has no voxel clustering stage to partial-sort; terrain GPU Phase 3 (workgroup tuning, GPU profiling) remains a future item; a GPU port is not justified below ~50–100 M splats/points.
    - **Measured impact** (release binary, `/usr/bin/time`): 4.24 M splats → 6.73 s / 1.48 GiB RAM / 51.07 MiB output; 17.1 M LiDAR points → 16.18 s / 0.93 GiB RAM. A GPU port is not justified below ~50–100 M splats/points.
 
 ---

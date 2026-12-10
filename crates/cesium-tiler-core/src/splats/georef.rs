@@ -112,6 +112,7 @@ impl GeoMapper {
         &self,
         raw: &[RawSplat],
         min_opacity: f32,
+        min_importance: f32,
         out: &mut Vec<(f64, f64, f64, SplatTileRecord)>,
     ) {
         out.clear();
@@ -127,6 +128,10 @@ impl GeoMapper {
             } => {
                 for s in raw {
                     if s.opacity < min_opacity {
+                        continue;
+                    }
+                    let imp = splat_importance(s.scale, s.opacity);
+                    if imp < min_importance {
                         continue;
                     }
                     let [e, n, u] = up_axis.to_enu_vec(s.pos);
@@ -148,7 +153,7 @@ impl GeoMapper {
                             opacity: s.opacity,
                             sh_dc: s.sh_dc,
                             sh_rest: s.sh_rest.clone(),
-                            importance: splat_importance(s.scale, s.opacity),
+                            importance: imp,
                         },
                     ));
                 }
@@ -173,15 +178,24 @@ impl GeoMapper {
                         );
                     }
                 }
+                // Batch geoid lookup for the whole raw batch.
+                let mut unduls = vec![0.0f64; raw.len()];
+                if let Some(g) = geoid.as_ref() {
+                    g.undulation_batch(&xs, &ys, &mut unduls);
+                }
                 for (i, s) in raw.iter().enumerate() {
                     if s.opacity < min_opacity {
+                        continue;
+                    }
+                    let imp = splat_importance(s.scale, s.opacity);
+                    if imp < min_importance {
                         continue;
                     }
                     let (lon, lat) = (xs[i], ys[i]);
                     if !(-180.0..=180.0).contains(&lon) || !(-90.0..=90.0).contains(&lat) {
                         continue;
                     }
-                    let undul = geoid.as_ref().map_or(0.0, |g| g.undulation_m(lon, lat));
+                    let undul = unduls[i];
                     let alt = zs[i] + undul + *vertical_shift;
                     let ecef = geodetic_to_ecef(lon, lat, alt);
                     let q_enu_ecef = enu_to_ecef_quat(lon, lat);
@@ -198,7 +212,7 @@ impl GeoMapper {
                             opacity: s.opacity,
                             sh_dc: s.sh_dc,
                             sh_rest: s.sh_rest.clone(),
-                            importance: splat_importance(s.scale, s.opacity),
+                            importance: imp,
                         },
                     ));
                 }

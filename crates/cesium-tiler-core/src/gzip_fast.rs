@@ -12,6 +12,10 @@ use std::io::Read;
 /// Default gzip compression level (`6`: optimal speed/ratio balance).
 pub const DEFAULT_GZIP_LEVEL: i32 = 9;
 
+/// Minimum input size below which gzip is skipped: the gzip header/trailer overhead
+/// (>= 18 bytes) plus compressor state makes small payloads larger, not smaller.
+pub const GZIP_MIN_SIZE: usize = 256;
+
 #[cfg(feature = "libdeflate")]
 mod imp {
     use super::*;
@@ -219,6 +223,21 @@ mod imp {
 /// Compress `input` into a standard RFC 1952 gzip buffer.
 pub fn gzip_compress(input: &[u8], level: i32) -> Result<Vec<u8>> {
     imp::gzip_compress(input, level)
+}
+
+/// Compress `input` only when it is large enough and the result is actually smaller.
+///
+/// Returns the original bytes unchanged for small payloads or when gzip fails to shrink
+/// them, so callers can store the result unconditionally and detect gzip via magic bytes.
+pub fn gzip_compress_if_beneficial(input: &[u8], level: i32, min_size: usize) -> Result<Vec<u8>> {
+    if input.len() < min_size {
+        return Ok(input.to_vec());
+    }
+    match gzip_compress(input, level) {
+        Ok(gz) if gz.len() < input.len() => Ok(gz),
+        Ok(_) => Ok(input.to_vec()),
+        Err(_) => Ok(input.to_vec()),
+    }
 }
 
 /// Decompress a standard gzip buffer (supports multi-member gzip streams).

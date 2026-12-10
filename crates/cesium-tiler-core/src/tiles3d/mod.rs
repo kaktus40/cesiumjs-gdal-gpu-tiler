@@ -23,7 +23,9 @@ pub use mesh::triangulate_polygon_with_holes;
 
 use crate::ellipsoid::geodetic_to_ecef;
 use crate::geoid::GeoidModel;
-use crate::gzip_fast::{gzip_compress, DEFAULT_GZIP_LEVEL};
+use crate::gzip_fast::{
+    gzip_compress, gzip_compress_if_beneficial, DEFAULT_GZIP_LEVEL, GZIP_MIN_SIZE,
+};
 use crate::progress::{estimate_eta_secs, format_duration_hms, ProgressReporter};
 use crate::pyramid::morton2d;
 use crate::storage::OutputFormat;
@@ -1150,7 +1152,8 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                             .encode_glb_with_drape(drape_tex.as_ref(), cfg.compression)
                             .ok()?;
                         let payload = if cfg.gzip {
-                            gzip_compress(&raw_glb, DEFAULT_GZIP_LEVEL).ok()?
+                            gzip_compress_if_beneficial(&raw_glb, DEFAULT_GZIP_LEVEL, GZIP_MIN_SIZE)
+                                .ok()?
                         } else {
                             raw_glb
                         };

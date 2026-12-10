@@ -13,6 +13,10 @@ All core binaries (`cesium-tiler`, `cesium-export`, `cesium-viewer`) work standa
 | Geotagged drone photos (`build_drone_geotagged_demo.sh`) | `curl`, `python3`, `exiftool` (for `--exif-only`); add `docker` (`opendronemap/odm`) for photogrammetry and optional `opensplat` for 3DGS |
 | National IGN/OSM pipelines & PMTiles export | `curl` (optional `aria2c`, `7z`, `pmtiles` CLI for verification) |
 
+## Benchmarks
+- [`benchmarks/bench_pointcloud.sh`](benchmarks/bench_pointcloud.sh): Zero-download benchmark generating a 25,000-point synthetic LAS and reporting wall-clock time, peak RSS, tile count and total bytes for `build-pointcloud`.
+- [`benchmarks/bench_splats.sh`](benchmarks/bench_splats.sh): Zero-download benchmark generating a 10,000-Gaussian synthetic `.ply` and reporting wall-clock time, peak RSS, tile count and total bytes for `build-splats`.
+
 ## Files
 - [`pipeline_rgealti_1m.toml`](./pipeline_rgealti_1m.toml) & [`run_rgealti_1m_pipeline.sh`](terrain/run_rgealti_1m_pipeline.sh): Bounded-disk streaming pipeline for **RGE ALTI® 1m (all France, `z=0..17`)** — tiles each department at `z=17`, deletes raw GeoTIFFs immediately (`keep_raw = false`), merges all departments into `z=0..17`, and exports sharded PMTiles v3 (`<= 45G` per shard) + benchmark metrics.
 - [`pipeline_bdalti_25m.toml`](./pipeline_bdalti_25m.toml) & [`run_bdalti_25m_pipeline.sh`](terrain/run_bdalti_25m_pipeline.sh): Bounded-disk streaming pipeline for **BD ALTI® 25m (all France)** — downloads and tiles one department at a time at max zoom (`z=13`), deletes raw GeoTIFFs immediately (`keep_raw = false`), merges all departments into a full `z=0..13` pyramid (`cesium-tiler merge`), and exports sharded PMTiles v3 archives (`<= 45G` per shard).
