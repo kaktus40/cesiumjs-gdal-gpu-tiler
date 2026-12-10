@@ -14,6 +14,9 @@
 /tin.toml
 /.ign-volume-cache.json
 
+# Local static exports used to try out viewer/index.html
+/viewer/data/
+
 # Generated terrain, 3D Tiles, test outputs & local geoid caches
 /output/
 /work/

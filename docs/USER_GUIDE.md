@@ -199,7 +199,7 @@ If the extent is too small to reach the target even at zoom `18`, the build proc
   --port 8080
 ```
 
-> **JPEG 2000 tip:** for `.jp2` inputs (IGN BD ORTHO®), keep `OPJ_NUM_THREADS=0`, use `--gdal-readers 4..8` (down to `1` if OpenJPEG crashes) and rely on `--resume` + the automatic `.imagery_checkpoint.bin`. See the dedicated **Note utilisateur — JPEG 2000** in [README.md](../README.md#section-imagery--orthoimagery-pyramid-cesium-tiler-build-imagery).
+> **JPEG 2000 tip:** for `.jp2` inputs (IGN BD ORTHO®), keep `OPJ_NUM_THREADS=0`, use `--gdal-readers 4..8` (down to `1` if OpenJPEG crashes) and rely on `--resume` + the automatic `.imagery_checkpoint.bin`. See the dedicated **User Note — JPEG 2000** in [CLI_REFERENCE.md](CLI_REFERENCE.md#section-imagery--orthoimagery-pyramid-cesium-tiler-build-imagery).
 
 ### 4.5 3D Gaussian Splatting (`build-splats`)
 
@@ -234,7 +234,7 @@ Instead of crisp polygon walls, a **3D Gaussian Splat (3DGS)** scene reconstruct
 
 > **Try it:** Run [`recipes/build_splats_example.sh`](../recipes/build_splats_example.sh) for a zero-download synthetic monument + PMTiles export, [`recipes/build_real_splat_demo.sh`](../recipes/build_real_splat_demo.sh) to auto-download a real public capture (`nike.splat`) and preview it with `--serve`, or [`recipes/compare_splats_modes.sh`](../recipes/compare_splats_modes.sh) to compare `.ply` vs `.splat`, SH degree `0/1/3`, and `replace` vs `add` LODs side-by-side.
 
-For the exhaustive table of every `cesium-tiler.toml` key and CLI flag (with implications), see [README.md](../README.md#complete-parameter-reference-cesium-tilertoml--cli-flags).
+For the exhaustive table of every `cesium-tiler.toml` key and CLI flag (with implications), see [CLI_REFERENCE.md](CLI_REFERENCE.md#complete-parameter-reference-cesium-tilertoml--cli-flags).
 
 ---
 
@@ -645,7 +645,7 @@ location /tiles3d/ {
 
 ---
 
-## 8. Updated Production Recipes (`recipes/`) & PHP Sharded Server
+## 9. Updated Production Recipes (`recipes/`) & PHP Sharded Server
 
 The [`recipes/`](../recipes/) directory ships ready-to-run national pipelines:
 
@@ -662,4 +662,9 @@ The [`recipes/`](../recipes/) directory ships ready-to-run national pipelines:
 - **Zero-Dependency PHP Shared-Hosting Server ([`specifics/server/php/`](../specifics/server/php/README.md)):**
   - [`specifics/server/php/config.php`](../specifics/server/php/config.php) auto-detects `shards/rgealti_1m.shards.json` (4 shards `< 50 GiB` each) alongside `batiments.pmtiles` / `batiments_meta.sqlite` and serves HTTP `Range` requests directly on standard PHP hosting (e.g. o2switch).
 - **3D Styling, Terrain Flattening, IGN LiDAR HD & Geotagged Drone Photogrammetry:**
-  - [`recipes/tiles3d_style_example.json`](../recipes/tiles3d_style_example.json) (`cesium-viewer --tiles3d-style`), [`recipes/build_flatten_example.sh`](../recipes/build_flatten_example.sh) (`--flatten-polygon` 3D grading), [`recipes/build_pointcloud_example.sh`](../recipes/build_pointcloud_example.sh) (`build-pointcloud` `.las`/`.laz` → OGC 3D Tiles 1.1), [`recipes/build_ign_lidar_hd_demo.sh`](../recipes/build_ign_lidar_hd_demo.sh) (live IGN Geoplateforme LiDAR HD `.copc.laz` + 0.50 m MNT + ORTHO HR® RGB colorization via `pdal` → WGS84 `terrain_mnt.sqlite` + `ortho_ign.mbtiles` + `meshopt` 3D Tiles 1.1), and [`recipes/build_drone_geotagged_demo.sh`](../recipes/build_drone_geotagged_demo.sh) (geotagged drone JPEGs → EXIF GPS inspection, OpenDroneMap Docker reconstruction, optional OpenSplat `build-splats`, and multi-layer CesiumJS tiling).
+  - [`recipes/tiles3d_style_example.json`](../recipes/tiles3d_style_example.json) (`cesium-viewer --tiles3d-style`), [`recipes/build_flatten_example.sh`](../recipes/build_flatten_example.sh) (`--flatten-polygon` 3D grading), [`recipes/build_pointcloud_example.sh`](../recipes/build_pointcloud_example.sh) (`build-pointcloud` `.las`/`.laz` → OGC 3D Tiles 1.1), [`recipes/build_ign_lidar_hd_demo.sh`](../recipes/build_ign_lidar_hd_demo.sh) (live IGN Geoplateforme LiDAR HD `.copc.laz` + 0.50 m MNT + ORTHO HR® RGB colorization via `pdal` → WGS84 `terrain_mnt.sqlite` + `ortho_ign.mbtiles` + `meshopt` 3D Tiles 1.1), [`recipes/build_drone_geotagged_demo.sh`](../recipes/build_drone_geotagged_demo.sh) (geotagged drone JPEGs → EXIF GPS inspection, OpenDroneMap Docker reconstruction, optional OpenSplat `build-splats`, and multi-layer CesiumJS tiling), and [`recipes/build_real_splat_demo.sh`](../recipes/build_real_splat_demo.sh) (real-world 3DGS capture → terrain + `KHR_gaussian_splatting` tiles).
+- **Static Hosting Without a Backend:** [`viewer/index.html`](../viewer/index.html) + [`viewer/layers.json`](../viewer/layers.json) render `cesium-export` output (terrain, imagery, overlays, buildings, point clouds, splats) from any static file server; see [`viewer/README.md`](../viewer/README.md) for the manifest format and the `--gunzip` requirement of plain static servers.
+- **Department-Scale PMTiles Demo ([`recipes/build_pmtiles_dept_demo.sh`](../recipes/build_pmtiles_dept_demo.sh)):** Builds one department (`ZONE=D075` Paris by default) into sharded PMTiles v3 terrain, imagery, and buildings archives capped at `z=18` each, so the total (~725 MiB measured) stays under the 1 GiB GitHub Pages quota; see the per-resource budgets in [`docs/CLI_REFERENCE.md`](CLI_REFERENCE.md#deployment-size-budget-measured-zoom-tradeoff-read-this-before-publishing-to-github-pages).
+- **Bounded-Disk BD ALTI® 25 m National Pipeline ([`recipes/run_bdalti_25m_pipeline.sh`](../recipes/run_bdalti_25m_pipeline.sh) + [`recipes/pipeline_bdalti_25m.toml`](../recipes/pipeline_bdalti_25m.toml)):** Streams all of France one department at a time at `z=0..13`, deletes raw GeoTIFFs immediately (`keep_raw = false`), merges border tiles with `cesium-tiler merge`, and exports sharded PMTiles v3 (`<= 45G` per shard).
+- **Grab-All National Scripts ([`recipes/build_all_france.sh`](../recipes/build_all_france.sh)):** End-to-end IGN acquisition + tiling into `./output/*.sqlite` / `.mbtiles`; defaults to one department (`ZONE=D075`, ~1–2 GiB) and accepts `ZONE=all` for the full national build (~700 GiB of NVMe recommended).
+- **Comparison Recipes (with vs without):** [`recipes/compare_min_root_children.sh`](../recipes/compare_min_root_children.sh) (leaf zoom raised until enough root children exist for stable draping), [`recipes/compare_drape_max_size.sh`](../recipes/compare_drape_max_size.sh) (`--drape-max-size` 128→2048 px tradeoffs), [`recipes/compare_zoom_budget.sh`](../recipes/compare_zoom_budget.sh) (per-resource budgets against the 1 GiB Pages quota: `18/18/18` = 725.0 MiB, `18/17/18` = 483.9 MiB), plus the zero-download [`recipes/compare_3dtiles_compression.sh`](../recipes/compare_3dtiles_compression.sh), [`recipes/compare_pointcloud_compression.sh`](../recipes/compare_pointcloud_compression.sh), and [`recipes/compare_splats_modes.sh`](../recipes/compare_splats_modes.sh).

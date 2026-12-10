@@ -1,5 +1,7 @@
 # Spécifications — Conversion DEM → pyramide `quantized-mesh-1.0` (GPGPU-first)
 
+> **Historical note (2026-12-10):** This French-language v1.0 specification describes the `tin-core` / `tin-cli` prototype and is kept for traceability only. The production pipeline has since moved to `cesium-tiler-core` / `cesium-tiler`; see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/DEVELOPER_GUIDE.md`](docs/DEVELOPER_GUIDE.md) for the current design. The engine concept (GPU-first RTIN/LEB, 65×65 vertices, oct-encoded normals) described here is implemented by the current Rust code under those names.
+
 > **Version :** 1.0  
 > **Date :** 2026-11-26  
 > **Statut :** cadrage v1.0 acté — prêt pour implémentation Phase 0 (PoC)  

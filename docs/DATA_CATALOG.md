@@ -97,7 +97,7 @@ Accepts **any OGR polygonal water layer** (`.parquet`, `.fgb`, `.gpkg`, `.geojso
 Accepts any `.gpkg`, `.parquet`, `.fgb`, `.geojson`, or `.shp` file or directory.
 
 ### Automatic Layer Classification & `VectorFieldMap`
-Attributes are resolved via configurable alias lists ([`VectorFieldMap`](../crates/cesium-tiler-core/src/tiles3d.rs)) and exported into a provider-neutral glTF `EXT_structural_metadata` table (class `feature`):
+Attributes are resolved via configurable alias lists ([`VectorFieldMap`](../crates/cesium-tiler-core/src/tiles3d/mod.rs)) and exported into a provider-neutral glTF `EXT_structural_metadata` table (class `feature`):
 
 | glTF Property | glTF Type | Recognized Source Column Aliases (priority order) |
 |---|---|---|

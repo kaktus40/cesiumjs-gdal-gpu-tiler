@@ -24,18 +24,19 @@ A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tilin
 3. **`cesium-viewer` — Standalone Test & Visualization HTTP/1.1 Server** *(worldwide)*:
    - Dedicated testing & preview server with an embedded **CesiumJS 3D viewer** (`7,280 req/s`, HTTP/1.1 Keep-Alive + SQLite pool, simultaneous Terrain + repeatable named `--tiles3d NAME=PATH` sources + offline `--imagery` + `--geocoder` address search + custom `--wms-url` / `--wms-layer`).
    - Completely isolated from `cesium-tiler` with **zero GDAL and zero external SQLite dependencies**.
+   - Also ships a **static, single-file viewer** ([`viewer/index.html`](viewer/index.html), documented in [`viewer/README.md`](viewer/README.md)) that reads a `layers.json` manifest and renders exported terrain, imagery, overlays, buildings, point clouds, and splats from GitHub Pages / Apache / Nginx / S3 with no backend.
 4. **`cesium-ign-downloader` — Optional France / IGN Geoplateforme Companion Downloader** *(France-specific)*:
    - Native Rust client for the official French IGN Geoplateforme Atom (`gpf_dl`) API (`https://data.geopf.fr/telechargement/`), supporting BD ORTHO®, RGE ALTI®, BD ALTI®, BD TOPO® (layer-by-layer GeoParquet/FlatGeoBuf with exact sizes), BD PARCELLAIRE® / Parcellaire Express (PCI), LiDAR HD, and PLAN IGN.
    - Features 7-day cached volume estimation, interactive + non-interactive CLI modes, anti-HTTP 429 `aria2c` downloads (`curl` fallback), async `7z` extraction + flat `.jp2`/`.tif` consolidation (`--flatten`), parallel ASCII DEM → Float32 GeoTIFF conversion, and atomic `.download-session.json` resume.
    - **Disk-bounded orchestrator (`--pipeline`):** Can also act as a pipeline orchestrator (`max_in_flight_departments`, `keep_raw = false`) to minimize disk footprint by streaming and purging raw archives department-by-department, at the trade-off of slower total throughput compared to pre-downloading all raw data upfront.
 
+![From regular DEM to adaptive TIN and CesiumJS pyramid](docs/images/01_dem_vers_tin.png)
+
 | Adaptive RTIN Mesh (`cesium-viewer` Wireframe) | Paris OSM 3D Buildings (`build3dtiles` + Geocoder) |
 | :---: | :---: |
 | ![Adaptive RTIN quantized-mesh-1.0 wireframe in cesium-viewer](docs/images/viewer_alpine_terrain.png) | ![Paris OGC 3D Tiles 1.1 buildings and offline geocoder in cesium-viewer](docs/images/viewer_3d_buildings_paris.png) |
-| **IGN LiDAR HD 17.1M ORTHO RGB + 0.50 m MNT (`build-pointcloud`)** | **3D Tiles Compression (`meshopt`) & `KHR_gaussian_splatting`** |
-| ![IGN LiDAR HD Paris Trocadéro colorized with ORTHO HR RGB in cesium-viewer](docs/images/viewer_ign_lidar_rgb_paris.png) | ![3D Gaussian Splatting KHR_gaussian_splatting pipeline](docs/images/10_gaussian_splatting_pipeline.png) |
-| **3D Tiles Compression & WebP/KTX2 Roof Draping** | **Geospatial Raster-to-TIN Pipeline Overview** |
-| ![3D Tiles quantization, meshopt compression, and WebP/KTX2 draping](docs/images/09_glb_compression_meshopt_drape.png) | ![From regular DEM to adaptive TIN and CesiumJS pyramid](docs/images/01_dem_vers_tin.png) |
+| **3D Tiles Compression & WebP/KTX2 Roof Draping** | **3D Gaussian Splatting (`KHR_gaussian_splatting`)** |
+| ![3D Tiles quantization, meshopt compression, and WebP/KTX2 draping](docs/images/09_glb_compression_meshopt_drape.png) | ![3D Gaussian Splatting KHR_gaussian_splatting pipeline](docs/images/10_gaussian_splatting_pipeline.png) |
 
 ---
 
@@ -246,7 +247,7 @@ All `cesium-tiler.toml` keys, CLI flags, tuning guidance, and utility subcommand
 - **Orthoimagery (`cesium-tiler build-imagery`) & JPEG 2000 Note:** `tile_format` (`webp`/`jpeg`/`png`), `quality`, `scheme`, `nvJPEG2000` / `OPJ_NUM_THREADS=0`, `relaunch_imagery.sh`.
 - **Vector Pyramids (`cesium-tiler build-vector`):** Mapbox GL Style v8 JSON → WebP/PNG/MVT `.pbf`.
 - **Exporter (`cesium-export`) & Viewer (`cesium-viewer`):** `--archive`, `--to-pmtiles`, `--unpack-meta-json`, `--shards`/`--max-shard-size`, `--to-mysql`/`--to-postgis`, `--tiles3d NAME=PATH`, `--tiles3d-style`, `--imagery`, `--geocoder`.
-- **Utilities & Recipes:** `init`, `merge`, `build-mapsforge`, `build-pointcloud`, `build-splats`, `inspect`, `repair-roots`, `generate-test-dem`, `info`, `cesium-ign-downloader --pipeline`, plus zero-download comparison recipes in [`recipes/`](recipes/README.md).
+- **Utilities & Recipes:** `init`, `merge`, `build-mapsforge`, `build-pointcloud`, `build-splats`, `inspect`, `repair-roots`, `generate-test-dem`, `info`, `cesium-ign-downloader --pipeline`, plus the autonomous demos ([`build_ign_lidar_hd_demo.sh`](recipes/build_ign_lidar_hd_demo.sh), [`build_drone_geotagged_demo.sh`](recipes/build_drone_geotagged_demo.sh), [`build_pmtiles_dept_demo.sh`](recipes/build_pmtiles_dept_demo.sh), [`build_real_splat_demo.sh`](recipes/build_real_splat_demo.sh)) and zero-download comparison recipes in [`recipes/`](recipes/README.md).
 
 ---
 

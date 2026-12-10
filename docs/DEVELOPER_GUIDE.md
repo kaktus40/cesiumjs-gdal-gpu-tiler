@@ -335,7 +335,7 @@ What is a **3D Gaussian Splat** (3DGS), and why does [`splats/`](../crates/cesiu
 
 ---
 
-## 7. Streaming Orthoimagery Pyramid Engine ([imagery.rs](../crates/cesium-tiler-core/src/imagery.rs))
+## 7. Streaming Orthoimagery Pyramid Engine ([imagery/mod.rs](../crates/cesium-tiler-core/src/imagery/mod.rs))
 
 ![Streaming Orthoimagery MBTiles 1.3 pipeline](images/08_imagery_pipeline.png)
 
