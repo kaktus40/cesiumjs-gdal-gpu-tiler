@@ -4,11 +4,15 @@ use crate::tiling::GeoBounds;
 
 /// Convert WGS84 lon/lat to slippy-map tile XY at zoom `z`.
 pub(crate) fn lon_lat_to_tile_xy(lon: f64, lat: f64, z: u8) -> (u32, u32) {
-    let n = (1u64 << z) as f64;
-    let x = ((lon + 180.0) / 360.0 * n).floor() as u32;
-    let lat_rad = lat.to_radians();
-    let y = ((1.0 - lat_rad.tan().asinh() / std::f64::consts::PI) / 2.0 * n).floor() as u32;
-    (x, y)
+    let nx = crate::tiling::TileCoord::nx(z);
+    let ny = crate::tiling::TileCoord::ny(z);
+    let tx = (((lon + 180.0) / 360.0) * nx as f64)
+        .floor()
+        .clamp(0.0, (nx - 1) as f64) as u32;
+    let ty = (((lat + 90.0) / 180.0) * ny as f64)
+        .floor()
+        .clamp(0.0, (ny - 1) as f64) as u32;
+    (tx, ty)
 }
 
 /// Convert a tile's geographic bounds + altitude range to an OGC 3D Tiles region.

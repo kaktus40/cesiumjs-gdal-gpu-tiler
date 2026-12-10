@@ -7,6 +7,7 @@ use super::math::{
     tile_enu_to_ecef_transform,
 };
 use super::*;
+use crate::ellipsoid::geodetic_to_ecef;
 use rusqlite::Connection;
 use std::io::Write;
 
