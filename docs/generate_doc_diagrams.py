@@ -381,7 +381,7 @@ def fig7_3dtiles_pipeline():
         (0.3, 2.3, "1. OGR Ingest\n& Macro-Cells", "GPKG / GeoParquet\nFGB / SHP / GeoJSON\nMacro-cell z = 8\nStrict centroid owner\n(0 duplicates)", "#eff6ff", "#2563eb"),
         (2.9, 2.5, "2. Geoid & Schema\nVectorFieldMap", "h_WGS84 = H + N\nZ-sentinel filter\nProvider-neutral map:\nheight, levels, usage,\nmaterials, roof, year", "#ecfdf5", "#059669"),
         (5.7, 2.6, "3. Parallel Meshing\n(Rayon)", "Pure-Rust Earcut\n+ Courtyard Holes\nHipped/Gabled Roofs\n2.5 m Foundation Skirts\n3D Lattice Towers", "#fef3c7", "#d97706"),
-        (8.6, 2.4, "4. Additive LOD\n(refine = ADD)", "z=12: Landmarks\nz=13: Major structs\nz=14: All buildings\nZero geometry\nduplication!", "#ffedd5", "#ea580c"),
+        (8.6, 2.4, "4. Additive LOD\n(refine = ADD)", "z=12: Landmarks\nz=13: Major structs\nz=14: All buildings\nZero duplication\n--min-root-children\nauto-raises zoom", "#ffedd5", "#ea580c"),
         (11.3, 2.4, "5. glTF 2.0 (.glb)\n& Sub-Tilesets", "Local (dx, dz, -dy) f32\n+ ECEF 4x4 Transform\nEXT_mesh_features\nEXT_structural_metadata\nsub/10_x_y.json", "#fae8ff", "#9333ea"),
     ]
     for i, (x, w, title, desc, fc, ec) in enumerate(stages):

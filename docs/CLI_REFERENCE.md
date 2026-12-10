@@ -48,7 +48,7 @@ Applies to `build`, `build3dtiles` (`workers`), and `export` (`workers`).
 | *(CLI only)* | `--source-srs <SRS>` | auto | Overrides the source CRS (e.g. `"EPSG:2154"`) for rasters lacking embedded projection metadata. |
 | `terrain.auto_vrt` | `--no-auto-vrt` / `--auto-vrt` | `true` | Automatically builds a unified multi-resolution GDAL VRT in `<work_dir>/.tin_vrt/source.vrt`. Disable only when feeding a single pre-built `.vrt` or GeoTIFF directly. |
 | `terrain.min_zoom` | `--min-zoom <Z>` | `0` | Coarsest TMS zoom level generated. **Implication:** CesiumJS requires `min_zoom = 0` so root globe tiles exist. |
-| `terrain.max_zoom` | `--max-zoom <Z>` | `0` (auto) | Finest TMS zoom level (`0` = computed automatically from DEM resolution). **Major implication:** each `+1` zoom level multiplies total tile count, disk size, and build time by **~4×** (`z=14` ≈ 14 m/sample for 25 m DEMs; `z=16` ≈ 3.4 m; `z=17` ≈ 1.7 m; `z=18` ≈ 0.85 m for 1 m LiDAR). |
+| `terrain.max_zoom` | `--max-zoom <Z>` | `0` (auto) | Finest TMS zoom level (`0` = computed automatically from DEM resolution). **Major implication:** each `+1` zoom level multiplies total tile count, disk size, and build time by **~4×** (`z=14` ≈ 14 m/sample for 25 m DEMs; `z=16` ≈ 3.4 m; `z=17` ≈ 1.7 m; `z=18` ≈ 0.85 m for 1 m LiDAR). Terrain is cheap in bytes: see **[Deployment Size Budget](#deployment-size-budget-measured-zoom-tradeoff-read-this-before-publishing-to-github-pages)** (32.7 MiB at `z=18` for Paris). |
 | `terrain.max_error` | `--max-error <METERS>` | `1.0` | Maximum vertical geometric error in meters at `z_max` (doubles at every coarser zoom level: `E(z) = max_error * 2^(z_max - z)`). **Major implication:** directly controls mesh density and disk footprint. `0.5 m` gives ultra-crisp cliffs (~1.8× larger); `1.0 m` is the balanced sweet spot; `1.5–2.0 m` yields compact archives on national 1 m builds. |
 | `terrain.error_mode` | `--error-mode <max\|strict>` | `"max"` | RTIN bottom-up error propagation rule. **`max`** (Martini): compact meshes with tight practical accuracy. **`strict`** (Evans additive bound): mathematically guaranteed upper error bound across all triangles (~20–40% more triangles). |
 | `terrain.feature_d2_abs` | `--feature-d2-abs <METERS>` | `0.0` (off) | Optional 2nd-order vertical curvature breakline filter in meters. When `> 0`, sharp ridges/cliffs exceeding this curvature are forced into the mesh even if below `max_error`. **Implication:** `0.0` (default) lets exact RTIN control triangle budget cleanly; small non-zero values increase triangle count and disk footprint. |
@@ -75,8 +75,9 @@ Applies to `build`, `build3dtiles` (`workers`), and `export` (`workers`).
 |---|---|---|---|
 | *(CLI only)* | `-i, --input <PATH>...` | *(required)* | One or more vector files or folders (`.gpkg`, `.parquet`, `.fgb`, `.geojson`, `.shp`, `.osm.pbf`). |
 | *(CLI only)* | `--bbox "w,s,e,n"` | full extent | Optional WGS84 (`EPSG:4326`) geographic clip box to extract a single city/region quickly. |
-| `tiles3d.leaf_zoom` | `--leaf-zoom <Z>` | `14` | Quadtree leaf zoom level (~2.2 km × 1.6 km tiles at mid-latitudes). **Implication:** lower values produce fewer, heavier `.glb` files; higher values produce more HTTP requests. `14` is optimal for city-to-national scale. |
+| `tiles3d.leaf_zoom` | `--leaf-zoom <Z>` | `14` | Quadtree leaf zoom level (~2.2 km × 1.6 km tiles at mid-latitudes). **Implication:** lower values produce fewer, heavier `.glb` files; higher values produce more HTTP requests. `14` is optimal for city-to-national scale; `17` is the recommended GitHub-publishable size for department demos (see **[Deployment Size Budget](#deployment-size-budget-measured-zoom-tradeoff-read-this-before-publishing-to-github-pages)**). |
 | `tiles3d.lod_levels` | `--lod-levels <N>` | `3` | Number of additive multi-LOD levels (`refine: "ADD"`, default `z = 12..14`). **Implication:** prevents loading millions of small houses when zoomed out while guaranteeing zero geometry duplication. |
+| *(CLI only)* | `--min-root-children <N>` | none | Minimum root `tileset.json` children for stable orthophoto draping (recommended: `>= 200`). **The constraint drives the zoom level:** the input vector extent is evaluated first, then `leaf_zoom` is raised (never lowered) until the estimated external sub-tileset count reaches `N`, capped at zoom `18`. A warning is logged if the extent is too small to reach `N`. **Implication:** higher zooms mean more, smaller `.glb` tiles and more HTTP requests — use it when roofs must be draped from orthoimagery. |
 | `tiles3d.skirt_depth` | `--skirt-depth <METERS>` | `2.5` | Foundation wall depth extruded below ground elevation. **Implication:** prevents buildings from appearing to float on steep mountain slopes or across TIN simplification errors. |
 | `tiles3d.vertical_datum` | `--vertical-datum <wgs84\|preserve>` | `"wgs84"` | Must match your terrain pyramid's `vertical_datum` so buildings sit flush on the terrain surface. |
 | `tiles3d.vertical_shift` | `--vertical-shift <METERS>` | `0.0` | Constant vertical offset added to all 3D objects. |
@@ -85,9 +86,109 @@ Applies to `build`, `build3dtiles` (`workers`), and `export` (`workers`).
 | *(CLI only)* | `--dem <PATH>` | none | Optional DEM source used to drape 2D layers without Z coordinates (e.g. `zone_de_vegetation`, sports fields): accepts any GDAL raster/VRT **or** a `quantized-mesh` `.sqlite` / `.mbtiles` terrain pyramid built by `cesium-tiler build`. |
 | *(CLI only)* | `--drape <PATH>...` | none | Optional orthoimagery files or folders to bake onto building roofs (`TEXCOORD_0`). Mosaic headers are indexed once per run. |
 | *(CLI only)* | `--drape-format <jpeg\|webp\|ktx2>` | `jpeg` | Baked roof texture format: **`jpeg`** (baseline glTF), **`webp`** (`EXT_texture_webp`, ~25–35% smaller on network), or **`ktx2`** (`KHR_texture_basisu`, 4–8× smaller GPU VRAM, requires `toktx` or `basisu` on `PATH`). |
-| *(CLI only)* | `--drape-max-size <PX>` | `1024` | Maximum baked roof texture dimension (pixels) per `.glb` tile. |
+| *(CLI only)* | `--drape-max-size <PX>` | `1024` | Maximum baked roof texture dimension (pixels) per `.glb` tile. **Implication:** texture pixels — and therefore archive size, encode time and GPU VRAM — grow with the **square** of this value, while the native ortho resolution caps the useful size. See **[Roof Texture Budget: Measured `--drape-max-size` Tradeoff](#roof-texture-budget-measured---drape-max-size-tradeoff-read-this-before-draping)** for the full measurements and how to pick a value. |
 | *(CLI only)* | `--drape-quality <1..=100>` | `78` | Quality level for baked JPEG/WebP roof textures (also guides KTX2 UASTC/ETC1S quality). |
 | *(CLI only)* | `--compression <none\|quantize\|meshopt>` / `--meshopt` / `--quantize` / `--no-quantize` | `quantize` | Geometry encoding: **`none`** (`f32` + `u32`), **`quantize`** (`KHR_mesh_quantization` `u16`/`i8` + `u16` indices, `-38%` size), or **`meshopt`** (`+EXT_meshopt_compression`, `-48.5%` on Paris `D075`; `--meshopt` is shorthand for `--compression meshopt`). |
+
+### Roof Texture Budget: Measured `--drape-max-size` Tradeoff (Read This Before Draping)
+
+> **Why this study matters.** Draping orthoimagery onto roofs (`--drape`) turns geometry-only tiles into textured tiles: every affected `.glb` embeds one JPEG/WebP/KTX2 image, and that image dominates both the archive and GPU memory. The cost is **quadratic in `--drape-max-size`** (a `2048` px texture holds 4× the pixels of a `1024` px one and 16× those of a `512` px one), but the benefit is **not** quadratic: a tile can never show more detail than the source ortho contains. Choosing the largest value "to be safe" is therefore the most expensive default mistake in a draped pyramid — on the Paris `D075` department it multiplies the archive by **2.4×** for no visible gain on roofs. The measurements below locate that cliff precisely, so you can set the flag from evidence rather than intuition.
+
+#### Synthetic, fully reproducible run (`recipes/compare_drape_max_size.sh`)
+
+120 buildings, identical geometry, z=14 leaf zoom, JPEG q=72, 2048×2048 ortho (~1.09 m/px native), warm-up build discarded:
+
+| `--drape-max-size` | Build | SQLite | Tiles | Textured tiles | Roof texture bytes | Average texture | Average GPU VRAM / tile |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| `128` | 383 ms | 160.0 K | 9 | 9 | 12.2 K | 65×107 | 0.03 MiB |
+| `256` | 470 ms | 208.0 K | 9 | 9 | 35.3 K | 127×213 | 0.10 MiB |
+| **`512`** | **490 ms** | **272.0 K** | 9 | 9 | **101.2 K** | **238×382** | **0.35 MiB** |
+| `1024` | 542 ms | 352.0 K | 9 | 9 | 226.8 K | 386×611 | 0.90 MiB |
+| `2048` | 592 ms | 368.0 K | 9 | 9 | 253.3 K | 411×648 | 1.02 MiB |
+
+Reading top to bottom: **`128 → 512` buys real detail** (average roof texture grows 4.7× in pixels, archive +70%), whereas **`512 → 2048` costs 35% more archive and ~3× more VRAM for only 1.7× more pixels** — the textures are already approaching the native ortho limit, so the extra texels are mostly upsampled imagery. Build time barely moves here because this tiny dataset is geometry-bound; on a department-scale pyramid the gap becomes minutes and gigabytes (real measurements below).
+
+#### Real department-scale run (Paris `D075`, `leaf_zoom=17`, `--min-root-children 200`)
+
+Identical 472 root children, 27,883 tiles and 564,633 features in all three variants (JPEG q=72, 15 cm BD ORTHO®):
+
+| `--drape-max-size` | Build time | SQLite archive | Relative size | Relative VRAM |
+|---:|---:|---:|---:|---:|
+| `2048` | ~3 min | **1.89 GB** | 2.4× | 16× |
+| `1024` | 288 s | **1.27 GB** | 1.6× | 4× |
+| **`512`** (recipe default) | **274 s** | **0.80 GB** | **1.0×** | **1.0×** |
+
+#### Decision rule
+
+1. Compute the native pixel span of your finest tile: `tile_width_m / ortho_resolution_m`. For 15 cm BD ORTHO at z=17 this is ≈ 667 px, so any setting above `1024` is pure upsampling.
+2. Use **`512`** for department/national pyramids where roofs are viewed from a city-wide camera: ~2.4× smaller archive than `2048` with no perceptible loss at that distance.
+3. Use **`1024`** when end users zoom to street level and roof detail (dormers, chimneys) is part of the product: the sharpest setting a 15 cm source can justify.
+4. Exceeding **`1024`** is only meaningful with sub-10 cm imagery **and** a zoom level high enough to resolve it; otherwise you pay gigabytes for pixels the source never had.
+
+Reproduce the synthetic study at any time (no download; needs `python3` and `gdal_translate`):
+
+```bash
+./recipes/compare_drape_max_size.sh
+```
+
+Re-run the real department comparison end to end (IGN recipe prerequisites required):
+
+```bash
+REUSE_BUILTINS=1 BUILDINGS_MODE=drape DRAPE_MAX_SIZE=512 ./recipes/build_pmtiles_dept_demo.sh
+REUSE_BUILTINS=1 BUILDINGS_MODE=drape DRAPE_MAX_SIZE=1024 ./recipes/build_pmtiles_dept_demo.sh
+```
+
+---
+
+## Deployment Size Budget: Measured Zoom Tradeoff (Read This Before Publishing to GitHub Pages)
+
+> **Why this study matters.** A GitHub Pages site is capped at **1 GiB**, and that quota is shared by everything you publish: the viewer, the guides, the demo images, and every archive. Each resource has its own zoom cap (`--max-zoom` for terrain and imagery, `--leaf-zoom` for 3D Tiles), and every extra zoom level multiplies tile count by roughly 4×. The three caps interact: imagery alone can consume more than half of the quota for detail nobody sees at city scale, while buildings cost mostly geometry and barely move between leaf zooms. Measuring each resource separately is the only way to spend the quota on what is actually visible.
+
+The run below uses Paris (`D075`, ~105 km², 564,633 buildings) with the full-detail pyramids already built by `recipes/build_pmtiles_dept_demo.sh`. Each row is a real `cesium-export --to-pmtiles` archive measured with a single shard, so shard splitting (which production uses at `--max-shard-size 90M`) does not distort comparisons. Terrain and imagery are re-exports of the *same* pyramid with a different `--max-zoom`; buildings are rebuilt per `--leaf-zoom` because a partial export would break `tileset.json`.
+
+| Resource | Max zoom | Tiles | PMTiles size |
+|---|---:|---:|---:|
+| Terrain (RGE ALTI 1 m, quantized-mesh) | `15` | 896 | 1.3 MiB |
+| Terrain | `16` | 3,252 | 3.5 MiB |
+| Terrain | `17` | 12,482 | 11.2 MiB |
+| Terrain | `18` | 48,852 | **32.7 MiB** |
+| Imagery (BD ORTHO 15 cm, WebP q=78) | `15` | 470 | 8.1 MiB |
+| Imagery | `16` | 1,691 | 29.7 MiB |
+| Imagery | `17` | 6,420 | **104.4 MiB** |
+| Imagery | `18` | 24,974 | **345.5 MiB** |
+| Buildings (3D Tiles 1.1, `meshopt`) | `14` | 638 | 140.4 MiB |
+| Buildings | `15` | 2,360 | 153.2 MiB |
+| Buildings | `16` | 8,679 | 181.7 MiB |
+| Buildings | `17` | 29,332 | **237.7 MiB** |
+| Buildings | `18` | 84,020 | **346.8 MiB** |
+
+**Reading the table.** Terrain and buildings are *cheap* in bytes: terrain peaks at **32.7 MiB** at `z=18`, and buildings reach **346.8 MiB** only at the builder's maximum `leaf_zoom=18`, because building payload is dominated by geometry (the tile count jumps 46× from `z=14` to `z=17` while the archive only grows 69%). Imagery is the opposite: it is **345.5 MiB at `z=18` — 56% of the entire quota**, and `z=18` alone is 70% of all imagery bytes. That is the single lever that decides whether a shared site fits.
+
+| Combination | Terrain | Imagery | Buildings | Total | Headroom under 1 GiB |
+|---|---:|---:|---:|---:|---:|
+| **Recipe default** (all resources at maximum) | `z=18` | `z=18` | `z=18` | **725.0 MiB** | 299.0 MiB |
+| **Shared site** (viewer + docs + other demos) | `z=18` | `z=17` | `z=18` | **483.9 MiB** | 540.1 MiB |
+| **Leaner shared site** | `z=18` | `z=17` | `z=17` | **374.8 MiB** | 649.2 MiB |
+
+### Decision rule
+
+1. If the Pages site publishes **only** the three 3D resources, keep the current defaults (`TERRAIN_MAX_ZOOM=18`, `IMAGERY_MAX_ZOOM=18`, `BUILDINGS_STYLE_ZOOM=18` = `18/18/18`): 725.0 MiB leaves ~300 MiB of headroom, so no zoom has to be sacrificed to the quota.
+2. If the site **also** hosts the viewer, guides, demo images, or other datasets (splats, point clouds, OSM overlays), cap imagery at **`z=17`** first: the total drops to 483.9 MiB and “costs” only the last 4× zoom step (≈39 cm/px instead of 15 cm), still sharper than most screens can resolve from a city-wide camera. Adding `BUILDINGS_STYLE_ZOOM=17` on top reaches 374.8 MiB.
+3. Lower `BUILDINGS_STYLE_ZOOM` only as a second step: buildings shrink by just 33% (237.7 → 181.7 MiB) from `z=17` to `z=16`, while tile footprint doubles — and small tiles are exactly what keeps Cesium's runtime ortho draping under the GPU texture-unit limit. Going from `z=17` to `z=18` costs `+109.1 MiB` and `2.9×` the tiles, which the default recipe spends on close-up detail.
+4. Terrain below `z=18` saves at most 21 MiB; it is never the bottleneck. Lower it only if you need to publish a much larger extent (a whole country) under the same quota.
+
+Reproduce the sweep (the demo run below is required once; ~30 s afterwards):
+
+```bash
+./recipes/build_pmtiles_dept_demo.sh
+./recipes/compare_zoom_budget.sh
+```
+
+Publish the shared-site shape by overriding the imagery cap (add `BUILDINGS_STYLE_ZOOM=17` for the leaner variant):
+
+```bash
+IMAGERY_MAX_ZOOM=17 BUILDINGS_STYLE_ZOOM=18 TERRAIN_MAX_ZOOM=18 ./recipes/build_pmtiles_dept_demo.sh
+```
 
 ---
 
@@ -101,7 +202,7 @@ Applies to `build`, `build3dtiles` (`workers`), and `export` (`workers`).
 | `imagery.quality` | `--quality <1..100>` | `82` | Lossy compression quality for WebP/JPEG (ignored for PNG). **`75–82`** gives crisp aerial detail at minimal disk cost; **`85–92`** is archival quality (~1.5×–2× larger). |
 | `imagery.scheme` | `--scheme <webmercator\|geodetic>` | `"webmercator"` | **`webmercator`** (`EPSG:3857`): standard MBTiles 1.3 / Slippy TMS grid (`2^z × 2^z`). **`geodetic`** (`EPSG:4326`): 1:1 Cesium geodetic grid (`2^(z+1) × 2^z`) matching `quantized-mesh-1.0`. |
 | `imagery.min_zoom` | `--min-zoom <Z>` | `0` | Coarsest zoom level generated (`0` recommended for full globe zoom-out). |
-| `imagery.max_zoom` | `--max-zoom <Z>` | `0` (auto) | Finest zoom level (`0` = computed automatically from source pixel resolution). **Major implication:** each `+1` zoom multiplies tile count and disk size by **~4×** (`z=15` ≈ 4.8 m/px; `z=17` ≈ 1.2 m/px; `z=18` ≈ 0.6 m/px; `z=19` ≈ 0.3 m/px). |
+| `imagery.max_zoom` | `--max-zoom <Z>` | `0` (auto) | Finest zoom level (`0` = computed automatically from source pixel resolution). **Major implication:** each `+1` zoom multiplies tile count and disk size by **~4×** (`z=15` ≈ 4.8 m/px; `z=17` ≈ 1.2 m/px; `z=18` ≈ 0.6 m/px; `z=19` ≈ 0.3 m/px). **Imagery is the largest single consumer of a 1 GiB Pages quota** (`z=18` = 345.5 MiB vs `z=17` = 104.4 MiB on Paris): see **[Deployment Size Budget](#deployment-size-budget-measured-zoom-tradeoff-read-this-before-publishing-to-github-pages)** before choosing this cap. |
 | `imagery.tile_size` | `--tile-size <256\|512>` | `256` | Tile edge size in pixels (`256` standard; `512` hi-DPI reduces request count 4× with 4× larger tiles). |
 | `imagery.nodata_black` | `--nodata-black` / `--no-nodata-black` | `false` | Treats exact pure-black RGB `(0, 0, 0)` pixels as transparent NoData collars (useful for legacy ortho tiles without an alpha/mask band). |
 

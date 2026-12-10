@@ -503,3 +503,40 @@ fn draped_glb_supports_webp_and_ktx2_texture_extensions() {
         .iter()
         .any(|v| v == "KHR_texture_basisu"));
 }
+
+#[test]
+fn min_root_children_constraint_raises_leaf_zoom() {
+    // ~22 km x 28 km extent around Paris: too small to yield 200 root children at z=14.
+    let bounds = GeoBounds::new(2.2, 48.75, 2.5, 49.0);
+    let mut cfg = Tiles3dConfig::default();
+    let base_zoom = cfg.leaf_zoom;
+
+    // Without the constraint, the configured zoom is preserved.
+    let (zoom, count) = resolve_leaf_zoom(&cfg, &bounds);
+    assert_eq!(zoom, base_zoom);
+    assert_eq!(
+        count,
+        estimate_root_children_count(&cfg, base_zoom, &bounds)
+    );
+
+    // With the constraint, the zoom is raised until the target is met.
+    cfg.min_root_children = Some(200);
+    let (raised_zoom, raised_count) = resolve_leaf_zoom(&cfg, &bounds);
+    assert!(raised_zoom > base_zoom);
+    assert!(raised_count >= 200);
+    // Minimality: one zoom level below the resolved zoom must miss the target.
+    assert!(estimate_root_children_count(&cfg, raised_zoom - 1, &bounds) < 200);
+}
+
+#[test]
+fn min_root_children_never_lowers_leaf_zoom() {
+    // France-sized extent already yields far more than 1 root child at any zoom.
+    let bounds = GeoBounds::new(-5.0, 41.0, 10.0, 51.0);
+    let cfg = Tiles3dConfig {
+        leaf_zoom: 12,
+        min_root_children: Some(1),
+        ..Tiles3dConfig::default()
+    };
+    let (zoom, _) = resolve_leaf_zoom(&cfg, &bounds);
+    assert_eq!(zoom, 12);
+}

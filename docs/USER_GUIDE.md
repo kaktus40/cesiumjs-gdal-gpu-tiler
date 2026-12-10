@@ -163,6 +163,22 @@ Every `.glb` tile stores coordinates (`POSITION`, `NORMAL`), optional roof UVs (
   2. **`webp`** (`EXT_texture_webp`): **~25–35% smaller** downloads than JPEG with zero external dependencies (modern browsers & CesiumJS 1.100+).
   3. **`ktx2`** (`KHR_texture_basisu`): Encoded via `toktx` (KTX-Software) or `basisu` on `PATH`. Unlike JPEG/WebP (which expand back to full RGBA8 pixels on the GPU), KTX2 stays block-compressed **inside GPU VRAM** (`4–8×` lower GPU memory per roof texture).
 
+⚠️ **Warning: Sufficient tile granularity is critical for stable orthophoto draping.**
+When the root `tileset.json` has too few children (e.g. 6 as in `demo2`), each 3D tile covers a large ground area and intersects many ortho tiles simultaneously. This exceeds the GPU texture unit limit (`Draped imagery requires N texture units, truncating`), resulting in partial or inconsistent draping, where some buildings appear textured while others do not. For reliable draping, the root tileset must have **≥ 200 children**, each covering a small enough area that it intersects only a few ortho tiles. This is the primary cause of the `demo1` (stable, 472 root children) vs `demo2` (inconsistent, 6 root children) difference documented in the generation guidelines. Ensuring fine root tile splitting during generation eliminates the need for any viewer-side modifications.
+
+The `--min-root-children` flag turns this rule into an automatic constraint. The builder reads the vector data bounds and computes, for each candidate zoom level, how many external sub-tilesets (root children) the extent would produce. It then **raises `leaf_zoom` (never lowers it) until the target is met**, capped at zoom `18`, so you do not have to guess the right zoom manually:
+
+```bash
+# Small city extent: automatically raises leaf_zoom until the root has >= 200 children
+./target/release/cesium-tiler build3dtiles \
+  -i ./data/city_buildings.gpkg \
+  -o ./output/city_3dtiles.sqlite \
+  --drape ./data/ortho_folder \
+  --min-root-children 200
+```
+
+If the extent is too small to reach the target even at zoom `18`, the build proceeds at maximum zoom and logs a warning — draping may then remain unstable. Prefer a larger `--bbox` or a finer input dataset in that case.
+
 > **Try it without downloading anything:** Run [`recipes/compare_3dtiles_compression.sh`](../recipes/compare_3dtiles_compression.sh), [`recipes/compare_pointcloud_compression.sh`](../recipes/compare_pointcloud_compression.sh), and [`recipes/build_splats_example.sh`](../recipes/build_splats_example.sh) to benchmark compression or build a Gaussian Splatting monument in seconds.
 
 ### 4.4 Orthoimagery Pyramid (`build-imagery`) + Full 3-Layer Offline Viewer

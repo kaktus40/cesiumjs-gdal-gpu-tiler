@@ -81,6 +81,7 @@ classDiagram
             +u8 leaf_zoom
             +MeshCompression compression
             +DrapeTextureFormat drape_format
+            +Option~usize~ min_root_children
             +VectorFieldMap field_map
         }
         class SplatConfig {

@@ -157,6 +157,14 @@ pub struct Tiles3dConfig {
     /// Configurable OGR attribute name aliases (defaults to OSM / Overture / generic / European schemas).
     pub field_map: VectorFieldMap,
     pub workers: Option<usize>,
+    /// Minimum number of root tileset children required for stable orthophoto draping
+    /// (recommended: `>= 200`, default: `None`).
+    ///
+    /// When set, the builder evaluates the input vector extent and **raises `leaf_zoom`**
+    /// (never lowers it) until the number of external sub-tilesets at the resolved zoom
+    /// reaches this target, capping at [`MAX_LEAF_ZOOM`]. A warning is logged if the
+    /// target cannot be met for the given extent.
+    pub min_root_children: Option<usize>,
 }
 
 impl Default for Tiles3dConfig {
@@ -182,6 +190,7 @@ impl Default for Tiles3dConfig {
             include_extra: true,
             field_map: VectorFieldMap::default(),
             workers: None,
+            min_root_children: None,
         }
     }
 }
@@ -371,8 +380,72 @@ struct EncodedTileInfo {
     payload: Vec<u8>,
 }
 
-/// Build an OGC 3D Tiles 1.1 pyramid (`tileset.json` + external sub-tilesets + `.glb`)
-/// in **constant RAM** via Morton-ordered spatial macro-cells (scales cleanly to 50M+ France buildings!).
+/// Highest leaf zoom the 3D Tiles builder accepts (`cfg.leaf_zoom` is clamped to `6..=18`).
+pub const MAX_LEAF_ZOOM: u8 = 18;
+
+/// Zoom of the external sub-tilesets that become the root tileset children.
+///
+/// The LOD pyramid starts at `min_lod_zoom = leaf_zoom - (lod_levels - 1)` and the
+/// external sub-tilesets are two levels coarser: `z_sub = max(min_lod_zoom - 2, 8)`.
+/// Each sub-tileset covering data becomes exactly one child of the root node.
+pub fn subtileset_zoom(leaf_zoom: u8, lod_levels: u8) -> u8 {
+    let min_lod_zoom = leaf_zoom.saturating_sub(lod_levels.saturating_sub(1));
+    min_lod_zoom.saturating_sub(2).max(8)
+}
+
+/// Estimated number of root children (external sub-tilesets) for a dataset covering `bounds`.
+/// Counts the Cesium Geodetic TMS `z_sub` tiles intersecting `bounds`; each one that
+/// receives geometry becomes one root tileset child.
+pub fn estimate_root_children_count(cfg: &Tiles3dConfig, leaf_zoom: u8, bounds: &GeoBounds) -> u64 {
+    tiles_for_bounds(subtileset_zoom(leaf_zoom, cfg.lod_levels), bounds).count()
+}
+
+/// Resolve the leaf zoom required by the `min_root_children` constraint.
+///
+/// The constraint **drives the zoom level**: starting from `cfg.leaf_zoom`, the leaf
+/// zoom is raised (never lowered) until the estimated number of root children for the
+/// input extent reaches `cfg.min_root_children`. If the target cannot be reached even
+/// at [`MAX_LEAF_ZOOM`], the maximum zoom is used and a warning is logged.
+///
+/// Returns `(leaf_zoom, estimated_root_children)`.
+pub fn resolve_leaf_zoom(cfg: &Tiles3dConfig, bounds: &GeoBounds) -> (u8, u64) {
+    let start = cfg.leaf_zoom.clamp(6, MAX_LEAF_ZOOM);
+    let Some(minimum) = cfg.min_root_children else {
+        return (start, estimate_root_children_count(cfg, start, bounds));
+    };
+    for leaf_zoom in start..=MAX_LEAF_ZOOM {
+        let count = estimate_root_children_count(cfg, leaf_zoom, bounds);
+        if count >= minimum as u64 {
+            return (leaf_zoom, count);
+        }
+    }
+    let count = estimate_root_children_count(cfg, MAX_LEAF_ZOOM, bounds);
+    log::warn!(
+        "--min-root-children {} cannot be met for this extent even at leaf_zoom {} (estimated {} root children); using maximum zoom for best draping stability",
+        minimum,
+        MAX_LEAF_ZOOM,
+        count
+    );
+    (MAX_LEAF_ZOOM, count)
+}
+
+/// Intersect dataset bounds with the optional `--bbox` clip box.
+/// Returns `None` when the intersection is empty.
+fn clipped_bounds(bounds: GeoBounds, clip: Option<GeoBounds>) -> Option<GeoBounds> {
+    let Some(b) = clip else {
+        return Some(bounds);
+    };
+    let west = bounds.west.max(b.west);
+    let south = bounds.south.max(b.south);
+    let east = bounds.east.min(b.east);
+    let north = bounds.north.min(b.north);
+    if west >= east || south >= north {
+        None
+    } else {
+        Some(GeoBounds::new(west, south, east, north))
+    }
+}
+
 pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
     let t0 = Instant::now();
     let files = discover_vector_files(&cfg.inputs, cfg.include_extra)?;
@@ -715,7 +788,29 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
         return Err(anyhow!("No readable OGR layers found in {:?}", cfg.inputs));
     }
 
-    let leaf_zoom = cfg.leaf_zoom.clamp(6, 18);
+    // Union of all opened file extents (clipped to the optional --bbox): this is the area
+    // the root-children constraint applies to.
+    let mut data_bounds: Option<GeoBounds> = None;
+    for of in &opened_files {
+        if let Some(eff) = clipped_bounds(of.bounds_4326(), cfg.bbox) {
+            data_bounds = Some(match data_bounds {
+                Some(b) => GeoBounds::new(
+                    b.west.min(eff.west),
+                    b.south.min(eff.south),
+                    b.east.max(eff.east),
+                    b.north.max(eff.north),
+                ),
+                None => eff,
+            });
+        }
+    }
+    let data_bounds =
+        data_bounds.ok_or_else(|| anyhow!("No macro-cells intersect the requested --bbox"))?;
+
+    // `--min-root-children` DRIVES the LOD depth: leaf_zoom is raised (never lowered)
+    // until the input extent produces enough external sub-tilesets (root children).
+    let (leaf_zoom, estimated_root_children) = resolve_leaf_zoom(cfg, &data_bounds);
+
     let min_lod_zoom = leaf_zoom.saturating_sub(cfg.lod_levels.saturating_sub(1));
     // Query GPKG R-tree in larger z=8 macro-cells (~75 km x 55 km -> 16x fewer SQLite R-tree queries!)
     // while still emitting compact z=10 external sub-tilesets for fast CesiumJS streaming.
@@ -725,17 +820,8 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
     // Collect Morton-ordered macro-cells intersecting active file extents (clipped to optional --bbox)
     let mut mc_set: std::collections::HashSet<TileCoord> = std::collections::HashSet::new();
     for of in &opened_files {
-        let eff = if let Some(b) = cfg.bbox {
-            let w = of.bounds_4326().west.max(b.west);
-            let s = of.bounds_4326().south.max(b.south);
-            let e = of.bounds_4326().east.min(b.east);
-            let n = of.bounds_4326().north.min(b.north);
-            if w >= e || s >= n {
-                continue;
-            }
-            GeoBounds::new(w, s, e, n)
-        } else {
-            of.bounds_4326()
+        let Some(eff) = clipped_bounds(of.bounds_4326(), cfg.bbox) else {
+            continue;
         };
         for c in tiles_for_bounds(z_macro, &eff).iter(z_macro) {
             mc_set.insert(c);
@@ -881,14 +967,17 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
         }
     }
 
+    // Root-children constraint summary: the leaf zoom was already raised above to meet it.
     let total_mcs = macro_cells.len();
     log::info!(
-        "Streaming 3D Tiles 1.1 across {} macro-cells (z_macro={}, tiles z={}..={}, {} workers)…",
+        "Streaming 3D Tiles 1.1 across {} macro-cells (z_macro={}, tiles z={}..={}, {} workers), estimated root children: {} (min_root_children={:?})",
         total_mcs,
         z_macro,
         min_lod_zoom,
         leaf_zoom,
-        workers
+        workers,
+        estimated_root_children,
+        cfg.min_root_children
     );
 
     let mut buildings_processed: u64 = 0;
@@ -1263,6 +1352,17 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
     }
     progress.finish();
 
+    let actual_root_children = root_children.len();
+    if let Some(minimum) = cfg.min_root_children {
+        if actual_root_children < minimum {
+            log::warn!(
+                "Generated {} root children, below --min-root-children {} (sparse extent at leaf_zoom {}); orthophoto draping may be unstable",
+                actual_root_children,
+                minimum,
+                leaf_zoom
+            );
+        }
+    }
     if root_children.is_empty() {
         return Err(anyhow!(
             "No valid 3D buildings found in inputs (check --bbox if specified)"

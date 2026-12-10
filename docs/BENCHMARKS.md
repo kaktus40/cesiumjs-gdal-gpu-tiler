@@ -80,7 +80,39 @@ Reproducible via [`recipes/build_pmtiles_dept_demo.sh`](../recipes/build_pmtiles
 | **`fine`** (finer tiles for client draping, `--no-quantize` baseline) | `z = 16..17` (`2` LODs) | `27,883` | **7.38 s** | **0.60 s** | **325 MiB** (`6` shards + `3.1 MiB` meta) | **~706 MiB** *(fits GitHub Pages `<= 1 GiB`)* |
 | **`drape`** (`--drape` 15 cm roof JPEG, `max=1024 px`, `q=78`, `--no-quantize` baseline) | `z = 12..14` (`3` LODs) | `638` | **37.19 s** | **0.34 s** | **343 MiB** (`4` shards + `88 KiB` meta) | **~724 MiB** *(fits GitHub Pages `<= 1 GiB`)* |
 
+- **Default recipe shape (`style`, `BUILDINGS_STYLE_ZOOM=18`, `meshopt`):** the rows above use `BUILDINGS_STYLE_ZOOM=14` for historical comparison. The recipe now defaults to `z18` in meshopt (**84,020** tiles, **346.8 MiB** PMTiles in the single-shard budget measurement; whole demo **~725 MiB**, see the table below). Small z18 tiles are what keep Cesium's runtime ortho draping below the GPU texture-unit limit, and the geometry-only archive is the only mode publishable within GitHub Pages quotas. Set `BUILDINGS_STYLE_ZOOM=17` for a **237.7 MiB** archive (`29,332` tiles).
+
 - **`KHR_mesh_quantization` + `u16` index packing (default in `v0.4.0`):** Cuts Paris `D075` 3D Tiles PMTiles from **274 MiB (`4` shards)** down to **169 MiB (`2` shards, `-38.3%`)** at zero extra build time (`~6 s` total for 564,633 buildings), bringing the entire Paris demo (`terrain 1m z=18` + `ortho 15cm z=18` + `3D buildings`) to **547 MiB** (~480 MiB below GitHub Pages' 1 GiB limit).
 - **`EXT_meshopt_compression` (`--compression meshopt` / `--meshopt`):** Applies meshopt vertex codec v0 (`ATTRIBUTES`) and triangle index codec v1 (`TRIANGLES`) on top of quantized attributes, reducing Paris `D075` 3D Tiles PMTiles further to **141 MiB** (`71M + 70M`, `-48.5%` vs `--no-quantize` and `-16.6%` vs `--quantize`) in **4.92 s** build + **0.20 s** export (`--unpack-meta-json`).
 - All generated `.pmtiles` archives passed `pmtiles verify`.
 - Baking `15 cm` roof textures directly into `.glb` (`--drape`, `--no-quantize` baseline) adds **+69 MiB** (`+25%`) over untextured `COLOR_0` buildings and **+31.6 s** for full `D075` (including JP2 mosaic indexing and JPEG encoding).
+
+### Per-Resource Zoom Budget for a 1 GiB GitHub Pages Site
+
+Reproducible via [`recipes/compare_zoom_budget.sh`](../recipes/compare_zoom_budget.sh) (reuses the full pyramids built by the demo recipe; ~31 s total). Each row is one real `cesium-export --to-pmtiles --shards 1` archive: terrain and imagery are the same `z=18` pyramid re-exported with `--max-zoom`, buildings are rebuilt per `--leaf-zoom` (`meshopt`) because a partial export would break `tileset.json`.
+
+| Resource | Max zoom | Tiles | PMTiles size |
+|---|---:|---:|---:|
+| Terrain (RGE ALTI 1 m, quantized-mesh) | `15` | 896 | 1.3 MiB |
+| Terrain | `16` | 3,252 | 3.5 MiB |
+| Terrain | `17` | 12,482 | 11.2 MiB |
+| Terrain | `18` | 48,852 | **32.7 MiB** |
+| Imagery (BD ORTHO 15 cm, WebP q=78) | `15` | 470 | 8.1 MiB |
+| Imagery | `16` | 1,691 | 29.7 MiB |
+| Imagery | `17` | 6,420 | **104.4 MiB** |
+| Imagery | `18` | 24,974 | **345.5 MiB** |
+| Buildings (3D Tiles 1.1, `meshopt`) | `14` | 638 | 140.4 MiB |
+| Buildings | `15` | 2,360 | 153.2 MiB |
+| Buildings | `16` | 8,679 | 181.7 MiB |
+| Buildings | `17` | 29,332 | **237.7 MiB** |
+| Buildings | `18` | 84,020 | **346.8 MiB** |
+
+| Combination | Terrain | Imagery | Buildings | Total | Headroom under 1 GiB |
+|---|---:|---:|---:|---:|---:|
+| **Recipe default** (all resources at maximum) | `z=18` | `z=18` | `z=18` | **725.0 MiB** | 299.0 MiB |
+| **Shared site** (viewer + docs + other demos) | `z=18` | `z=17` | `z=18` | **483.9 MiB** | 540.1 MiB |
+| **Leaner shared site** | `z=18` | `z=17` | `z=17` | **374.8 MiB** | 649.2 MiB |
+
+- **Imagery decides the quota.** `z=18` imagery is **345.5 MiB** (56% of a 1 GiB Pages site) and `z=18` alone is 70% of all imagery bytes; dropping to `z=17` saves **241.1 MiB** (≈39 cm/px instead of 15 cm). Terrain is negligible (**32.7 MiB** at `z=18`), and buildings grow only **69%** from `leaf_zoom=14` to `17` while tile count grows **46×**, because building payload is geometry-bound. `18/18/18` (**725.0 MiB**) fits the quota, so the demo recipe now defaults to all three caps at `z=18`; lower them only when the site shares its 1 GiB with other assets.
+- **Recommended shapes:** defaults (`18/18/18` → 725.0 MiB) if the site publishes only the three 3D resources; `IMAGERY_MAX_ZOOM=17 TERRAIN_MAX_ZOOM=18 BUILDINGS_STYLE_ZOOM=18` (→ 483.9 MiB) when the viewer, guides, demo images, or other datasets share the quota, plus `BUILDINGS_STYLE_ZOOM=17` (→ 374.8 MiB) when that is still too tight.
+- Measurement artifacts live under `work/zoom_budget/<ZONE>/` (not committed).
