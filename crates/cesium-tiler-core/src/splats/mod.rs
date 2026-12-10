@@ -388,11 +388,17 @@ pub fn build_splats_pyramid(cfg: &SplatConfig) -> Result<SplatStats> {
 
     // Pass 2: Process each ancestor shard. Encoding is parallelised across shards and
     // within each shard; results are merged sequentially to keep SQLite writes ordered.
+    /// Per-shard Pass 2 output collected in parallel, then merged sequentially.
     struct ShardOut {
+        /// GLB payload bytes written by this shard.
         total_bytes: u64,
+        /// Number of tiles written by this shard.
         tiles_written: u64,
+        /// Encoded tile payloads pending the SQLite sink.
         sink_batch: Vec<(TileCoord, Vec<u8>)>,
+        /// REPLACE-mode tile metadata keyed by tile coordinate.
         replace_meta: BTreeMap<TileCoord, EncodedMeta>,
+        /// ADD-mode parent nodes discovered by this shard.
         add_nodes: Vec<SplatTileNode>,
     }
 
