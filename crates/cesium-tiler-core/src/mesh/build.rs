@@ -22,6 +22,7 @@
 
 use super::glb::encode_mesh_glb;
 use super::octree::{build_octree, OctreeConfig, OctreeNode};
+use super::qem::{simplify, QemConfig};
 use super::types::{ObjMesh, ObjTriangle, ObjVertex};
 use crate::gzip_fast::{gzip_compress_if_beneficial, GZIP_MIN_SIZE};
 use crate::meshopt_codec::MeshCompression;
@@ -107,33 +108,19 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
         let hy = (b.max[1] - b.min[1]) * 0.5;
         let hz = (b.max[2] - b.min[2]) * 0.5;
 
-        if node.is_leaf {
-            // Extract sub-mesh.
-            let sub = extract_submesh(mesh, &node.triangle_indices);
-            let glb = encode_mesh_glb(&sub, cfg.compression).context("encode mesh glb")?;
-            let payload = if cfg.gzip {
-                gzip_compress_if_beneficial(&glb, 9, GZIP_MIN_SIZE)?
-            } else {
-                glb
-            };
-            let uri = format!("{}.glb", prefix);
-            let file_path = output.join(&uri);
-            if let Some(parent) = file_path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::write(&file_path, &payload)
-                .with_context(|| format!("Cannot write '{}'", file_path.display()))?;
-            *total_bytes += payload.len() as u64;
-            *leaves_written += 1;
+        // Collect the triangle indices covered by this node (leaves store them
+        // directly; interior nodes aggregate their descendants).
+        let node_tris = collect_node_triangles(node);
 
-            Ok(json!({
-                "boundingVolume": { "box": [cx, cy, cz, hx, 0.0, 0.0, 0.0, hy, 0.0, 0.0, 0.0, hz] },
-                "geometricError": node.geometric_error,
-                "refine": "REPLACE",
-                "content": { "uri": uri }
-            }))
-        } else {
-            let mut children = Vec::new();
+        // Only emit a content payload when there is geometry to encode. Leaves
+        // always carry content; interior nodes carry a simplified LOD mesh when
+        // QEM is enabled, giving a true multi-LOD REPLACE pyramid.
+        let emit_content = node.is_leaf || cfg.qem_ratio.is_some();
+
+        // Recurse children first (so interior nodes can both carry a simplified
+        // LOD mesh and reference their children).
+        let mut children: Vec<serde_json::Value> = Vec::new();
+        if !node.is_leaf {
             for (i, child) in node.children.iter().enumerate() {
                 let child_prefix = if prefix.is_empty() {
                     format!("{}", i)
@@ -151,13 +138,56 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
                 )?;
                 children.push(child_val);
             }
-            Ok(json!({
-                "boundingVolume": { "box": [cx, cy, cz, hx, 0.0, 0.0, 0.0, hy, 0.0, 0.0, 0.0, hz] },
-                "geometricError": node.geometric_error,
-                "refine": "REPLACE",
-                "children": children
-            }))
         }
+
+        // Optionally write a content payload.
+        let content_uri = if emit_content && !node_tris.is_empty() {
+            let mut sub = extract_submesh(mesh, &node_tris);
+            if let Some(ratio) = cfg.qem_ratio {
+                let target = ((sub.triangle_count() as f32) * ratio).max(1.0) as usize;
+                sub = simplify(
+                    &sub,
+                    &QemConfig {
+                        target_triangles: target,
+                    },
+                );
+            }
+            if sub.vertices.is_empty() || sub.triangles.is_empty() {
+                None
+            } else {
+                let glb = encode_mesh_glb(&sub, cfg.compression).context("encode mesh glb")?;
+                let payload = if cfg.gzip {
+                    gzip_compress_if_beneficial(&glb, 9, GZIP_MIN_SIZE)?
+                } else {
+                    glb
+                };
+                let uri = format!("{}.glb", prefix);
+                let file_path = output.join(&uri);
+                if let Some(parent) = file_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&file_path, &payload)
+                    .with_context(|| format!("Cannot write '{}'", file_path.display()))?;
+                *total_bytes += payload.len() as u64;
+                *leaves_written += 1;
+                Some(uri)
+            }
+        } else {
+            None
+        };
+
+        let mut obj = json!({
+            "boundingVolume": { "box": [cx, cy, cz, hx, 0.0, 0.0, 0.0, hy, 0.0, 0.0, 0.0, hz] },
+            "geometricError": node.geometric_error,
+            "refine": "REPLACE"
+        });
+        if let Some(uri) = content_uri {
+            obj["content"] = json!({ "uri": uri });
+        }
+        if !children.is_empty() {
+            obj["children"] = json!(children);
+        }
+        Ok(obj)
     }
 
     let root_val = emit_node(
@@ -187,6 +217,19 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
         max_depth: octree.max_depth(),
         elapsed_secs: t0.elapsed().as_secs_f64(),
     })
+}
+
+/// Collect all triangle indices covered by `node` (its own for leaves, or the
+/// union of its descendants for interior nodes).
+fn collect_node_triangles(node: &OctreeNode) -> Vec<usize> {
+    if node.is_leaf {
+        return node.triangle_indices.clone();
+    }
+    let mut out = Vec::new();
+    for c in &node.children {
+        out.extend(collect_node_triangles(c));
+    }
+    out
 }
 
 /// Extract a sub-mesh containing only the triangles listed in `tri_indices`.

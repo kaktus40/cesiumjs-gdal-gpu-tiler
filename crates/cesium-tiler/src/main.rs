@@ -695,6 +695,10 @@ enum Commands {
         /// Geometry compression mode: none, quantize (default), or meshopt
         #[arg(long, value_enum, default_value = "quantize")]
         compression: CliMeshCompression,
+        /// QEM simplification ratio per node (0.0..=1.0). When set, interior
+        /// nodes also carry a simplified LOD mesh (multi-LOD REPLACE pyramid).
+        #[arg(long)]
+        qem_ratio: Option<f32>,
         /// Enable gzip compression on .glb files
         #[arg(long, default_value_t = false)]
         gzip: bool,
@@ -1044,6 +1048,7 @@ fn main() -> Result<()> {
             min_node_size,
             compression,
             gzip,
+            qem_ratio,
         } => {
             let mesh = cesium_tiler_core::mesh::io::parse_obj(&input)
                 .map_err(|e| anyhow!("Failed to parse OBJ: {e}"))?;
@@ -1062,7 +1067,7 @@ fn main() -> Result<()> {
                 },
                 compression: eff_compression,
                 gzip,
-                qem_ratio: None,
+                qem_ratio,
             };
             let stats = cesium_tiler_core::mesh::build_mesh(&cfg)?;
             println!(
