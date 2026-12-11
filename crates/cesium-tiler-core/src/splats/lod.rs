@@ -111,12 +111,14 @@ pub(super) fn voxel_cluster_splats(
 
     let base_res = ((target_cap as f64).cbrt() * 1.45).max(4.0);
     let mut best_merged: Option<Vec<SplatTileRecord>> = None;
+    // Reuse one HashMap across the three voxel resolutions instead of reallocating each pass.
+    let mut buckets: HashMap<(i32, i32, i32), Vec<usize>> =
+        HashMap::with_capacity(target_cap.min(splats.len()));
 
     for factor in [1.2, 0.9, 0.65] {
         let cell = span / (base_res * factor);
         let inv_cell = 1.0 / cell.max(1e-4);
-        let mut buckets: HashMap<(i32, i32, i32), Vec<usize>> =
-            HashMap::with_capacity(target_cap.min(splats.len()));
+        buckets.clear();
         for (idx, s) in splats.iter().enumerate() {
             let gx = ((s.ecef[0] - min_p[0]) * inv_cell).floor() as i32;
             let gy = ((s.ecef[1] - min_p[1]) * inv_cell).floor() as i32;
@@ -126,8 +128,8 @@ pub(super) fn voxel_cluster_splats(
 
         let sh_rest_len = splats.first().map_or(0, |s| s.sh_rest.len());
         let mut merged = Vec::with_capacity(buckets.len());
-        for (_, idxs) in buckets {
-            merged.push(merge_cluster_bucket(&splats, &idxs, sh_rest_len));
+        for idxs in buckets.values() {
+            merged.push(merge_cluster_bucket(&splats, idxs, sh_rest_len));
         }
 
         let count = merged.len();

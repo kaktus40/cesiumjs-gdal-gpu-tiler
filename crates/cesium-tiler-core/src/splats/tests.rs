@@ -415,3 +415,125 @@ fn builds_splats_3dtiles_replace_and_add_with_khr_gaussian_splatting() {
     drop(conn);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn voxel_cluster_respects_cap() {
+    use super::glb::SplatTileRecord;
+    use super::lod::voxel_cluster_splats;
+    let mut splats = Vec::new();
+    for i in 0..1000 {
+        splats.push(SplatTileRecord {
+            ecef: [i as f64 * 0.1, (i % 10) as f64 * 0.1, (i % 5) as f64 * 0.1],
+            alt: 40.0,
+            scale: [1.0, 1.0, 1.0],
+            rot_ecef: [0.0, 0.0, 0.0, 1.0],
+            opacity: 0.5,
+            sh_dc: [0.5, 0.5, 0.5],
+            sh_rest: Vec::new(),
+            importance: (i as f32) * 0.001,
+        });
+    }
+    let cap = 50;
+    let clustered = voxel_cluster_splats(splats, cap);
+    assert!(
+        clustered.len() <= cap,
+        "clustered len {} exceeds cap {}",
+        clustered.len(),
+        cap
+    );
+    // Top importance should be retained.
+    let max_imp = clustered
+        .iter()
+        .map(|s| s.importance)
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_imp > 0.9,
+        "expected high-importance splat retained, got {}",
+        max_imp
+    );
+}
+
+#[test]
+fn min_importance_filters_low_importance_splats() {
+    let tmp = std::env::temp_dir().join("cesium_splats_minimp_test");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let ply_path = tmp.join("mini_scene.ply");
+    {
+        let mut f = std::io::BufWriter::new(File::create(&ply_path).unwrap());
+        let n = 200usize;
+        writeln!(
+            f,
+            "ply\nformat ascii 1.0\nelement vertex {n}\n\
+             property float x\nproperty float y\nproperty float z\n\
+             property float f_dc_0\nproperty float f_dc_1\nproperty float f_dc_2\n\
+             property float opacity\n\
+             property float scale_0\nproperty float scale_1\nproperty float scale_2\n\
+             property float rot_0\nproperty float rot_1\nproperty float rot_2\nproperty float rot_3\n\
+             end_header"
+        )
+        .unwrap();
+        for i in 0..n {
+            // Half the splats have tiny scale (low importance), half normal.
+            // PLY stores log-scale, so write ln(scale) for the reader to exp() back.
+            let scale = if i < n / 2 { 0.001f32 } else { 1.0f32 };
+            let log_scale = scale.ln();
+            let x = (i % 20) as f32 * 10.0;
+            let y = 5.0;
+            let z = (i / 20) as f32 * 10.0;
+            writeln!(
+                f,
+                "{x} {y} {z} 0.4 -0.1 -0.3 2.0 {log_scale} {log_scale} {log_scale} 1.0 0.0 0.0 0.0"
+            )
+            .unwrap();
+        }
+    }
+
+    // Without pruning: all 200 splats retained.
+    let db_all = tmp.join("splats_all.sqlite");
+    let stats_all = build_splats_pyramid(&SplatConfig {
+        inputs: vec![ply_path.clone()],
+        output: db_all.clone(),
+        origin: Some([2.3522, 48.8566, 40.0]),
+        leaf_zoom: 17,
+        lod_levels: 2,
+        max_splats_per_tile: 1000,
+        sh_degree: 0,
+        refine: SplatRefineMode::Replace,
+        gzip: false,
+        min_importance: 0.0,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(stats_all.splats_total, 200);
+
+    // With pruning: tiny-scale splats (low importance) are dropped.
+    let db_pruned = tmp.join("splats_pruned.sqlite");
+    let stats_pruned = build_splats_pyramid(&SplatConfig {
+        inputs: vec![ply_path],
+        output: db_pruned.clone(),
+        origin: Some([2.3522, 48.8566, 40.0]),
+        leaf_zoom: 17,
+        lod_levels: 2,
+        max_splats_per_tile: 1000,
+        sh_degree: 0,
+        refine: SplatRefineMode::Replace,
+        gzip: false,
+        min_importance: 0.5,
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(
+        stats_pruned.splats_total < stats_all.splats_total,
+        "pruning should drop low-importance splats: {} vs {}",
+        stats_pruned.splats_total,
+        stats_all.splats_total
+    );
+    assert!(
+        stats_pruned.splats_total >= 90,
+        "at least the 100 normal-scale splats should remain"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

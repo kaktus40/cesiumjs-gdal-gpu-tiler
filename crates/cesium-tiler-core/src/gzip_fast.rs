@@ -265,4 +265,34 @@ mod tests {
         dec.read_to_end(&mut decoded2).unwrap();
         assert_eq!(decoded2, payload);
     }
+
+    #[test]
+    fn gzip_compress_if_beneficial_skips_small_and_incompressible() {
+        // Small payloads (< GZIP_MIN_SIZE) are returned verbatim.
+        let small = vec![42u8; 64];
+        let out_small =
+            gzip_compress_if_beneficial(&small, DEFAULT_GZIP_LEVEL, GZIP_MIN_SIZE).unwrap();
+        assert_eq!(out_small, small);
+
+        // Incompressible (random) large payloads are returned verbatim.
+        let mut rng_state: u64 = 12345;
+        let random: Vec<u8> = (0..4096)
+            .map(|_| {
+                rng_state = rng_state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (rng_state >> 32) as u8
+            })
+            .collect();
+        let out_rand =
+            gzip_compress_if_beneficial(&random, DEFAULT_GZIP_LEVEL, GZIP_MIN_SIZE).unwrap();
+        assert_eq!(out_rand, random);
+
+        // Highly compressible large payloads are actually gzipped (magic bytes + smaller).
+        let compressible = vec![7u8; 4096];
+        let out_comp =
+            gzip_compress_if_beneficial(&compressible, DEFAULT_GZIP_LEVEL, GZIP_MIN_SIZE).unwrap();
+        assert_eq!(&out_comp[..2], &[0x1f, 0x8b]);
+        assert!(out_comp.len() < compressible.len());
+        let decoded = gzip_decompress(&out_comp).unwrap();
+        assert_eq!(decoded, compressible);
+    }
 }

@@ -489,4 +489,23 @@ mod tests {
         let reunion = builtin_undulation_m(55.5, -21.1);
         assert!((3.0..=10.0).contains(&reunion), "Réunion N={reunion}");
     }
+
+    #[test]
+    fn undulation_batch_matches_scalar() {
+        let lons = vec![2.35, -53.0, 55.5, 45.0, 0.0];
+        let lats = vec![48.86, 4.5, -21.1, -12.8, 0.0];
+        let mut out = vec![0.0f64; lons.len()];
+        let model = GeoidModel::load(None).unwrap();
+        model.undulation_batch(&lons, &lats, &mut out);
+        for i in 0..lons.len() {
+            let scalar = model.undulation_m(lons[i], lats[i]);
+            assert!(
+                (out[i] - scalar).abs() < 1e-12,
+                "batch[{}] {} != scalar {}",
+                i,
+                out[i],
+                scalar
+            );
+        }
+    }
 }
