@@ -222,7 +222,7 @@ impl GeoMapper {
 }
 
 /// Construct a GDAL/OSR coordinate transformation from `source_srs` into traditional GIS-order `EPSG:4326`.
-fn build_srs_transform(source_srs: Option<&str>) -> Result<sys::OGRCoordinateTransformationH> {
+pub fn build_srs_transform(source_srs: Option<&str>) -> Result<sys::OGRCoordinateTransformationH> {
     let Some(srs) = source_srs else {
         return Ok(std::ptr::null_mut());
     };

@@ -702,6 +702,30 @@ enum Commands {
         /// Enable gzip compression on .glb files
         #[arg(long, default_value_t = false)]
         gzip: bool,
+        /// Repack per-material textures into a single atlas and remap UVs
+        #[arg(long, default_value_t = false)]
+        atlas: bool,
+        /// Maximum atlas side length in pixels when --atlas is enabled (default: 2048)
+        #[arg(long, default_value_t = 2048)]
+        atlas_max_size: u32,
+        /// Local placement origin `LON,LAT,ALT` (WGS84 degrees & meters) for un-georeferenced meshes
+        #[arg(long, value_name = "LON,LAT,ALT")]
+        origin: Option<String>,
+        /// Scene up-axis convention when placing with `--origin` (default: y)
+        #[arg(long, value_enum, default_value_t = CliUpAxis::Y)]
+        up_axis: CliUpAxis,
+        /// Source CRS override (e.g. "EPSG:2154") when vertices are already projected
+        #[arg(long)]
+        source_srs: Option<String>,
+        /// Vertical datum conversion: wgs84 (default) or preserve
+        #[arg(long, default_value = "wgs84")]
+        vertical_datum: String,
+        /// Optional geoid raster file or directory
+        #[arg(long)]
+        geoid_grid: Option<PathBuf>,
+        /// Constant vertical shift in meters added after geoid conversion (default: 0.0)
+        #[arg(long, default_value_t = 0.0)]
+        vertical_shift: f64,
     },
     /// Repair low-zoom (z <= 5) root tiles in an existing terrain SQLite archive for CesiumJS 3D mode.
     RepairRoots {
@@ -1049,9 +1073,40 @@ fn main() -> Result<()> {
             compression,
             gzip,
             qem_ratio,
+            atlas,
+            atlas_max_size,
+            origin,
+            up_axis,
+            source_srs,
+            vertical_datum,
+            geoid_grid,
+            vertical_shift,
         } => {
             let mesh = cesium_tiler_core::mesh::io::parse_obj(&input)
                 .map_err(|e| anyhow!("Failed to parse OBJ: {e}"))?;
+            let parsed_origin = if let Some(s) = origin {
+                let nums: Vec<f64> = s
+                    .split(',')
+                    .map(|p| p.trim().parse::<f64>())
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                if nums.len() != 3 {
+                    return Err(anyhow!(
+                        "--origin expects 3 comma-separated floats: lon,lat,alt"
+                    ));
+                }
+                Some([nums[0], nums[1], nums[2]])
+            } else {
+                None
+            };
+            let vdatum = match vertical_datum.to_ascii_lowercase().as_str() {
+                "preserve" | "raw" => cesium_tiler_core::VerticalDatumMode::Preserve,
+                _ => cesium_tiler_core::VerticalDatumMode::Wgs84,
+            };
+            let eff_up = match up_axis {
+                CliUpAxis::Y => cesium_tiler_core::UpAxis::Y,
+                CliUpAxis::Z => cesium_tiler_core::UpAxis::Z,
+                CliUpAxis::NegY => cesium_tiler_core::UpAxis::NegY,
+            };
             let eff_compression = match compression {
                 CliMeshCompression::None => cesium_tiler_core::MeshCompression::None,
                 CliMeshCompression::Quantize => cesium_tiler_core::MeshCompression::Quantize,
@@ -1068,6 +1123,14 @@ fn main() -> Result<()> {
                 compression: eff_compression,
                 gzip,
                 qem_ratio,
+                atlas,
+                atlas_max_size,
+                origin: parsed_origin,
+                up_axis: eff_up,
+                source_srs,
+                vertical_datum: vdatum,
+                geoid_grid,
+                vertical_shift,
             };
             let stats = cesium_tiler_core::mesh::build_mesh(&cfg)?;
             println!(

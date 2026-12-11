@@ -199,6 +199,23 @@ pub(crate) fn open_raster_readonly(path: &Path) -> Result<sys::GDALDatasetH> {
     Ok(h)
 }
 
+/// Read the pixel dimensions of any GDAL-readable image (PNG, JPEG, TIFF, ...).
+/// Returns `None` if the file cannot be opened as a raster.
+pub fn image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    ensure_gdal_registered();
+    let h = open_raster_readonly(path).ok()?;
+    unsafe {
+        let w = sys::GDALGetRasterXSize(h);
+        let hh = sys::GDALGetRasterYSize(h);
+        sys::GDALClose(h);
+        if w > 0 && hh > 0 {
+            Some((w as u32, hh as u32))
+        } else {
+            None
+        }
+    }
+}
+
 struct OwnedDataset(sys::GDALDatasetH);
 
 impl OwnedDataset {

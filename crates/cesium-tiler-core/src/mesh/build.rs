@@ -20,12 +20,16 @@
 //! geo-referencing transform (ECEF matrix) is left to the caller / tileset
 //! consumer; vertices are written in their local frame.
 
+use super::atlas::{pack_for_mesh, remap_mesh_uvs, AtlasConfig};
+use super::georef::{georeference_mesh, node_region_bounds};
 use super::glb::encode_mesh_glb;
 use super::octree::{build_octree, OctreeConfig, OctreeNode};
 use super::qem::{simplify, QemConfig};
 use super::types::{ObjMesh, ObjTriangle, ObjVertex};
+use crate::gdal_io::VerticalDatumMode;
 use crate::gzip_fast::{gzip_compress_if_beneficial, GZIP_MIN_SIZE};
 use crate::meshopt_codec::MeshCompression;
+use crate::splats::UpAxis;
 use anyhow::{bail, Context, Result};
 use serde_json::json;
 use std::collections::HashMap;
@@ -46,8 +50,24 @@ pub struct MeshBuildConfig {
     pub compression: MeshCompression,
     /// Whether to gzip-compress `.glb` files.
     pub gzip: bool,
-    /// Optional QEM target triangle ratio per leaf (None = no simplification).
+    /// Optional QEM target triangle ratio per node (None = no simplification).
     pub qem_ratio: Option<f32>,
+    /// Whether to repack per-material textures into a single atlas and remap UVs.
+    pub atlas: bool,
+    /// Maximum atlas side length in pixels when `atlas` is enabled.
+    pub atlas_max_size: u32,
+    /// Optional local placement origin `LON,LAT,ALT` for un-georeferenced meshes.
+    pub origin: Option<[f64; 3]>,
+    /// Input up-axis convention used when placing local coordinates via `origin`.
+    pub up_axis: UpAxis,
+    /// Optional source CRS (e.g. `EPSG:2154`) when vertices are already projected.
+    pub source_srs: Option<String>,
+    /// Vertical datum conversion applied to input altitudes.
+    pub vertical_datum: VerticalDatumMode,
+    /// Optional geoid raster file or directory.
+    pub geoid_grid: Option<PathBuf>,
+    /// Constant vertical shift in meters added after geoid conversion.
+    pub vertical_shift: f64,
 }
 
 impl Default for MeshBuildConfig {
@@ -59,6 +79,14 @@ impl Default for MeshBuildConfig {
             compression: MeshCompression::Quantize,
             gzip: false,
             qem_ratio: None,
+            atlas: false,
+            atlas_max_size: 2048,
+            origin: None,
+            up_axis: UpAxis::Y,
+            source_srs: None,
+            vertical_datum: VerticalDatumMode::Wgs84,
+            geoid_grid: None,
+            vertical_shift: 0.0,
         }
     }
 }
@@ -85,12 +113,52 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
     fs::create_dir_all(&cfg.output)
         .with_context(|| format!("Cannot create output dir '{}'", cfg.output.display()))?;
 
-    let octree = build_octree(&cfg.mesh, &cfg.octree);
+    // Georeference vertices into WGS84 ECEF when requested.
+    let mut mesh = cfg.mesh.clone();
+    let georeferenced = georeference_mesh(
+        &mut mesh,
+        cfg.origin,
+        cfg.up_axis,
+        cfg.source_srs.as_deref(),
+        cfg.vertical_datum,
+        cfg.geoid_grid.as_deref(),
+        cfg.vertical_shift,
+    )?;
+
+    // Optional texture atlas packing + UV remapping (algorithmic only; pixel
+    // compositing of the atlas image is left to the caller).
+    if cfg.atlas {
+        let base_dir = mesh
+            .mtllib
+            .as_ref()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let mut dims: Vec<Option<(u32, u32)>> = vec![None; mesh.materials.len()];
+        for (i, mat) in mesh.materials.iter().enumerate() {
+            if let Some(rel) = &mat.map_kd {
+                let full = base_dir.join(rel);
+                dims[i] = crate::gdal_io::image_dimensions(&full);
+            }
+        }
+        let atlas_cfg = AtlasConfig {
+            max_size: cfg.atlas_max_size,
+            allow_rotation: true,
+        };
+        if let Some(layout) = pack_for_mesh(&mesh, &dims, &atlas_cfg) {
+            if layout.width > 0 && layout.height > 0 {
+                remap_mesh_uvs(&mut mesh, &layout);
+            }
+        }
+    }
+
+    let octree = build_octree(&mesh, &cfg.octree);
 
     let mut total_bytes = 0u64;
     let mut leaves_written = 0u64;
 
     // Recursive emission. Returns the tileset JSON value for this node.
+    #[allow(clippy::too_many_arguments)]
     fn emit_node(
         node: &OctreeNode,
         mesh: &ObjMesh,
@@ -99,6 +167,7 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
         prefix: &str,
         total_bytes: &mut u64,
         leaves_written: &mut u64,
+        georeferenced: bool,
     ) -> Result<serde_json::Value> {
         let b = &node.bounds;
         let cx = (b.min[0] + b.max[0]) * 0.5;
@@ -135,6 +204,7 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
                     &child_prefix,
                     total_bytes,
                     leaves_written,
+                    georeferenced,
                 )?;
                 children.push(child_val);
             }
@@ -176,8 +246,17 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
             None
         };
 
+        let bounding_volume = if georeferenced {
+            if let Some(region) = node_region_bounds(mesh, &node_tris) {
+                json!({ "region": [region[0], region[1], region[2], region[3], region[4], region[5]] })
+            } else {
+                json!({ "box": [cx, cy, cz, hx, 0.0, 0.0, 0.0, hy, 0.0, 0.0, 0.0, hz] })
+            }
+        } else {
+            json!({ "box": [cx, cy, cz, hx, 0.0, 0.0, 0.0, hy, 0.0, 0.0, 0.0, hz] })
+        };
         let mut obj = json!({
-            "boundingVolume": { "box": [cx, cy, cz, hx, 0.0, 0.0, 0.0, hy, 0.0, 0.0, 0.0, hz] },
+            "boundingVolume": bounding_volume,
             "geometricError": node.geometric_error,
             "refine": "REPLACE"
         });
@@ -192,12 +271,13 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
 
     let root_val = emit_node(
         &octree,
-        &cfg.mesh,
+        &mesh,
         cfg,
         &cfg.output,
         "root",
         &mut total_bytes,
         &mut leaves_written,
+        georeferenced,
     )?;
 
     let tileset = json!({
@@ -315,6 +395,14 @@ mod tests {
             compression: MeshCompression::None,
             gzip: false,
             qem_ratio: None,
+            atlas: false,
+            atlas_max_size: 2048,
+            origin: None,
+            up_axis: UpAxis::Y,
+            source_srs: None,
+            vertical_datum: VerticalDatumMode::Wgs84,
+            geoid_grid: None,
+            vertical_shift: 0.0,
         };
         let stats = build_mesh(&cfg).unwrap();
         assert!(stats.leaves_written >= 1);
