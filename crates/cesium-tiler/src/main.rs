@@ -680,9 +680,12 @@ enum Commands {
         /// Input .obj file (with optional .mtl referenced via mtllib)
         #[arg(short, long, required = true)]
         input: PathBuf,
-        /// Output directory
+        /// Output directory (for --format dir) or .sqlite archive path
         #[arg(short, long, default_value = "./output/mesh")]
         output: PathBuf,
+        /// Output storage format: dir (files) or sqlite (single-file container)
+        #[arg(long, value_enum)]
+        format: Option<CliOutputFormat>,
         /// Maximum triangles per octree leaf (default: 5000)
         #[arg(long, default_value_t = 5000)]
         max_tris_per_node: usize,
@@ -1067,6 +1070,7 @@ fn main() -> Result<()> {
         Commands::BuildMesh {
             input,
             output,
+            format,
             max_tris_per_node,
             max_depth,
             min_node_size,
@@ -1082,8 +1086,21 @@ fn main() -> Result<()> {
             geoid_grid,
             vertical_shift,
         } => {
-            let mesh = cesium_tiler_core::mesh::io::parse_obj(&input)
-                .map_err(|e| anyhow!("Failed to parse OBJ: {e}"))?;
+            let output_format = infer_cli_output_format(format, &output);
+            let mesh = {
+                let ext = input
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                match ext.as_str() {
+                    "obj" => cesium_tiler_core::mesh::io::parse_obj(&input)
+                        .map_err(|e| anyhow!("Failed to parse OBJ: {e}"))?,
+                    "glb" | "gltf" => cesium_tiler_core::mesh::gltf_io::parse_gltf(&input)
+                        .map_err(|e| anyhow!("Failed to parse glTF: {e}"))?,
+                    other => return Err(anyhow!("Unsupported mesh input extension '{}'", other)),
+                }
+            };
             let parsed_origin = if let Some(s) = origin {
                 let nums: Vec<f64> = s
                     .split(',')
@@ -1115,6 +1132,7 @@ fn main() -> Result<()> {
             let cfg = cesium_tiler_core::mesh::MeshBuildConfig {
                 mesh,
                 output: output.clone(),
+                output_format,
                 octree: cesium_tiler_core::mesh::OctreeConfig {
                     max_triangles_per_node: max_tris_per_node,
                     max_depth,

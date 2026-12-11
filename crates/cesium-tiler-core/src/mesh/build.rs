@@ -30,6 +30,7 @@ use crate::gdal_io::VerticalDatumMode;
 use crate::gzip_fast::{gzip_compress_if_beneficial, GZIP_MIN_SIZE};
 use crate::meshopt_codec::MeshCompression;
 use crate::splats::UpAxis;
+use crate::storage::OutputFormat;
 use anyhow::{bail, Context, Result};
 use serde_json::json;
 use std::collections::HashMap;
@@ -42,8 +43,10 @@ use std::time::Instant;
 pub struct MeshBuildConfig {
     /// Input OBJ mesh (already parsed).
     pub mesh: ObjMesh,
-    /// Output directory (created if missing).
+    /// Output directory (created if missing) or `.sqlite` archive path.
     pub output: PathBuf,
+    /// Output container format (`Dir` or `Sqlite`).
+    pub output_format: OutputFormat,
     /// Octree configuration.
     pub octree: OctreeConfig,
     /// Geometry compression mode for `.glb` output.
@@ -75,6 +78,7 @@ impl Default for MeshBuildConfig {
         Self {
             mesh: ObjMesh::default(),
             output: PathBuf::from("./output/mesh"),
+            output_format: OutputFormat::Dir,
             octree: OctreeConfig::default(),
             compression: MeshCompression::Quantize,
             gzip: false,
@@ -110,8 +114,15 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
         bail!("build-mesh requires a non-empty mesh");
     }
 
-    fs::create_dir_all(&cfg.output)
-        .with_context(|| format!("Cannot create output dir '{}'", cfg.output.display()))?;
+    let is_sqlite = cfg.output_format == OutputFormat::Sqlite;
+    if !is_sqlite {
+        fs::create_dir_all(&cfg.output)
+            .with_context(|| format!("Cannot create output dir '{}'", cfg.output.display()))?;
+    } else if let Some(parent) = cfg.output.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
 
     // Georeference vertices into WGS84 ECEF when requested.
     let mut mesh = cfg.mesh.clone();
@@ -154,6 +165,7 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
 
     let octree = build_octree(&mesh, &cfg.octree);
 
+    let mut collected: Vec<(String, Vec<u8>)> = Vec::new();
     let mut total_bytes = 0u64;
     let mut leaves_written = 0u64;
 
@@ -168,6 +180,7 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
         total_bytes: &mut u64,
         leaves_written: &mut u64,
         georeferenced: bool,
+        collected: &mut Vec<(String, Vec<u8>)>,
     ) -> Result<serde_json::Value> {
         let b = &node.bounds;
         let cx = (b.min[0] + b.max[0]) * 0.5;
@@ -205,6 +218,7 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
                     total_bytes,
                     leaves_written,
                     georeferenced,
+                    collected,
                 )?;
                 children.push(child_val);
             }
@@ -232,12 +246,16 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
                     glb
                 };
                 let uri = format!("{}.glb", prefix);
-                let file_path = output.join(&uri);
-                if let Some(parent) = file_path.parent() {
-                    fs::create_dir_all(parent)?;
+                if cfg.output_format != OutputFormat::Sqlite {
+                    let file_path = output.join(&uri);
+                    if let Some(parent) = file_path.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    fs::write(&file_path, &payload)
+                        .with_context(|| format!("Cannot write '{}'", file_path.display()))?;
+                } else {
+                    collected.push((uri.clone(), payload.clone()));
                 }
-                fs::write(&file_path, &payload)
-                    .with_context(|| format!("Cannot write '{}'", file_path.display()))?;
                 *total_bytes += payload.len() as u64;
                 *leaves_written += 1;
                 Some(uri)
@@ -278,6 +296,7 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
         &mut total_bytes,
         &mut leaves_written,
         georeferenced,
+        &mut collected,
     )?;
 
     let tileset = json!({
@@ -286,8 +305,32 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
         "root": root_val
     });
     let tileset_str = serde_json::to_string_pretty(&tileset)?;
-    fs::write(cfg.output.join("tileset.json"), &tileset_str)
-        .context("Cannot write tileset.json")?;
+    if cfg.output_format == OutputFormat::Sqlite {
+        use rusqlite::params;
+        let conn = rusqlite::Connection::open(&cfg.output).context("Cannot open sqlite output")?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS mesh_tiles (key TEXT PRIMARY KEY, data BLOB NOT NULL);
+             CREATE TABLE IF NOT EXISTS metadata (name TEXT PRIMARY KEY, value TEXT);",
+        )?;
+        for (k, v) in &collected {
+            conn.execute(
+                "INSERT OR REPLACE INTO mesh_tiles (key, data) VALUES (?1, ?2)",
+                params![k, v],
+            )?;
+        }
+        conn.execute(
+            "INSERT OR REPLACE INTO metadata (name, value) VALUES ('tileset.json', ?1)",
+            params![tileset_str],
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO metadata (name, value) VALUES ('name', 'cesium-tiler-mesh')",
+            [],
+        )?;
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    } else {
+        fs::write(cfg.output.join("tileset.json"), &tileset_str)
+            .context("Cannot write tileset.json")?;
+    }
 
     Ok(MeshBuildStats {
         leaves_written,
@@ -387,6 +430,7 @@ mod tests {
         let cfg = MeshBuildConfig {
             mesh,
             output: dir.clone(),
+            output_format: OutputFormat::Dir,
             octree: OctreeConfig {
                 max_triangles_per_node: 1,
                 max_depth: 2,

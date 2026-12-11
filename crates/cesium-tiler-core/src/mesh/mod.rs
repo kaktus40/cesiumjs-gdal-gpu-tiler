@@ -40,6 +40,7 @@ pub mod atlas;
 pub mod build;
 pub mod georef;
 pub mod glb;
+pub mod gltf_io;
 pub mod io;
 pub mod octree;
 pub mod qem;

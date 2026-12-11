@@ -357,7 +357,7 @@ What is a **3D Gaussian Splat** (3DGS), and why does [`splats/`](../crates/cesiu
 
 What is a **photogrammetric mesh**, and how will [`mesh/`](../crates/cesium-tiler-core/src/mesh/) convert a single huge textured 3D model into a streamable OGC 3D Tiles 1.1 pyramid?
 
-1. **Input formats:** Wavefront `.obj` (+ `.mtl` + texture images) and glTF 2.0 (`.glb`/`.gltf`). The first increment (3A) implements the `.obj`/`.mtl` parser; glTF input follows in a later increment.
+1. **Input formats:** Wavefront `.obj` (+ `.mtl` + texture images) and glTF 2.0 (`.glb`/`.gltf`), both parsed into `ObjMesh` (`mesh/io.rs`, `mesh/gltf_io.rs`).
 2. **Parsing (Increment 3A, done):** [`mesh/io.rs`](../crates/cesium-tiler-core/src/mesh/io.rs) reads `.obj`/`.mtl` line by line via [`BufRead`] so memory stays bounded for multi-gigabyte meshes. Vertices, UVs and normals are stored in flat arrays; polygonal faces are fan-triangulated at parse time; material references (`usemtl`) are resolved against the MTL file.
 3. **Spatial subdivision (Increment 3B, done):** an adaptive octree (`mesh/octree.rs`) splits the mesh by triangle density (not a fixed grid), so dense city blocks get deeper subdivision than sparse terrain. Configurable via `OctreeConfig` (`max_triangles_per_node`, `max_depth`, `min_node_size`).
 4. **Multi-LOD simplification (Increment 3C, done):** Fast Quadric Mesh Simplification (QEM) (`mesh/qem.rs`) reduces a tile to a target triangle count using per-vertex quadric error metrics and edge contraction. `simplify_lod_levels()` generates multiple LODs at configurable ratios.
@@ -367,7 +367,7 @@ What is a **photogrammetric mesh**, and how will [`mesh/`](../crates/cesium-tile
 8. **Texture atlas (algorithmic, wired):** `--atlas` packs per-material textures via MaxRects and remaps UVs (`mesh/atlas.rs`); pixel compositing is left to the caller (no `image` dependency).
 9. **Validation:** test the resulting `tileset.json` + `.glb` files in CesiumJS (`cesium-viewer`), Cesium for Unreal (via the Cesium for Unreal plugin, which reads standard OGC 3D Tiles 1.1 `region`/`box` volumes), and Cesium for Unity. Ensure the ECEF coordinates and up-axis match the consuming engine's expectations; georeferenced builds (ECEF vertices + `region`) are the recommended form for these engines.
 
-**Status:** Phase 3 (build-mesh) complete — Increments 3A–3F plus georeferencing (`--origin`/`--source-srs` -> ECEF + `region` BV) and atlas wiring (`--atlas`). Remaining roadmap items: `.glb`/`.gltf` input, SQLite container output for octree nodes.
+**Status:** Phase 3 (build-mesh) complete — Increments 3A–3F plus georeferencing (`--origin`/`--source-srs` -> ECEF + `region` BV), atlas wiring (`--atlas`), glTF 2.0 input (`.glb`/`.gltf`), and SQLite container output for octree nodes.
 
 ---
 
