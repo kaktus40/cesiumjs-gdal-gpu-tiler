@@ -3,12 +3,14 @@
 #
 # 1. Downloads (if missing) IGN data for Paris (zone 75): RGE ALTI (terrain),
 #    BD ORTHO (imagery), BD TOPO (buildings), LIDAR HD (point cloud).
-# 2. Builds terrain, imagery, 3D Tiles (buildings), Gaussian splats (LIDAR),
-#    and a photogrammetric mesh (OBJ) with georeferencing/QEM/atlas/SQLite.
-# 3. Launches cesium-viewer serving everything.
+# 2. Builds terrain, imagery, 3D Tiles (buildings), a LIDAR point cloud, and a
+#    photogrammetric mesh (OBJ) with georeferencing/QEM/atlas/SQLite.
+# 3. Exports terrain/imagery/buildings to PMTiles (cesium-pmtiles) and serves a static
+#    HTML demo page. Mesh and point-cloud `.sqlite` archives are read in-browser by
+#    sqlite-tiles.js (sql.js), so no cesium-viewer backend is required.
 #
 # Usage:
-#   BIN=... VIEWER=... DOWNLOADER=... bash recipes/demos/ign_full_pipeline.sh
+#   BIN=... EXPORT=... DOWNLOADER=... bash recipes/demos/ign_full_pipeline/run.sh
 set -euo pipefail
 
 BIN="${BIN:-./target/debug/cesium-tiler}"
@@ -105,8 +107,6 @@ fi
 echo "================ 3. 3D Tiles (buildings BD TOPO) ================"
 if [ -n "$BATI_IN" ] && [ -f "$BATI_IN" ]; then
   "$BIN" build3dtiles -i "$BATI_IN" -o "$OUT/tiles3d.sqlite" --format sqlite --leaf-zoom 14 --lod-levels 2 --no-gzip --compression quantize 2>&1 | tail -2
-# Also keep a directory copy for reference.
-"$BIN" build3dtiles -i "$BATI_IN" -o "$OUT/tiles3d" --leaf-zoom 14 --lod-levels 2 --no-gzip --compression quantize 2>&1 | tail -2 || true
 else
   python3 - "$OUT/buildings.geojson" <<'PY'
 import json,sys
@@ -118,7 +118,7 @@ for i in range(20):
       {"type":"Polygon","coordinates":[[[x,y],[x+0.002,y],[x+0.002,y+0.002],[x,y+0.002],[x,y]]]}})
 json.dump({"type":"FeatureCollection","features":feats}, open(sys.argv[1],'w'))
 PY
-  "$BIN" build3dtiles -i "$OUT/buildings.geojson" -o "$OUT/tiles3d" --leaf-zoom 14 --lod-levels 2 --no-gzip --compression quantize 2>&1 | tail -2
+  "$BIN" build3dtiles -i "$OUT/buildings.geojson" -o "$OUT/tiles3d.sqlite" --format sqlite --leaf-zoom 14 --lod-levels 2 --no-gzip --compression quantize 2>&1 | tail -2
 fi
 
 echo "================ 3b. 3D Tiles (OSM buildings) ================"
@@ -141,8 +141,6 @@ if [ -n "$OSM_PBF" ] && [ -f "$OSM_PBF" ]; then
     if [ -f "$OUT/osm_buildings.geojson" ]; then
       "$BIN" build3dtiles -i "$OUT/osm_buildings.geojson" -o "$OUT/osm_tiles3d.sqlite" --format sqlite \
         --leaf-zoom 14 --lod-levels 1 --no-gzip --compression quantize 2>&1 | tail -2 || true
-      "$BIN" build3dtiles -i "$OUT/osm_buildings.geojson" -o "$OUT/osm_tiles3d" \
-        --leaf-zoom 14 --lod-levels 1 --no-gzip --compression quantize 2>&1 | tail -2 || true
     fi
   else
     echo "ogr2ogr not found; skipping OSM buildings extraction"
@@ -159,7 +157,22 @@ if [ -n "$LIDAR_IN" ] && [ -f "$LIDAR_IN" ]; then
       ;;
     *)
       echo "Converting LIDAR to point cloud 3D Tiles..."
-      "$BIN" build-pointcloud -i "$LIDAR_IN" -o "$OUT/pointcloud" --source-srs EPSG:2154 --no-gzip 2>&1 | tail -2 || echo "pointcloud build skipped"
+      # The browser demo reads the archive with sql.js, which loads it fully in memory.
+      # Decimate with PDAL (when available) so the in-browser archive stays responsive;
+      # set PC_SAMPLE=1 to keep every point (expect a ~240 MiB archive).
+      PC_SRC="$LIDAR_IN"
+      if [ "${PC_SAMPLE:-16}" -gt 1 ] && command -v pdal >/dev/null 2>&1; then
+        PC_SRC="$OUT/lidar_sampled.laz"
+        cat > "$OUT/pdal_decimate.json" <<JSON
+{"pipeline":[
+ {"type":"readers.las","filename":"$LIDAR_IN"},
+ {"type":"filters.decimation","step":${PC_SAMPLE:-16}},
+ {"type":"writers.las","filename":"$PC_SRC","compression":"laszip"}
+]}
+JSON
+        pdal pipeline "$OUT/pdal_decimate.json" 2>&1 | tail -1 || cp "$LIDAR_IN" "$PC_SRC"
+      fi
+      "$BIN" build-pointcloud -i "$PC_SRC" -o "$OUT/pointcloud.sqlite" --format sqlite --source-srs EPSG:2154 --no-gzip 2>&1 | tail -2 || echo "pointcloud build skipped"
       ;;
   esac
 else
@@ -216,6 +229,7 @@ for i in range(1,N+1):
         out.write('f %d %d %d\n'%(b,d,c))
 out.close()
 PY
+# SQLite form (single-file archive, demonstrates the --format sqlite output).
 "$BIN" build-mesh -i "$OUT/mesh.obj" -o "$OUT/mesh.sqlite" --format sqlite \
   --max-tris-per-node 4 --qem-ratio 0.5 --origin 2.35,48.85,100 --up-axis y \
   --atlas --compression meshopt 2>&1 | tail -2
@@ -246,18 +260,13 @@ echo
 echo "================ Outputs ================"
 echo "terrain:  $OUT/terrain.sqlite"
 echo "imagery:  $OUT/imagery.sqlite"
-echo "3dtiles:  $OUT/tiles3d"
+echo "3dtiles:  $OUT/tiles3d.sqlite"
 echo "splats:   $OUT/splats.sqlite"
-echo "mesh:     $OUT/mesh.sqlite"
+echo "mesh:     $OUT/mesh.sqlite (read in-browser via sql.js)"
 echo "mesh gltf:$OUT/mesh_gltf"
+echo "pointcloud: $OUT/pointcloud.sqlite"
 
 echo
-
-# Determine optional 3D Tiles flags for the viewer.
-SPLATS_FLAG=""
-POINTCLOUD_FLAG=""
-[ -f "$OUT/splats.sqlite" ] && SPLATS_FLAG="--tiles3d splats=$OUT/splats.sqlite"
-[ -d "$OUT/pointcloud" ] && [ -f "$OUT/pointcloud/tileset.json" ] && POINTCLOUD_FLAG="--tiles3d pointcloud=$OUT/pointcloud"
 
 echo "================ PMTiles export (cesium-pmtiles, no cesium-viewer) ================"
 EXPORT="${EXPORT:-./target/debug/cesium-export}"
@@ -271,15 +280,17 @@ fi
 if [ -f "$OUT/osm_tiles3d.sqlite" ]; then
   "$EXPORT" -i "$OUT/osm_tiles3d.sqlite" -o "$OUT/pm" --to-pmtiles "$OUT/pm/osm_buildings.pmtiles" --unpack-meta-json 2>&1 | tail -2 || true
 fi
-# Mesh: export from the directory form (cesium-export does not read 3D Tiles SQLite).
-if [ -d "$OUT/mesh_gltf" ]; then
-  "$EXPORT" -i "$OUT/mesh_gltf" -o "$OUT/pm" --to-pmtiles "$OUT/pm/mesh.pmtiles" --unpack-meta-json 2>&1 | tail -2 || true
-fi
+# The mesh and point cloud keep hierarchical (non z/x/y) content, so they are served
+# directly as static 3D Tiles directories (tileset.json + .glb) rather than PMTiles.
+
+# Stage the SQLite 3D Tiles archives for the browser (sql.js loader under /sqlite/).
+mkdir -p "$OUT/sqlite"
+cp -f "$OUT/mesh.sqlite" "$OUT/pointcloud.sqlite" "$OUT/sqlite/" 2>/dev/null || true
 
 echo
 echo "Open http://127.0.0.1:8081/ (HTML demo, cesium-pmtiles) in your browser. Ctrl-C to stop."
 # Copy the HTML demo page into the output dir so PMTiles resolve under /pm/.
-cp "$(dirname "$0")"/index.html "$(dirname "$0")"/main.js "$(dirname "$0")"/style.css "$OUT/" 2>/dev/null || true
+cp "$(dirname "$0")"/index.html "$(dirname "$0")"/main.js "$(dirname "$0")"/style.css "$(dirname "$0")"/sqlite-tiles.js "$OUT/" 2>/dev/null || true
 # Serve the output directory (contains pm/ and the HTML page).
 python3 -m http.server 8081 --directory "$OUT" >/dev/null 2>&1 &
 HTTP_PID=$!

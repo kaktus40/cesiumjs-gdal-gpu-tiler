@@ -9,6 +9,9 @@
   <link href="https://cesium.com/downloads/cesiumjs/releases/1.118/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
   <!-- cesium-pmtiles (kaktus40): PMTiles providers for CesiumJS -->
   <script src="https://unpkg.com/cesium-pmtiles@latest/dist/cesium-pmtiles.umd.js"></script>
+  <!-- sql.js: read the .sqlite 3D Tiles archives directly in the browser (mesh, point cloud) -->
+  <script src="https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/sql-wasm.js"></script>
+  <script src="sqlite-tiles.js"></script>
 </head>
 <body>
   <div id="cesiumContainer"></div>
@@ -19,9 +22,10 @@
       <button id="btnImagery">Imagery</button>
       <button id="btnBuildings">Buildings</button>
       <button id="btnOsm">OSM Buildings</button>
-      <button id="btnOsm">OSM Buildings</button>
+      <button id="btnMesh">Mesh</button>
+      <button id="btnPointcloud">Point Cloud</button>
     </div>
-    <p id="status">Connecting to local cesium-viewer on :8080 ...</p>
+    <p id="status">Loading layers...</p>
   </div>
   <script src="main.js"></script>
 </body>
