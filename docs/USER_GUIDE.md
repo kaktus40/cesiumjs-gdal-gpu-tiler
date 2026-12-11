@@ -216,6 +216,7 @@ Instead of crisp polygon walls, a **3D Gaussian Splat (3DGS)** scene reconstruct
   *(If your `.ply` is already georeferenced in UTM/Lambert, omit `--origin` and pass `--source-srs EPSG:...` instead.)*
 - **`--sh-degree 0..3`:** Spherical Harmonics degree controlling view-dependent reflections/glint. `0` = smallest file size (flat matte color); `1`–`3` = richer specular highlights at larger `.glb` weight.
 - **`--refine replace|add`:** `replace` *(default)* merges splats into 3D voxels at coarser zoom levels so silhouettes stay solid when zoomed out; `add` streams additive detail slices.
+- **SPZ2-compressed tiles (always on):** every `.glb` tile embeds a gzip-compressed SPZ v3 blob (`KHR_gaussian_splatting_compression_spz_2`) alongside the raw glTF attributes. CesiumJS `1.140+` rasterizes splats **only** from this SPZ payload; the raw attributes (`POSITION`, `SCALE`, `ROTATION`, `OPACITY`, `COLOR_0`, higher SH bands) remain as a `POINTS` fallback for viewers without the extension. Trade-off: archive size stays dominated by the raw attributes (~48 B/splat) — the SPZ payload buys correct rendering in CesiumJS, not a smaller SQLite file.
 - **`--min-opacity`:** Drops nearly invisible floating "smoke" splats (default `0.01`) to slim tiles cleanly.
 - **`--min-importance`:** Drops splats whose visual importance (`opacity * cbrt(volume)`) is below the threshold (default `0.0`); useful to prune noise on captures.
 

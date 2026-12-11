@@ -304,6 +304,12 @@ fn builds_splats_3dtiles_replace_and_add_with_khr_gaussian_splatting() {
     let jlen = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
     let g: serde_json::Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
     assert_eq!(g["extensionsUsed"][0], "KHR_gaussian_splatting");
+    assert!(g["extensionsUsed"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!(
+            "KHR_gaussian_splatting_compression_spz_2"
+        )));
     let prim = &g["meshes"][0]["primitives"][0];
     assert_eq!(prim["mode"], 0);
     assert!(prim["attributes"]["POSITION"].is_number());
@@ -311,7 +317,60 @@ fn builds_splats_3dtiles_replace_and_add_with_khr_gaussian_splatting() {
     assert!(prim["attributes"]["KHR_gaussian_splatting:SCALE"].is_number());
     assert!(prim["attributes"]["KHR_gaussian_splatting:ROTATION"].is_number());
     assert!(prim["attributes"]["KHR_gaussian_splatting:OPACITY"].is_number());
-    assert!(prim["attributes"]["KHR_gaussian_splatting:SH_DEGREE_0_COEF_0"].is_number());
+    // Loader workaround (CesiumJS 1.140): the raw degree-0 DC attribute is
+    // omitted while the SPZ blob is present — the DC travels in the SPZ
+    // `colors` block, and the 1.140 SPZ router misroutes a degree-0 SH
+    // attribute decoded from SPZ (band-offset indexed by degree-1), yielding
+    // NaN colours and invisible splats. `COLOR_0` stays as POINTS fallback.
+    assert!(
+        prim["attributes"]["KHR_gaussian_splatting:SH_DEGREE_0_COEF_0"].is_null(),
+        "unexpected raw SH_DEGREE_0_COEF_0 attribute in SPZ mode"
+    );
+    assert_eq!(
+        prim["extensions"]["KHR_gaussian_splatting"]["extensions"]
+            ["KHR_gaussian_splatting_compression_spz_2"]["bufferView"],
+        0
+    );
+    // BufferView 0 holds the SPZ v3 blob: it must decode, declare the same
+    // point count as POSITION, and reproduce the raw positions within the
+    // fixed-point resolution. CesiumJS reads bufferView 0 directly.
+    let bin_off = 20 + jlen + 8;
+    let bv0 = &g["bufferViews"][0];
+    assert_eq!(
+        bv0.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0),
+        0
+    );
+    let spz_len = bv0["byteLength"].as_u64().unwrap() as usize;
+    let cloud = super::spz::decode_spz_v3(&glb[bin_off..bin_off + spz_len]).unwrap();
+    let pos_acc_idx = prim["attributes"]["POSITION"].as_u64().unwrap() as usize;
+    let pos_cnt = g["accessors"][pos_acc_idx]["count"].as_u64().unwrap() as usize;
+    assert_eq!(cloud.num_points, pos_cnt);
+    assert_eq!(cloud.sh_degree, 0);
+    let pos_bv =
+        &g["bufferViews"][g["accessors"][pos_acc_idx]["bufferView"].as_u64().unwrap() as usize];
+    let pos_off = bin_off + pos_bv["byteOffset"].as_u64().unwrap() as usize;
+    for i in 0..pos_cnt {
+        for c in 0..3 {
+            let raw = f32::from_le_bytes(
+                glb[pos_off + (i * 3 + c) * 4..pos_off + (i * 3 + c) * 4 + 4]
+                    .try_into()
+                    .unwrap(),
+            );
+            assert!(
+                (cloud.positions[i * 3 + c] - raw).abs() < 0.002,
+                "SPZ position drift at splat {i} component {c}"
+            );
+        }
+        assert!(cloud.alphas_logit[i].is_finite());
+        let q_norm: f32 = (0..4)
+            .map(|c| cloud.rotations[i * 4 + c].powi(2))
+            .sum::<f32>()
+            .sqrt();
+        assert!(
+            (q_norm - 1.0).abs() < 0.02,
+            "SPZ quaternion not unit: {q_norm}"
+        );
+    }
     assert_eq!(
         prim["extensions"]["KHR_gaussian_splatting"]["kernel"],
         "ellipse"

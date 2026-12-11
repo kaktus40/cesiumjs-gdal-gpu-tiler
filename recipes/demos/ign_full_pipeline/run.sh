@@ -5,9 +5,9 @@
 #    BD ORTHO (imagery), BD TOPO (buildings), LIDAR HD (point cloud).
 # 2. Builds terrain, imagery, 3D Tiles (buildings), a LIDAR point cloud, and a
 #    photogrammetric mesh (OBJ) with georeferencing/QEM/atlas/SQLite.
-# 3. Exports terrain/imagery/buildings to PMTiles (cesium-pmtiles) and serves a static
-#    HTML demo page. Mesh and point-cloud `.sqlite` archives are read in-browser by
-#    sqlite-tiles.js (sql.js), so no cesium-viewer backend is required.
+# 3. Exports terrain/imagery/buildings to PMTiles (cesium-pmtiles) and serves the HTML
+#    demo with serve.py: PMTiles plus a read-only SQLite 3D Tiles API that streams the
+#    mesh and point-cloud `.glb` tiles on demand (no cesium-viewer backend needed).
 #
 # Usage:
 #   BIN=... EXPORT=... DOWNLOADER=... bash recipes/demos/ign_full_pipeline/run.sh
@@ -49,18 +49,24 @@ fi
 fi
 
 # Discover first available files.
-# Use a synthetic WGS84 DEM so PMTiles export (cesium-pmtiles) produces valid tiles.
-# (IGN Lambert-93 DEMs yield out-of-range tile coords in the PMTiles writer.)
-"$BIN" generate-test-dem -o "$OUT/dem.tif" --west 2.30 --south 48.80 --east 2.40 --north 48.90 --width 513 --height 513 >/dev/null 2>&1
-DEM_IN="$OUT/dem.tif"
+# Terrain: reproject the IGN MNT (Lambert-93, NGF-IGN69) to EPSG:4326 so the PMTiles
+# writer (cesium-pmtiles) receives in-range tile coordinates. Without a real DEM, a
+# synthetic one is generated over the same LiDAR tile extent.
+MNT_IN="$(find "$INPUT/lidar" "$INPUT" -maxdepth 3 -name '*mnt*.tif' 2>/dev/null | head -1 || true)"
+if [ -z "$MNT_IN" ] && [ -f "input/ign_lidar_hd/LHD_0647-6863_mnt_0m50.tif" ]; then
+  MNT_IN="input/ign_lidar_hd/LHD_0647-6863_mnt_0m50.tif"
+fi
+test -n "$MNT_IN" && echo "MNT:     $MNT_IN"
+if [ -n "$MNT_IN" ] && [ -f "$MNT_IN" ] && command -v gdalwarp >/dev/null 2>&1; then
+  gdalwarp -q -overwrite -t_srs EPSG:4326 -r bilinear -dstnodata -9999 "$MNT_IN" "$OUT/dem_4326.tif"
+  DEM_IN="$OUT/dem_4326.tif"
+else
+  "$BIN" generate-test-dem -o "$OUT/dem.tif" --west 2.272 --south 48.851 --east 2.288 --north 48.863 --width 513 --height 513 >/dev/null 2>&1
+  DEM_IN="$OUT/dem.tif"
+fi
 ORTHO_IN="$(find "$INPUT/bdortho" \( -name '*.tif' -o -name '*.jp2' \) 2>/dev/null | head -1 || true)"
 BATI_IN="$(find "$INPUT/bdtopo" \( -name '*.parquet' -o -name '*.gpkg' -o -name '*.geojson' \) 2>/dev/null | head -1 || true)"
 LIDAR_IN="$(find "$INPUT/lidar" \( -name '*.laz' -o -name '*.copc.laz' \) 2>/dev/null | head -1 || true)"
-
-# Fallback to bundled IGN LIDAR HD Paris sample if downloads failed.
-if [ -z "$DEM_IN" ] && [ -f "input/ign_lidar_hd/LHD_0647-6863_mnt_0m50.tif" ]; then
-  DEM_IN="input/ign_lidar_hd/LHD_0647-6863_mnt_0m50.tif"
-fi
 if [ -z "$ORTHO_IN" ] && [ -f "input/ign_lidar_hd/LHD_0647-6863_ortho_2000px.tif" ]; then
   ORTHO_IN="input/ign_lidar_hd/LHD_0647-6863_ortho_2000px.tif"
 fi
@@ -77,7 +83,7 @@ echo "================ 1. Terrain ================"
 if [ -n "$DEM_IN" ] && [ -f "$DEM_IN" ]; then
   "$BIN" build -i "$DEM_IN" -o "$OUT/terrain.sqlite" --max-zoom 8 --no-gzip 2>&1 | tail -2
 else
-  "$BIN" generate-test-dem -o "$OUT/dem.tif" --west 2.30 --south 48.80 --east 2.40 --north 48.90 --width 513 --height 513
+  "$BIN" generate-test-dem -o "$OUT/dem.tif" --west 2.272 --south 48.851 --east 2.288 --north 48.863 --width 513 --height 513
   "$BIN" build -i "$OUT/dem.tif" -o "$OUT/terrain.sqlite" --max-zoom 8 --no-gzip 2>&1 | tail -2
 fi
 
@@ -90,7 +96,7 @@ import sys,math
 from osgeo import gdal,osr
 p=sys.argv[1]
 ds=gdal.GetDriverByName('GTiff').Create(p,256,256,3,gdal.GDT_Byte)
-ds.SetGeoTransform((2.30,(2.40-2.30)/256,0,48.90,0,-(48.90-48.80)/256))
+ds.SetGeoTransform((2.272,(2.288-2.272)/256,0,48.863,0,-(48.863-48.851)/256))
 srs=osr.SpatialReference(); srs.ImportFromEPSG(4326); ds.SetProjection(srs.ExportToWkt())
 for b in range(1,4):
     buf=bytearray()
@@ -106,19 +112,19 @@ fi
 
 echo "================ 3. 3D Tiles (buildings BD TOPO) ================"
 if [ -n "$BATI_IN" ] && [ -f "$BATI_IN" ]; then
-  "$BIN" build3dtiles -i "$BATI_IN" -o "$OUT/tiles3d.sqlite" --format sqlite --leaf-zoom 14 --lod-levels 2 --no-gzip --compression quantize 2>&1 | tail -2
+  "$BIN" build3dtiles -i "$BATI_IN" -o "$OUT/tiles3d.sqlite" --format sqlite --leaf-zoom 14 --lod-levels 2 --no-gzip --compression quantize --dem "$OUT/terrain.sqlite" 2>&1 | tail -2
 else
   python3 - "$OUT/buildings.geojson" <<'PY'
 import json,sys
 feats=[]
 for i in range(20):
-    x=2.31+i*0.004; y=48.82+(i%5)*0.004
+    x=2.2735+i*0.0006; y=48.8530+(i%5)*0.0016
     h=12.0+(i*7)%45
     feats.append({"type":"Feature","properties":{"height":h},"geometry":
       {"type":"Polygon","coordinates":[[[x,y],[x+0.002,y],[x+0.002,y+0.002],[x,y+0.002],[x,y]]]}})
 json.dump({"type":"FeatureCollection","features":feats}, open(sys.argv[1],'w'))
 PY
-  "$BIN" build3dtiles -i "$OUT/buildings.geojson" -o "$OUT/tiles3d.sqlite" --format sqlite --leaf-zoom 14 --lod-levels 2 --no-gzip --compression quantize 2>&1 | tail -2
+  "$BIN" build3dtiles -i "$OUT/buildings.geojson" -o "$OUT/tiles3d.sqlite" --format sqlite --leaf-zoom 14 --lod-levels 2 --no-gzip --compression quantize --dem "$OUT/terrain.sqlite" 2>&1 | tail -2
 fi
 
 echo "================ 3b. 3D Tiles (OSM buildings) ================"
@@ -147,19 +153,22 @@ if [ -n "$OSM_PBF" ] && [ -f "$OSM_PBF" ]; then
   fi
 else
   echo "No OSM PBF found; skipping OSM buildings"
+  rm -f "$OUT/osm_tiles3d.sqlite"
 fi
 
-echo "================ 4. Gaussian splats / Point cloud (LIDAR) ================"
+echo "================ 4. Point cloud + Gaussian splats (LIDAR) ================"
+SPLAT_PLY=""
+SPLAT_SYNTHETIC=0
 if [ -n "$LIDAR_IN" ] && [ -f "$LIDAR_IN" ]; then
   case "$LIDAR_IN" in
     *.ply)
-      "$BIN" build-splats -i "$LIDAR_IN" -o "$OUT/splats.sqlite" --origin 2.35,48.85,0 --leaf-zoom 16 --lod-levels 3 --no-gzip 2>&1 | tail -2
+      SPLAT_PLY="$LIDAR_IN"
       ;;
     *)
       echo "Converting LIDAR to point cloud 3D Tiles..."
-      # The browser demo reads the archive with sql.js, which loads it fully in memory.
-      # Decimate with PDAL (when available) so the in-browser archive stays responsive;
-      # set PC_SAMPLE=1 to keep every point (expect a ~240 MiB archive).
+      # serve.py streams point-cloud tiles on demand, so the browser never loads the
+      # archive; decimation now only trades detail for build time/disk (PC_SAMPLE=1 keeps
+      # every point, expect a ~240 MiB archive and a longer build).
       PC_SRC="$LIDAR_IN"
       if [ "${PC_SAMPLE:-16}" -gt 1 ] && command -v pdal >/dev/null 2>&1; then
         PC_SRC="$OUT/lidar_sampled.laz"
@@ -172,10 +181,32 @@ if [ -n "$LIDAR_IN" ] && [ -f "$LIDAR_IN" ]; then
 JSON
         pdal pipeline "$OUT/pdal_decimate.json" 2>&1 | tail -1 || cp "$LIDAR_IN" "$PC_SRC"
       fi
-      "$BIN" build-pointcloud -i "$PC_SRC" -o "$OUT/pointcloud.sqlite" --format sqlite --source-srs EPSG:2154 --no-gzip 2>&1 | tail -2 || echo "pointcloud build skipped"
+      "$BIN" build-pointcloud -i "$PC_SRC" -o "$OUT/pointcloud.sqlite" --format sqlite --source-srs EPSG:2154 --vertical-datum preserve --no-gzip 2>&1 | tail -2 || echo "pointcloud build skipped"
+
+      # Turn the same LIDAR returns into Gaussian splats: PDAL exports the colourised
+      # points as CSV, then las_to_splat_ply.py encodes them as a degree-0 3DGS `.ply`
+      # (one isotropic Gaussian per return, LIDAR RGB as SH DC colour).
+      if command -v pdal >/dev/null 2>&1; then
+        echo "Converting LIDAR to Gaussian splats..."
+        SPLAT_CSV="$OUT/lidar_splats.csv"
+        cat > "$OUT/pdal_splats.json" <<JSON
+{"pipeline":[
+ {"type":"readers.las","filename":"$LIDAR_IN"},
+ {"type":"filters.decimation","step":${SPLAT_SAMPLE:-32}},
+ {"type":"writers.text","filename":"$SPLAT_CSV","order":"X,Y,Z,Red,Green,Blue","keep_unspecified":"false","precision":2}
+]}
+JSON
+        if pdal pipeline "$OUT/pdal_splats.json" 2>&1 | tail -1; then
+          SPLAT_PLY="$OUT/lidar_splats.ply"
+          python3 "$(dirname "$0")"/las_to_splat_ply.py "$SPLAT_CSV" "$SPLAT_PLY" 2>&1 | tail -1 || SPLAT_PLY=""
+          rm -f "$SPLAT_CSV"
+        fi
+      fi
       ;;
   esac
 else
+  SPLAT_PLY="$OUT/scene.ply"
+  SPLAT_SYNTHETIC=1
   cat > "$OUT/scene.ply" <<'EOF'
 ply
 format ascii 1.0
@@ -204,7 +235,19 @@ end_header
 1 3 2 0.2 0.2 0.9 0.7 -2 -2 -2 1 0 0 0
 3 3 3 0.9 0.9 0.2 0.6 -2 -2 -2 1 0 0 0
 EOF
-  "$BIN" build-splats -i "$OUT/scene.ply" -o "$OUT/splats.sqlite" --origin 2.35,48.85,0 --leaf-zoom 16 --lod-levels 3 --no-gzip 2>&1 | tail -2
+fi
+
+if [ -n "$SPLAT_PLY" ] && [ -f "$SPLAT_PLY" ]; then
+  if [ "$SPLAT_SYNTHETIC" = "1" ]; then
+    SPLAT_PLACEMENT=(--origin 2.35,48.85,0)
+  else
+    SPLAT_PLACEMENT=(--source-srs EPSG:2154)
+  fi
+  "$BIN" build-splats -i "$SPLAT_PLY" -o "$OUT/splats.sqlite" --format sqlite \
+    "${SPLAT_PLACEMENT[@]}" --vertical-datum preserve --leaf-zoom 16 --lod-levels 3 --no-gzip 2>&1 | tail -2 \
+    || echo "splats build skipped"
+else
+  echo "No LIDAR input; skipping Gaussian splats"
 fi
 
 echo "================ 5. Mesh (OBJ, georef + QEM + atlas + SQLite) ================"
@@ -231,7 +274,7 @@ out.close()
 PY
 # SQLite form (single-file archive, demonstrates the --format sqlite output).
 "$BIN" build-mesh -i "$OUT/mesh.obj" -o "$OUT/mesh.sqlite" --format sqlite \
-  --max-tris-per-node 4 --qem-ratio 0.5 --origin 2.35,48.85,100 --up-axis y \
+  --max-tris-per-node 4 --qem-ratio 0.5 --origin 2.2795,48.8570,80 --up-axis y \
   --atlas --compression meshopt 2>&1 | tail -2
 
 echo "================ 6. Mesh (glTF) ================"
@@ -261,8 +304,8 @@ echo "================ Outputs ================"
 echo "terrain:  $OUT/terrain.sqlite"
 echo "imagery:  $OUT/imagery.sqlite"
 echo "3dtiles:  $OUT/tiles3d.sqlite"
-echo "splats:   $OUT/splats.sqlite"
-echo "mesh:     $OUT/mesh.sqlite (read in-browser via sql.js)"
+echo "splats:   $OUT/splats.sqlite (served by serve.py, /api/tileset/splats)"
+echo "mesh:     $OUT/mesh.sqlite (served by serve.py, /api/tileset/mesh)"
 echo "mesh gltf:$OUT/mesh_gltf"
 echo "pointcloud: $OUT/pointcloud.sqlite"
 
@@ -277,21 +320,23 @@ if [ -f "$OUT/tiles3d.sqlite" ]; then
   "$EXPORT" -i "$OUT/tiles3d.sqlite" -o "$OUT/pm" --to-pmtiles "$OUT/pm/buildings.pmtiles" --unpack-meta-json 2>&1 | tail -2 || true
 fi
 # (mesh exported from directory above)
-if [ -f "$OUT/osm_tiles3d.sqlite" ]; then
+if [ -s "$OUT/osm_tiles3d.sqlite" ]; then
   "$EXPORT" -i "$OUT/osm_tiles3d.sqlite" -o "$OUT/pm" --to-pmtiles "$OUT/pm/osm_buildings.pmtiles" --unpack-meta-json 2>&1 | tail -2 || true
 fi
-# The mesh and point cloud keep hierarchical (non z/x/y) content, so they are served
-# directly as static 3D Tiles directories (tileset.json + .glb) rather than PMTiles.
+# The mesh and point cloud keep hierarchical (non z/x/y) content, so they cannot be
+# packed as a z/x/y PMTiles pyramid. Their `.sqlite` archives are staged under
+# `$OUT/sqlite/` and served tile-by-tile by serve.py (`/api/tileset`, `/api/tile`).
 
-# Stage the SQLite 3D Tiles archives for the browser (sql.js loader under /sqlite/).
+# Stage the SQLite 3D Tiles archives for the serve.py tile API.
 mkdir -p "$OUT/sqlite"
-cp -f "$OUT/mesh.sqlite" "$OUT/pointcloud.sqlite" "$OUT/sqlite/" 2>/dev/null || true
+cp -f "$OUT/mesh.sqlite" "$OUT/pointcloud.sqlite" "$OUT/splats.sqlite" "$OUT/sqlite/" 2>/dev/null || true
 
 echo
-echo "Open http://127.0.0.1:8081/ (HTML demo, cesium-pmtiles) in your browser. Ctrl-C to stop."
+echo "Open http://127.0.0.1:8081/ (HTML demo, cesium-pmtiles + SQLite tile API). Ctrl-C to stop."
 # Copy the HTML demo page into the output dir so PMTiles resolve under /pm/.
-cp "$(dirname "$0")"/index.html "$(dirname "$0")"/main.js "$(dirname "$0")"/style.css "$(dirname "$0")"/sqlite-tiles.js "$OUT/" 2>/dev/null || true
-# Serve the output directory (contains pm/ and the HTML page).
-python3 -m http.server 8081 --directory "$OUT" >/dev/null 2>&1 &
+cp "$(dirname "$0")"/index.html "$(dirname "$0")"/main.js "$(dirname "$0")"/style.css "$OUT/" 2>/dev/null || true
+# serve.py serves pm/*.pmtiles and the page as static files, and answers /api/tileset and
+# /api/tile by querying sqlite/*.sqlite read-only, one tile per request.
+python3 "$(dirname "$0")"/serve.py --root "$OUT" --port 8081 >/dev/null 2>&1 &
 HTTP_PID=$!
 wait $HTTP_PID

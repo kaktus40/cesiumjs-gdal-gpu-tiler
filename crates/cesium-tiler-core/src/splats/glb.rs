@@ -1,7 +1,20 @@
 //! Binary glTF 2.0 (`.glb` `mode: 0` `POINTS`) encoder implementing the Khronos
 //! `KHR_gaussian_splatting` extension for CesiumJS and OGC 3D Tiles 1.1.
+//!
+//! Each tile carries the raw `KHR_gaussian_splatting` attributes
+//! (`POSITION`, `COLOR_0`, `SCALE`, `ROTATION`, `OPACITY`, and
+//! `SH_DEGREE_{1..3}` for higher bands) **and**, as the first `bufferView` of
+//! the binary chunk, a gzip-compressed SPZ v3 blob declared through the nested
+//! `KHR_gaussian_splatting_compression_spz_2` primitive extension. CesiumJS
+//! 1.140 only rasterizes Gaussian splats from the SPZ payload (it substitutes
+//! the decoded arrays for `POSITION`/`SCALE`/`ROTATION`/`COLOR_0`/`SH_DEGREE_*`),
+//! while viewers without the extension fall back to rendering the raw
+//! attributes as `POINTS`. The SPZ blob must occupy `bufferView` 0 because
+//! CesiumJS's SPZ loader hardcodes that index; see [`super::spz`] for the
+//! codec and its coordinate invariants.
 
 use super::math::{ecef_to_tile_yup_quat, enu_to_ecef_basis, quat_mul, srgb_to_linear, SH_C0};
+use super::spz::{encode_spz_v3, SpzSplat};
 use anyhow::{bail, Result};
 use serde_json::{json, Map, Value};
 
@@ -26,9 +39,32 @@ pub struct SplatTileRecord {
     pub importance: f32,
 }
 
-/// Encode `splats` into a valid `.glb` payload with `KHR_gaussian_splatting` attributes
-/// (`POSITION`, `COLOR_0` fallback, `SCALE`, `ROTATION`, `OPACITY`, and `SH_DEGREE_*_COEF_*`),
-/// expressed in the tile's ENU-aligned glTF Y-up frame `(east, up, -north)`.
+/// Convert a linear opacity in `[0, 1]` to its SPZ logit domain value.
+///
+/// The value is clamped away from the `0`/`1` poles so the logarithm stays
+/// finite; the SPZ wrapper applies the sigmoid on decode.
+fn opacity_to_logit(opacity: f32) -> f32 {
+    let a = opacity.clamp(1e-4, 1.0 - 1e-4);
+    (a / (1.0 - a)).ln()
+}
+
+/// Encode `splats` into a valid `.glb` payload with `KHR_gaussian_splatting`
+/// attributes (`POSITION`, `COLOR_0`, `SCALE`, `ROTATION`, `OPACITY`, and
+/// `SH_DEGREE_{1..3}_COEF_*` when `sh_degree >= 1`), expressed in the
+/// tile's ENU-aligned glTF Y-up frame `(east, up, -north)`, plus a nested
+/// `KHR_gaussian_splatting_compression_spz_2` extension whose `bufferView`
+/// (index `0`, the first bytes of the binary chunk) holds the SPZ v3 blob
+/// produced by [`super::spz::encode_spz_v3`].
+///
+/// The spec-required degree-0 `SH_DEGREE_0_COEF_0` attribute is deliberately
+/// omitted while the SPZ blob is present: the DC coefficients travel inside
+/// the SPZ `colors` block, and CesiumJS 1.140's SPZ attribute routing
+/// (`processSpz`/`kOe`) misroutes a degree-0 SH attribute decoded from SPZ
+/// (its band-offset table is indexed by `degree - 1`, so degree 0 yields an
+/// undefined offset and NaN colours), which renders the splats invisible
+/// without raising an error. `COLOR_0` remains as the decoded-colour fallback
+/// for viewers without the SPZ extension. This loader workaround is verified
+/// against CesiumJS 1.140 headless captures (see module tests).
 pub fn encode_splats_glb(
     splats: &[SplatTileRecord],
     center_lon: f64,
@@ -48,9 +84,57 @@ pub fn encode_splats_glb(
         _ => 15,
     };
 
-    let mut bin: Vec<u8> = Vec::with_capacity(n * (56 + needed_rest * 12));
-    let mut buffer_views: Vec<Value> = Vec::with_capacity(8 + needed_rest);
-    let mut accessors: Vec<Value> = Vec::with_capacity(8 + needed_rest);
+    // Resolve every splat once into the tile-local glTF Y-up frame; both the
+    // raw attributes and the SPZ blob consume these exact same values.
+    let (east, north, up) = enu_to_ecef_basis(center_lon, center_lat);
+    let q_ecef_to_yup = ecef_to_tile_yup_quat(center_lon, center_lat);
+    let mut positions_local: Vec<[f32; 3]> = Vec::with_capacity(n);
+    let mut rotations_local: Vec<[f32; 4]> = Vec::with_capacity(n);
+    let mut pmin = [f32::INFINITY; 3];
+    let mut pmax = [f32::NEG_INFINITY; 3];
+    for s in splats {
+        let dx = s.ecef[0] - center_ecef[0];
+        let dy = s.ecef[1] - center_ecef[1];
+        let dz = s.ecef[2] - center_ecef[2];
+        let gx = (dx * east[0] + dy * east[1] + dz * east[2]) as f32;
+        let gy = (dx * up[0] + dy * up[1] + dz * up[2]) as f32;
+        let gz = -(dx * north[0] + dy * north[1] + dz * north[2]) as f32;
+        for c in 0..3 {
+            pmin[c] = pmin[c].min([gx, gy, gz][c]);
+            pmax[c] = pmax[c].max([gx, gy, gz][c]);
+        }
+        positions_local.push([gx, gy, gz]);
+        rotations_local.push(quat_mul(q_ecef_to_yup, s.rot_ecef));
+    }
+
+    let spz_splats: Vec<SpzSplat<'_>> = splats
+        .iter()
+        .zip(&positions_local)
+        .zip(&rotations_local)
+        .map(|((s, &position), &rotation)| SpzSplat {
+            position,
+            scale_log: s.scale.map(|v| v.max(1e-9).ln()),
+            rotation,
+            opacity_logit: opacity_to_logit(s.opacity),
+            sh_dc: s.sh_dc,
+            sh_rest: &s.sh_rest,
+        })
+        .collect();
+    let spz_blob = encode_spz_v3(&spz_splats, deg_clamped)?;
+
+    let mut bin: Vec<u8> = Vec::with_capacity(spz_blob.len() + n * (56 + needed_rest * 12));
+    let mut buffer_views: Vec<Value> = Vec::with_capacity(9 + needed_rest);
+    let mut accessors: Vec<Value> = Vec::with_capacity(9 + needed_rest);
+
+    // bufferView 0: the SPZ blob. CesiumJS's SPZ loader reads bufferView 0
+    // directly (ignoring the declared index), so no accessor and no
+    // `target` may precede or reference it here.
+    bin.extend_from_slice(&spz_blob);
+    buffer_views.push(json!({
+        "buffer": 0,
+        "byteOffset": 0,
+        "byteLength": spz_blob.len()
+    }));
 
     let mut push_attr = |bytes: &[u8],
                          comp_type: u32,
@@ -88,31 +172,16 @@ pub fn encode_splats_glb(
     };
 
     // 1. POSITION (VEC3 f32 in tile-local ENU-aligned glTF Y-up: [east, up, -north])
-    let (east, north, up) = enu_to_ecef_basis(center_lon, center_lat);
-    let q_ecef_to_yup = ecef_to_tile_yup_quat(center_lon, center_lat);
     let mut pos_bytes = Vec::with_capacity(n * 12);
-    let mut pmin = [f32::INFINITY; 3];
-    let mut pmax = [f32::NEG_INFINITY; 3];
-    for s in splats {
-        let dx = s.ecef[0] - center_ecef[0];
-        let dy = s.ecef[1] - center_ecef[1];
-        let dz = s.ecef[2] - center_ecef[2];
-        let gx = (dx * east[0] + dy * east[1] + dz * east[2]) as f32;
-        let gy = (dx * up[0] + dy * up[1] + dz * up[2]) as f32;
-        let gz = -(dx * north[0] + dy * north[1] + dz * north[2]) as f32;
-        pmin[0] = pmin[0].min(gx);
-        pmin[1] = pmin[1].min(gy);
-        pmin[2] = pmin[2].min(gz);
-        pmax[0] = pmax[0].max(gx);
-        pmax[1] = pmax[1].max(gy);
-        pmax[2] = pmax[2].max(gz);
-        pos_bytes.extend_from_slice(&gx.to_le_bytes());
-        pos_bytes.extend_from_slice(&gy.to_le_bytes());
-        pos_bytes.extend_from_slice(&gz.to_le_bytes());
+    for p in &positions_local {
+        for &v in p {
+            pos_bytes.extend_from_slice(&v.to_le_bytes());
+        }
     }
     let acc_pos = push_attr(&pos_bytes, 5126, false, "VEC3", Some((pmin, pmax)));
 
-    // 2. COLOR_0 fallback (VEC4 u8 normalized linear, for standard glTF POINTS fallback)
+    // 2. COLOR_0 (VEC4 u8 normalized linear): POINTS-rendering fallback derived
+    //    from the degree-0 (DC) colour.
     let mut col_bytes = Vec::with_capacity(n * 4);
     for s in splats {
         let r = (srgb_to_linear(0.5 + SH_C0 * s.sh_dc[0]) * 255.0).round() as u8;
@@ -134,9 +203,8 @@ pub fn encode_splats_glb(
 
     // 4. KHR_gaussian_splatting:ROTATION (VEC4 f32 unit quaternion [x, y, z, w] in tile-local glTF Y-up)
     let mut rot_bytes = Vec::with_capacity(n * 16);
-    for s in splats {
-        let rot_local = quat_mul(q_ecef_to_yup, s.rot_ecef);
-        for &v in &rot_local {
+    for q in &rotations_local {
+        for &v in q {
             rot_bytes.extend_from_slice(&v.to_le_bytes());
         }
     }
@@ -149,14 +217,11 @@ pub fn encode_splats_glb(
     }
     let acc_op = push_attr(&op_bytes, 5126, false, "SCALAR", None);
 
-    // 6. KHR_gaussian_splatting:SH_DEGREE_0_COEF_0 (VEC3 f32)
-    let mut sh0_bytes = Vec::with_capacity(n * 12);
-    for s in splats {
-        for &v in &s.sh_dc {
-            sh0_bytes.extend_from_slice(&v.to_le_bytes());
-        }
-    }
-    let acc_sh0 = push_attr(&sh0_bytes, 5126, false, "VEC3", None);
+    // 6. The degree-0 (DC) coefficients are carried by the SPZ `colors` block
+    //    (and by the derived `COLOR_0` fallback above); the raw
+    //    `SH_DEGREE_0_COEF_0` attribute is omitted in SPZ mode because
+    //    CesiumJS 1.140 misroutes degree-0 SH decoded from SPZ (see the
+    //    `encode_splats_glb` docs). Higher bands below stay raw attributes.
 
     let mut attrs = Map::new();
     attrs.insert("POSITION".into(), json!(acc_pos));
@@ -164,10 +229,6 @@ pub fn encode_splats_glb(
     attrs.insert("KHR_gaussian_splatting:SCALE".into(), json!(acc_scale));
     attrs.insert("KHR_gaussian_splatting:ROTATION".into(), json!(acc_rot));
     attrs.insert("KHR_gaussian_splatting:OPACITY".into(), json!(acc_op));
-    attrs.insert(
-        "KHR_gaussian_splatting:SH_DEGREE_0_COEF_0".into(),
-        json!(acc_sh0),
-    );
 
     // 7. Higher-order Spherical Harmonics bands SH_DEGREE_{1..=3}_COEF_{m}
     let mut band_start = 0usize;
@@ -197,7 +258,7 @@ pub fn encode_splats_glb(
 
     let json_val = json!({
         "asset": { "version": "2.0", "generator": "cesium-tiler build-splats" },
-        "extensionsUsed": ["KHR_gaussian_splatting"],
+        "extensionsUsed": ["KHR_gaussian_splatting", "KHR_gaussian_splatting_compression_spz_2"],
         "scene": 0,
         "scenes": [{ "nodes": [0] }],
         "nodes": [{ "mesh": 0 }],
@@ -210,7 +271,10 @@ pub fn encode_splats_glb(
                         "kernel": "ellipse",
                         "colorSpace": "srgb_rec709_display",
                         "sortingMethod": "cameraDistance",
-                        "projection": "perspective"
+                        "projection": "perspective",
+                        "extensions": {
+                            "KHR_gaussian_splatting_compression_spz_2": { "bufferView": 0 }
+                        }
                     }
                 }
             }]

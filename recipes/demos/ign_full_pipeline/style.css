@@ -13,4 +13,5 @@ html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
 }
 #toolbar button:hover { background: #3182ce; }
 #toolbar button.off { background: #4a5568; }
+#toolbar button:disabled { background: #2f855a; opacity: 1; cursor: default; }
 #status { margin: 8px 0 0; font-size: 11px; color: #a0aec0; }

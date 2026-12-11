@@ -5,28 +5,30 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>cesium-gpuTiler — Full IGN Demo</title>
   <link rel="stylesheet" href="style.css" />
-  <script src="https://cesium.com/downloads/cesiumjs/releases/1.118/Build/Cesium/Cesium.js"></script>
-  <link href="https://cesium.com/downloads/cesiumjs/releases/1.118/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
-  <!-- cesium-pmtiles (kaktus40): PMTiles providers for CesiumJS -->
-  <script src="https://unpkg.com/cesium-pmtiles@latest/dist/cesium-pmtiles.umd.js"></script>
-  <!-- sql.js: read the .sqlite 3D Tiles archives directly in the browser (mesh, point cloud) -->
-  <script src="https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/sql-wasm.js"></script>
-  <script src="sqlite-tiles.js"></script>
+  <!-- CesiumJS >= 1.135 is required to render the `KHR_gaussian_splatting` tiles produced
+       by `cesium-tiler build-splats` (older releases ignore the extension). -->
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.140/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.140/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
+  <!-- cesium-pmtiles (kaktus40) is imported as an ES module by main.js: v0.4.x only ships
+       ESM bundles (dist/cesium/index.js), there is no `*.umd.js` build anymore.
+       The mesh, point-cloud and splat .sqlite archives are served lazily by serve.py
+       under /api/tileset/<archive> and /api/tile/<archive>/<uri> (no client-side sql.js). -->
 </head>
 <body>
   <div id="cesiumContainer"></div>
   <div id="toolbar">
     <h1>cesium-gpuTiler — Full IGN Demo</h1>
     <div class="row">
-      <button id="btnTerrain">Terrain</button>
+      <button id="btnTerrain" disabled title="Terrain is always active">Terrain (on)</button>
       <button id="btnImagery">Imagery</button>
       <button id="btnBuildings">Buildings</button>
       <button id="btnOsm">OSM Buildings</button>
       <button id="btnMesh">Mesh</button>
       <button id="btnPointcloud">Point Cloud</button>
+      <button id="btnSplats">Splats</button>
     </div>
     <p id="status">Loading layers...</p>
   </div>
-  <script src="main.js"></script>
+  <script type="module" src="main.js"></script>
 </body>
 </html>

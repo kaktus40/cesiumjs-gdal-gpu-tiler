@@ -13,6 +13,10 @@
 //! - `pass2`: Reads spill shards, encodes tiles in parallel, merges per-shard results.
 //! - [`glb`]: Encodes tile payloads as valid binary glTF 2.0 (`.glb` `POINTS` +
 //!   `KHR_gaussian_splatting`) in each tile's ENU-aligned glTF Y-up tangent frame.
+//! - [`spz`]: Packs the same Gaussians into a gzip-compressed SPZ v3 blob
+//!   embedded as the first `bufferView` of the `glb` payload, satisfying
+//!   `KHR_gaussian_splatting_compression_spz_2` (the only path CesiumJS renders
+//!   as true Gaussian splats; raw attributes remain as a POINTS fallback).
 
 pub mod georef;
 pub mod glb;
@@ -22,6 +26,7 @@ pub mod math;
 mod pass2;
 pub mod ply;
 pub mod spill;
+pub mod spz;
 #[cfg(test)]
 mod tests;
 
