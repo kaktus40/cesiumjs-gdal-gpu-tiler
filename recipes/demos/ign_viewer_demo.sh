@@ -4,7 +4,7 @@
 #
 # Usage:
 #   BIN=./target/debug/cesium-tiler VIEWER=./target/debug/cesium-viewer \
-#     bash recipes/ign_viewer_demo.sh [IGN_DEM_PATH] [IGN_ORTHO_PATH]
+#     bash recipes/demos/ign_viewer_demo.sh [IGN_DEM_PATH] [IGN_ORTHO_PATH]
 #
 # If IGN paths are given (or found under ./input/), they are used; otherwise a
 # tiny synthetic DEM + RGB raster is generated so the recipe stays runnable.

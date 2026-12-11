@@ -6,7 +6,7 @@
 # cesium-viewer to display terrain + imagery.
 #
 # Usage:
-#   BIN=... VIEWER=... bash recipes/full_ign_viewer_demo.sh [IGN_DEM] [IGN_ORTHO]
+#   BIN=... VIEWER=... bash recipes/demos/full_ign_viewer_demo.sh [IGN_DEM] [IGN_ORTHO]
 set -euo pipefail
 
 BIN="${BIN:-./target/debug/cesium-tiler}"
