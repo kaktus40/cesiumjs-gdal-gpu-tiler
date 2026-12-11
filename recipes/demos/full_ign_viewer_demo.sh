@@ -14,12 +14,27 @@ VIEWER="${VIEWER:-./target/debug/cesium-viewer}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-DEM_IN="${1:-}"; ORTHO_IN="${2:-}"
+DEM_IN="${1:-}"
+ORTHO_IN="${2:-}"
+# Prefer real IGN LIDAR HD Paris data when present (gives real relief + imagery).
 if [ -z "$DEM_IN" ]; then
-  for c in input/*.tif input/**/*.tif input/*.vrt; do [ -f "$c" ] && { DEM_IN="$c"; break; }; done || true
+  for c in \
+    input/ign_lidar_hd/*mnt*.tif \
+    input/ign_lidar_hd/*mnt*.tif \
+    input/*mnt*.tif \
+    input/*.tif \
+    input/**/*.tif; do
+    [ -f "$c" ] && { DEM_IN="$c"; break; }
+  done || true
 fi
 if [ -z "$ORTHO_IN" ]; then
-  for c in input/*ortho* input/*ORTHO* input/*ortho*.tif; do [ -f "$c" ] && { ORTHO_IN="$c"; break; }; done || true
+  for c in \
+    input/ign_lidar_hd/*ortho*.tif \
+    input/*ortho*.tif \
+    input/*ORTHO*.tif \
+    input/*ortho*; do
+    [ -f "$c" ] && { ORTHO_IN="$c"; break; }
+  done || true
 fi
 
 echo "================ 1. Terrain ================"
