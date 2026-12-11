@@ -20,7 +20,8 @@
 //! Increment **3A** (done): OBJ + MTL parsers with unit tests.
 //! Increment **3B** (done): adaptive octree subdivision by triangle density.
 //! Increment **3C** (done): QEM multi-LOD simplification.
-//! Later increments add atlas baking and the `build-mesh` CLI subcommand.
+//! Increment **3D** (done): MaxRects texture atlas packing and UV remapping.
+//! Later increments add the `build-mesh` CLI subcommand.
 //!
 //! ## Key Design Decisions
 //!
@@ -33,11 +34,13 @@
 //! - **Triangulation**: polygonal faces (`f` with > 3 vertices) are fan-triangulated
 //!   at parse time so downstream code only deals with triangles.
 
+pub mod atlas;
 pub mod io;
 pub mod octree;
 pub mod qem;
 pub mod types;
 
+pub use atlas::{pack_for_mesh, pack_rects, remap_mesh_uvs, AtlasConfig, AtlasLayout, AtlasRect};
 pub use octree::{build_octree, OctreeConfig, OctreeNode};
 pub use qem::{simplify, simplify_lod_levels, QemConfig};
 pub use types::{Material, MeshBounds, MtlMaterial, ObjMesh, ObjTriangle, ObjVertex, TextureRef};

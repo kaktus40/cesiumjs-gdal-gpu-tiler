@@ -361,11 +361,11 @@ What is a **photogrammetric mesh**, and how will [`mesh/`](../crates/cesium-tile
 2. **Parsing (Increment 3A, done):** [`mesh/io.rs`](../crates/cesium-tiler-core/src/mesh/io.rs) reads `.obj`/`.mtl` line by line via [`BufRead`] so memory stays bounded for multi-gigabyte meshes. Vertices, UVs and normals are stored in flat arrays; polygonal faces are fan-triangulated at parse time; material references (`usemtl`) are resolved against the MTL file.
 3. **Spatial subdivision (Increment 3B, done):** an adaptive octree (`mesh/octree.rs`) splits the mesh by triangle density (not a fixed grid), so dense city blocks get deeper subdivision than sparse terrain. Configurable via `OctreeConfig` (`max_triangles_per_node`, `max_depth`, `min_node_size`).
 4. **Multi-LOD simplification (Increment 3C, done):** Fast Quadric Mesh Simplification (QEM) (`mesh/qem.rs`) reduces a tile to a target triangle count using per-vertex quadric error metrics and edge contraction. `simplify_lod_levels()` generates multiple LODs at configurable ratios.
-5. **Texture atlas re-baking (planned, Increment 3D):** per-tile MaxRects bin packing repacks UVs into a single atlas texture per tile, eliminating redundant texture uploads.
+5. **Texture atlas re-baking (Increment 3D, done):** per-tile MaxRects bin packing (`mesh/atlas.rs`) repacks UVs into a single atlas texture per tile, eliminating redundant texture uploads. `pack_rects()` / `pack_for_mesh()` compute the layout; `remap_mesh_uvs()` rewrites mesh UVs. Pixel compositing is left to the caller (no image dependency).
 6. **Emission (planned, Increment 3E):** reuses [`tiles3d/mesh.rs`](../crates/cesium-tiler-core/src/tiles3d/mesh.rs) for `KHR_mesh_quantization`, glTF 2.0 `.glb` output, and `tileset.json` with `refine: "REPLACE"` and per-tile geometric error.
 7. **Geo-referencing:** a WGS84 ECEF transform matrix in `tileset.json` (like Obj2Tiles `--lat/--lon/--alt`), reusing [`splats/georef.rs`](../crates/cesium-tiler-core/src/splats/georef.rs).
 
-**Status:** Increments 3A (OBJ + MTL parser, 14 tests), 3B (adaptive octree, 8 tests), and 3C (QEM simplification, 6 tests) complete. Later increments (3D–3F) are pending.
+**Status:** Increments 3A (OBJ + MTL parser, 14 tests), 3B (adaptive octree, 8 tests), 3C (QEM simplification, 6 tests), and 3D (MaxRects atlas packing + UV remapping, 8 tests) complete. Later increments (3E–3F) are pending.
 
 ---
 
