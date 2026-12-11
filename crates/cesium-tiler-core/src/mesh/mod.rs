@@ -19,8 +19,8 @@
 //!
 //! Increment **3A** (done): OBJ + MTL parsers with unit tests.
 //! Increment **3B** (done): adaptive octree subdivision by triangle density.
-//! Later increments add QEM simplification, atlas baking, and the `build-mesh`
-//! CLI subcommand.
+//! Increment **3C** (done): QEM multi-LOD simplification.
+//! Later increments add atlas baking and the `build-mesh` CLI subcommand.
 //!
 //! ## Key Design Decisions
 //!
@@ -35,9 +35,11 @@
 
 pub mod io;
 pub mod octree;
+pub mod qem;
 pub mod types;
 
 pub use octree::{build_octree, OctreeConfig, OctreeNode};
+pub use qem::{simplify, simplify_lod_levels, QemConfig};
 pub use types::{Material, MeshBounds, MtlMaterial, ObjMesh, ObjTriangle, ObjVertex, TextureRef};
 
 #[cfg(test)]

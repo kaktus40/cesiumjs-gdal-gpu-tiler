@@ -3,7 +3,7 @@
 //! Unit tests covering the OBJ/MTL parsers (Increment 3A).
 
 use super::io::{parse_mtl, parse_obj};
-use super::types::{ObjMesh, ObjTriangle, ObjVertex};
+use super::types::{MtlMaterial, ObjMesh, ObjTriangle, ObjVertex};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -348,4 +348,86 @@ fn octree_bounds_cover_mesh() {
     let mb = mesh.bounds().unwrap();
     assert!(root.bounds.min[0] <= mb.min[0] + 1e-6);
     assert!(root.bounds.max[0] >= mb.max[0] - 1e-6);
+}
+
+// ---------------------------------------------------------------------------
+// QEM tests (Increment 3C)
+// ---------------------------------------------------------------------------
+
+use super::qem::{simplify, simplify_lod_levels, QemConfig};
+
+#[test]
+fn qem_reduces_triangle_count() {
+    let mesh = make_grid_mesh(4, 4); // 32 triangles
+    let cfg = QemConfig {
+        target_triangles: 8,
+    };
+    let simplified = simplify(&mesh, &cfg);
+    assert!(
+        simplified.triangle_count() <= 8 + 4, // allow some slack
+        "got {} triangles, expected ~8",
+        simplified.triangle_count()
+    );
+    assert!(simplified.triangle_count() < mesh.triangle_count());
+}
+
+#[test]
+fn qem_noop_if_already_small() {
+    let mesh = make_grid_mesh(1, 1); // 2 triangles
+    let cfg = QemConfig {
+        target_triangles: 100,
+    };
+    let simplified = simplify(&mesh, &cfg);
+    assert_eq!(simplified.triangle_count(), mesh.triangle_count());
+}
+
+#[test]
+fn qem_preserves_vertex_count_positive() {
+    let mesh = make_grid_mesh(3, 3);
+    let cfg = QemConfig {
+        target_triangles: 4,
+    };
+    let simplified = simplify(&mesh, &cfg);
+    assert!(!simplified.vertices.is_empty());
+    assert!(!simplified.triangles.is_empty());
+}
+
+#[test]
+fn qem_lod_levels_decreasing() {
+    let mesh = make_grid_mesh(4, 4);
+    let levels = simplify_lod_levels(&mesh, &[1.0, 0.5, 0.25]);
+    assert_eq!(levels.len(), 3);
+    // First level is the original.
+    assert_eq!(levels[0].triangle_count(), mesh.triangle_count());
+    // Subsequent levels have fewer or equal triangles.
+    assert!(levels[1].triangle_count() <= levels[0].triangle_count());
+    assert!(levels[2].triangle_count() <= levels[1].triangle_count());
+}
+
+#[test]
+fn qem_empty_mesh() {
+    let mesh = ObjMesh::default();
+    let cfg = QemConfig {
+        target_triangles: 4,
+    };
+    let simplified = simplify(&mesh, &cfg);
+    assert_eq!(simplified.triangle_count(), 0);
+}
+
+#[test]
+fn qem_materials_preserved() {
+    // Build a mesh with a material.
+    let mut mesh = make_grid_mesh(2, 2);
+    mesh.materials.push(MtlMaterial {
+        name: "mat0".to_string(),
+        ..Default::default()
+    });
+    for t in &mut mesh.triangles {
+        t.material = 0;
+    }
+    let cfg = QemConfig {
+        target_triangles: 2,
+    };
+    let simplified = simplify(&mesh, &cfg);
+    assert!(!simplified.materials.is_empty());
 }
