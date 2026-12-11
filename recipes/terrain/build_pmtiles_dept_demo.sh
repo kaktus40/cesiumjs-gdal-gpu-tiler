@@ -57,15 +57,15 @@ TERRAIN_MAX_ERROR="${TERRAIN_MAX_ERROR:-1.0}"
 #   REUSE_BUILTINS=1 ./recipes/terrain/build_pmtiles_dept_demo.sh
 # The existing SQLite pyramids under work/pmtiles_demo/<ZONE>/ must be complete.
 REUSE_BUILTINS="${REUSE_BUILTINS:-0}"
-BUILDINGS_MODE="${BUILDINGS_MODE:-style}"
+BUILDINGS_MODE="${BUILDINGS_MODE:-all}"
 BUILDINGS_COMPRESSION="${BUILDINGS_COMPRESSION:-meshopt}"
 # Style-only leaf zoom. z18 keeps each tile small enough for Cesium's runtime ortho draping
 # (few ortho tiles intersected per 3D tile) while staying comfortably under GitHub quotas:
 # the whole Paris demo (terrain 18 + imagery 18 + buildings 18) measures ~725 MiB.
 BUILDINGS_STYLE_ZOOM="${BUILDINGS_STYLE_ZOOM:-18}"
-BUILDINGS_FINE_ZOOM="${BUILDINGS_FINE_ZOOM:-17}"
+BUILDINGS_FINE_ZOOM="${BUILDINGS_FINE_ZOOM:-18}"
 BUILDINGS_FINE_LODS="${BUILDINGS_FINE_LODS:-2}"
-BUILDINGS_DRAPE_ZOOM="${BUILDINGS_DRAPE_ZOOM:-16}"
+BUILDINGS_DRAPE_ZOOM="${BUILDINGS_DRAPE_ZOOM:-18}"
 BUILDINGS_DRAPE_LODS="${BUILDINGS_DRAPE_LODS:-2}"
 # Root tileset children required for stable orthophoto draping: the builder evaluates
 # the department extent and raises leaf_zoom (never lowers it) until this target is met.
@@ -74,8 +74,8 @@ BUILDINGS_MIN_ROOT_CHILDREN="${BUILDINGS_MIN_ROOT_CHILDREN:-200}"
 #   2048 px -> 1.89 GB SQLite | 1024 px -> 1.27 GB | 512 px -> 0.80 GB
 # 15 cm BD ORTHO natively resolves ~667 px on a z17 tile, so 512 keeps a good
 # quality/size balance; raise to 1024 for sharper roofs and larger archives.
-DRAPE_MAX_SIZE="${DRAPE_MAX_SIZE:-512}"
-DRAPE_QUALITY="${DRAPE_QUALITY:-72}"
+DRAPE_MAX_SIZE="${DRAPE_MAX_SIZE:-1024}"
+DRAPE_QUALITY="${DRAPE_QUALITY:-80}"
 
 # Auto-detect KTX2 draping support (EXT_texture_basisu)
 # KTX2 keeps textures compressed in GPU VRAM (4-8× smaller than JPEG/WebP)
