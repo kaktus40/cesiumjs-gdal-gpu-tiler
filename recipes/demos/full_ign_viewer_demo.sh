@@ -41,8 +41,14 @@ p=sys.argv[1]
 ds=gdal.GetDriverByName('GTiff').Create(p,256,256,3,gdal.GDT_Byte)
 ds.SetGeoTransform((2.30,(2.40-2.30)/256,0,48.90,0,-(48.90-48.80)/256))
 srs=osr.SpatialReference(); srs.ImportFromEPSG(4326); ds.SetProjection(srs.ExportToWkt())
+import math
 for b in range(1,4):
-    ds.GetRasterBand(b).WriteRaster(0,0,256,256, bytes([(i*b*7)%256 for i in range(256*256)]))
+    buf=bytearray()
+    for y in range(256):
+        for x in range(256):
+            v=int(128+127*math.sin(x/12.0)*math.cos(y/12.0))
+            buf.append((v*(b*50+20))%256)
+    ds.GetRasterBand(b).WriteRaster(0,0,256,256, bytes(buf))
 ds.FlushCache()
 PY
 fi
@@ -52,10 +58,11 @@ echo "================ 3. 3D Tiles ================"
 python3 - "$TMP/buildings.geojson" <<'PY'
 import json,sys
 feats=[]
-for i in range(5):
-    x=2.32+i*0.01; y=48.83
-    feats.append({"type":"Feature","properties":{"height":10.0+i*5.0},"geometry":
-      {"type":"Polygon","coordinates":[[[x,y],[x+0.001,y],[x+0.001,y+0.001],[x,y+0.001],[x,y]]]}})
+for i in range(12):
+    x=2.31+i*0.008; y=48.82+(i%4)*0.008
+    h=15.0+(i*7)%40
+    feats.append({"type":"Feature","properties":{"height":h,"name":"B%d"%i},"geometry":
+      {"type":"Polygon","coordinates":[[[x,y],[x+0.003,y],[x+0.003,y+0.003],[x,y+0.003],[x,y]]]}})
 json.dump({"type":"FeatureCollection","features":feats}, open(sys.argv[1],'w'))
 PY
 "$BIN" build3dtiles -i "$TMP/buildings.geojson" -o "$TMP/tiles3d" --leaf-zoom 14 --lod-levels 1 --no-gzip --compression quantize 2>&1 | tail -2
@@ -92,26 +99,25 @@ cat > "$TMP/mesh.mtl" <<'EOF'
 newmtl mat0
 Kd 1.0 1.0 1.0
 EOF
-cat > "$TMP/mesh.obj" <<'EOF'
-mtllib mesh.mtl
-usemtl mat0
-v 0 0 0
-v 10 0 0
-v 0 10 0
-v 10 10 0
-v 0 0 5
-v 10 0 5
-v 0 10 5
-v 10 10 5
-vt 0 0
-vt 1 0
-vt 0 1
-vt 1 1
-f 1/1 2/2 3/3
-f 2/2 4/4 3/3
-f 5/1 6/2 7/3
-f 6/2 8/4 7/3
-EOF
+python3 - "$TMP/mesh.obj" <<'PY'
+import math,sys
+out=open(sys.argv[1],'w')
+out.write('mtllib mesh.mtl\nusemtl mat0\n')
+N=8
+vs=[]
+for iy in range(N+1):
+    for ix in range(N+1):
+        x=ix*0.5; y=iy*0.5
+        z=2.0*math.sin(x*0.6)*math.cos(y*0.6)+0.5*math.sin((x+y)*1.3)
+        vs.append((x,y,z))
+        out.write('v %.4f %.4f %.4f\n'%(x,y,z))
+for i in range(1,N+1):
+    for j in range(1,N+1):
+        a=(i-1)*(N+1)+(j-1)+1; b=(i-1)*(N+1)+j+1; c=i*(N+1)+(j-1)+1; d=i*(N+1)+j+1
+        out.write('f %d %d %d\n'%(a,b,c))
+        out.write('f %d %d %d\n'%(b,d,c))
+out.close()
+PY
 "$BIN" build-mesh -i "$TMP/mesh.obj" -o "$TMP/mesh.sqlite" --format sqlite \
   --max-tris-per-node 4 --qem-ratio 0.5 --origin 2.35,48.85,100 --up-axis y \
   --atlas --compression meshopt 2>&1 | tail -2
@@ -150,4 +156,10 @@ echo "mesh gltf:$TMP/mesh_gltf"
 echo
 echo "================ Viewer ================"
 echo "Open http://127.0.0.1:8080/ in your browser. Ctrl-C to stop."
-"$VIEWER" "$TMP/terrain.sqlite" --imagery "$TMP/imagery.sqlite" --port 8080
+"$VIEWER" "$TMP/terrain.sqlite" \
+  --imagery "$TMP/imagery.sqlite" \
+  --tiles3d "buildings=$TMP/tiles3d" \
+  --tiles3d "mesh_obj=$TMP/mesh.sqlite" \
+  --tiles3d "mesh_gltf=$TMP/mesh_gltf" \
+  --tiles3d "splats=$TMP/splats.sqlite" \
+  --port 8080
