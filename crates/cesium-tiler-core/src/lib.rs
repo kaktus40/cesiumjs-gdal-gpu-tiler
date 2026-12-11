@@ -26,6 +26,7 @@
 //!   `SqliteTileReader`, ...).
 //! - **Terrain pipeline**: [`pyramid`], [`quantized_mesh`], [`rtin_cpu`], [`gpu`], [`watermask_vec`], [`merge`].
 //! - **3D Tiles pipeline**: [`tiles3d`].
+//! - **Photogrammetric Mesh pipeline**: [`mesh`] (Phase 3 `build-mesh`: OBJ/MTL parsing, octree tiling, QEM LODs).
 //! - **Orthoimagery pipeline**: [`imagery`], [`nvjpeg2k`].
 //! - **Vector & Mobile Maps**: [`vector_pyramid`], [`mvt`], [`mapsforge`], [`osm_pbf`].
 //! - **Geodesy & Tiling**: [`tiling`], [`ellipsoid`], [`geoid`].
@@ -42,6 +43,7 @@ pub mod imagery;
 mod imagery_checkpoint;
 pub mod mapsforge;
 pub mod merge;
+pub mod mesh;
 pub mod meshopt_codec;
 pub mod mvt;
 pub mod nvjpeg2k;

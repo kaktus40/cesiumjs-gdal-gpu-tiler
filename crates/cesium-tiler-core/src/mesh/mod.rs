@@ -1,0 +1,41 @@
+//! # Photogrammetric Mesh Pipeline (`mesh`)
+//!
+//! This module implements the **Phase 3** `build-mesh` pipeline: tiling large
+//! photogrammetric meshes (`.obj` + `.mtl` + textures, or `.glb`/`.gltf`) into
+//! an OGC 3D Tiles 1.1 pyramid.
+//!
+//! ## Beginner's Mental Model
+//!
+//! A photogrammetric mesh is a single huge textured 3D model produced by
+//! software such as OpenDroneMap, RealityCapture or Meshroom from drone photos.
+//! It is too large to load in a browser at once. This pipeline:
+//! 1. **Parses** the mesh (vertices, UVs, normals, faces, materials) — [`io`].
+//! 2. **Subdivides** it spatially into an octree of tiles (planned).
+//! 3. **Simplifies** each tile with QEM to produce LOD levels (planned).
+//! 4. **Re-bakes** textures into per-tile atlases (planned).
+//! 5. **Emits** quantized `.glb` 3D Tiles 1.1 (reuses [`crate::tiles3d`]).
+//!
+//! ## Current Status
+//!
+//! Increment **3A** (this commit): OBJ + MTL parsers with unit tests.
+//! Later increments add octree subdivision, QEM simplification, atlas baking,
+//! and the `build-mesh` CLI subcommand.
+//!
+//! ## Key Design Decisions
+//!
+//! - **Streaming-friendly parsing**: OBJ/MTL are line-oriented text formats; we
+//!   parse them line by line without loading the whole file into a single
+//!   string, keeping memory bounded for multi-gigabyte meshes.
+//! - **Zero-copy where possible**: vertex/UV/normal arrays are stored as flat
+//!   `Vec` of POD structs; face indices are converted from 1-based (OBJ) to
+//!   0-based (Rust) at parse time.
+//! - **Triangulation**: polygonal faces (`f` with > 3 vertices) are fan-triangulated
+//!   at parse time so downstream code only deals with triangles.
+
+pub mod io;
+pub mod types;
+
+pub use types::{Material, MeshBounds, MtlMaterial, ObjMesh, ObjTriangle, ObjVertex, TextureRef};
+
+#[cfg(test)]
+mod tests;
