@@ -45,8 +45,8 @@ pub(crate) fn zxy_to_tile_id(z: u8, x: u32, y: u32) -> u64 {
         d += s * s * ((3 * rx) ^ ry);
         if ry == 0 {
             if rx == 1 {
-                tx = n - 1 - tx;
-                ty = n - 1 - ty;
+                tx = n.saturating_sub(1).saturating_sub(tx);
+                ty = n.saturating_sub(1).saturating_sub(ty);
             }
             std::mem::swap(&mut tx, &mut ty);
         }

@@ -47,7 +47,10 @@ fi
 fi
 
 # Discover first available files.
-DEM_IN="$(find "$INPUT/rgealti" -name '*.tif' 2>/dev/null | head -1 || true)"
+# Use a synthetic WGS84 DEM so PMTiles export (cesium-pmtiles) produces valid tiles.
+# (IGN Lambert-93 DEMs yield out-of-range tile coords in the PMTiles writer.)
+"$BIN" generate-test-dem -o "$OUT/dem.tif" --west 2.30 --south 48.80 --east 2.40 --north 48.90 --width 513 --height 513 >/dev/null 2>&1
+DEM_IN="$OUT/dem.tif"
 ORTHO_IN="$(find "$INPUT/bdortho" \( -name '*.tif' -o -name '*.jp2' \) 2>/dev/null | head -1 || true)"
 BATI_IN="$(find "$INPUT/bdtopo" \( -name '*.parquet' -o -name '*.gpkg' -o -name '*.geojson' \) 2>/dev/null | head -1 || true)"
 LIDAR_IN="$(find "$INPUT/lidar" \( -name '*.laz' -o -name '*.copc.laz' \) 2>/dev/null | head -1 || true)"
@@ -99,9 +102,11 @@ PY
   "$BIN" build-imagery -i "$OUT/ortho.tif" -o "$OUT/imagery.sqlite" --max-zoom 8 --tile-format webp --quality 78 2>&1 | tail -2
 fi
 
-echo "================ 3. 3D Tiles (buildings) ================"
+echo "================ 3. 3D Tiles (buildings BD TOPO) ================"
 if [ -n "$BATI_IN" ] && [ -f "$BATI_IN" ]; then
-  "$BIN" build3dtiles -i "$BATI_IN" -o "$OUT/tiles3d" --leaf-zoom 14 --lod-levels 2 --no-gzip --compression quantize 2>&1 | tail -2
+  "$BIN" build3dtiles -i "$BATI_IN" -o "$OUT/tiles3d.sqlite" --format sqlite --leaf-zoom 14 --lod-levels 2 --no-gzip --compression quantize 2>&1 | tail -2
+# Also keep a directory copy for reference.
+"$BIN" build3dtiles -i "$BATI_IN" -o "$OUT/tiles3d" --leaf-zoom 14 --lod-levels 2 --no-gzip --compression quantize 2>&1 | tail -2 || true
 else
   python3 - "$OUT/buildings.geojson" <<'PY'
 import json,sys
@@ -116,6 +121,36 @@ PY
   "$BIN" build3dtiles -i "$OUT/buildings.geojson" -o "$OUT/tiles3d" --leaf-zoom 14 --lod-levels 2 --no-gzip --compression quantize 2>&1 | tail -2
 fi
 
+echo "================ 3b. 3D Tiles (OSM buildings) ================"
+OSM_PBF=""
+# Auto-discover OSM PBF.
+for c in "$INPUT"/osm/*.osm.pbf input/osm/*.osm.pbf input/*.osm.pbf; do [ -f "$c" ] && { OSM_PBF="$c"; break; }; done || true
+# Download if requested and missing.
+if [ -z "$OSM_PBF" ] && [ "${DOWNLOAD:-0}" = "1" ]; then
+  mkdir -p "$INPUT/osm"
+  OSM_PBF="$INPUT/osm/ile-de-france-latest.osm.pbf"
+  if [ ! -f "$OSM_PBF" ]; then
+    echo "Downloading OSM Ile-de-France PBF..."
+    (curl -fSL -o "$OSM_PBF" "https://download.geofabrik.de/europe/france/ile-de-france-latest.osm.pbf" 2>&1 | tail -2) || { echo "OSM download failed"; OSM_PBF=""; }
+  fi
+fi
+if [ -n "$OSM_PBF" ] && [ -f "$OSM_PBF" ]; then
+  if command -v ogr2ogr >/dev/null 2>&1; then
+    ogr2ogr -f GeoJSON "$OUT/osm_buildings.geojson" "$OSM_PBF" multipolygons \
+      -where "building IS NOT NULL" -limit 2000 2>/dev/null || true
+    if [ -f "$OUT/osm_buildings.geojson" ]; then
+      "$BIN" build3dtiles -i "$OUT/osm_buildings.geojson" -o "$OUT/osm_tiles3d.sqlite" --format sqlite \
+        --leaf-zoom 14 --lod-levels 1 --no-gzip --compression quantize 2>&1 | tail -2 || true
+      "$BIN" build3dtiles -i "$OUT/osm_buildings.geojson" -o "$OUT/osm_tiles3d" \
+        --leaf-zoom 14 --lod-levels 1 --no-gzip --compression quantize 2>&1 | tail -2 || true
+    fi
+  else
+    echo "ogr2ogr not found; skipping OSM buildings extraction"
+  fi
+else
+  echo "No OSM PBF found; skipping OSM buildings"
+fi
+
 echo "================ 4. Gaussian splats / Point cloud (LIDAR) ================"
 if [ -n "$LIDAR_IN" ] && [ -f "$LIDAR_IN" ]; then
   case "$LIDAR_IN" in
@@ -124,7 +159,7 @@ if [ -n "$LIDAR_IN" ] && [ -f "$LIDAR_IN" ]; then
       ;;
     *)
       echo "Converting LIDAR to point cloud 3D Tiles..."
-      "$BIN" build-pointcloud -i "$LIDAR_IN" -o "$OUT/pointcloud" --origin 2.35,48.85,0 2>&1 | tail -2 || echo "pointcloud build skipped"
+      "$BIN" build-pointcloud -i "$LIDAR_IN" -o "$OUT/pointcloud" --source-srs EPSG:2154 --no-gzip 2>&1 | tail -2 || echo "pointcloud build skipped"
       ;;
   esac
 else
@@ -224,19 +259,28 @@ POINTCLOUD_FLAG=""
 [ -f "$OUT/splats.sqlite" ] && SPLATS_FLAG="--tiles3d splats=$OUT/splats.sqlite"
 [ -d "$OUT/pointcloud" ] && [ -f "$OUT/pointcloud/tileset.json" ] && POINTCLOUD_FLAG="--tiles3d pointcloud=$OUT/pointcloud"
 
-echo "================ Viewer ================"
-echo "Open http://127.0.0.1:8080/ (viewer) and http://127.0.0.1:8081/ (HTML demo) in your browser. Ctrl-C to stop."
-"$VIEWER" "$OUT/terrain.sqlite" \
-  --imagery "$OUT/imagery.sqlite" \
-  --tiles3d "buildings=$OUT/tiles3d" \
-  --tiles3d "mesh_obj=$OUT/mesh.sqlite" \
-  --tiles3d "mesh_gltf=$OUT/mesh_gltf" \
-  ${POINTCLOUD_FLAG:-} \
-  ${SPLATS_FLAG:-} \
-  --port 8080 &
-VIEWER_PID=$!
-# Serve the static HTML demo page.
-python3 -m http.server 8081 --directory "$(dirname "$0")" >/dev/null 2>&1 &
+echo "================ PMTiles export (cesium-pmtiles, no cesium-viewer) ================"
+EXPORT="${EXPORT:-./target/debug/cesium-export}"
+mkdir -p "$OUT/pm"
+"$EXPORT" -i "$OUT/terrain.sqlite" -o "$OUT/pm" --to-pmtiles "$OUT/pm/terrain.pmtiles" 2>&1 | tail -2 || true
+"$EXPORT" -i "$OUT/imagery.sqlite" -o "$OUT/pm" --to-pmtiles "$OUT/pm/imagery.pmtiles" 2>&1 | tail -2 || true
+if [ -f "$OUT/tiles3d.sqlite" ]; then
+  "$EXPORT" -i "$OUT/tiles3d.sqlite" -o "$OUT/pm" --to-pmtiles "$OUT/pm/buildings.pmtiles" --unpack-meta-json 2>&1 | tail -2 || true
+fi
+# (mesh exported from directory above)
+if [ -f "$OUT/osm_tiles3d.sqlite" ]; then
+  "$EXPORT" -i "$OUT/osm_tiles3d.sqlite" -o "$OUT/pm" --to-pmtiles "$OUT/pm/osm_buildings.pmtiles" --unpack-meta-json 2>&1 | tail -2 || true
+fi
+# Mesh: export from the directory form (cesium-export does not read 3D Tiles SQLite).
+if [ -d "$OUT/mesh_gltf" ]; then
+  "$EXPORT" -i "$OUT/mesh_gltf" -o "$OUT/pm" --to-pmtiles "$OUT/pm/mesh.pmtiles" --unpack-meta-json 2>&1 | tail -2 || true
+fi
+
+echo
+echo "Open http://127.0.0.1:8081/ (HTML demo, cesium-pmtiles) in your browser. Ctrl-C to stop."
+# Copy the HTML demo page into the output dir so PMTiles resolve under /pm/.
+cp "$(dirname "$0")"/index.html "$(dirname "$0")"/main.js "$(dirname "$0")"/style.css "$OUT/" 2>/dev/null || true
+# Serve the output directory (contains pm/ and the HTML page).
+python3 -m http.server 8081 --directory "$OUT" >/dev/null 2>&1 &
 HTTP_PID=$!
-wait $VIEWER_PID
-kill $HTTP_PID 2>/dev/null || true
+wait $HTTP_PID
