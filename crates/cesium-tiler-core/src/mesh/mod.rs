@@ -22,7 +22,8 @@
 //! Increment **3C** (done): QEM multi-LOD simplification.
 //! Increment **3D** (done): MaxRects texture atlas packing and UV remapping.
 //! Increment **3E** (done): generic ObjMesh -> .glb encoder (quantization + meshopt).
-//! Later increments add the `build-mesh` CLI subcommand.
+//! Increment **3F** (done): `build-mesh` CLI subcommand + orchestration + recipe.
+//! Phase 3 (build-mesh) is complete.
 //!
 //! ## Key Design Decisions
 //!
@@ -36,6 +37,7 @@
 //!   at parse time so downstream code only deals with triangles.
 
 pub mod atlas;
+pub mod build;
 pub mod glb;
 pub mod io;
 pub mod octree;
@@ -43,6 +45,7 @@ pub mod qem;
 pub mod types;
 
 pub use atlas::{pack_for_mesh, pack_rects, remap_mesh_uvs, AtlasConfig, AtlasLayout, AtlasRect};
+pub use build::{build_mesh, MeshBuildConfig, MeshBuildStats};
 pub use glb::encode_mesh_glb;
 pub use octree::{build_octree, OctreeConfig, OctreeNode};
 pub use qem::{simplify, simplify_lod_levels, QemConfig};

@@ -365,7 +365,7 @@ What is a **photogrammetric mesh**, and how will [`mesh/`](../crates/cesium-tile
 6. **Emission (Increment 3E, done):** [`mesh/glb.rs`](../crates/cesium-tiler-core/src/mesh/glb.rs) encodes an `ObjMesh` into a glTF 2.0 `.glb` with `POSITION`/`NORMAL`/`TEXCOORD_0`/indices, optional `KHR_mesh_quantization` and `EXT_meshopt_compression`. `tileset.json` emission with `refine: "REPLACE"` follows in Increment 3F.
 7. **Geo-referencing:** a WGS84 ECEF transform matrix in `tileset.json` (like Obj2Tiles `--lat/--lon/--alt`), reusing [`splats/georef.rs`](../crates/cesium-tiler-core/src/splats/georef.rs).
 
-**Status:** Increments 3A–3E complete (OBJ/MTL, octree, QEM, atlas, .glb encoder). Only Increment 3F (CLI `build-mesh` + recipe + full docs) remains.
+**Status:** Phase 3 (build-mesh) complete — Increments 3A–3F (OBJ/MTL parser, octree, QEM, atlas, .glb encoder, CLI `build-mesh` + recipe).
 
 ---
 

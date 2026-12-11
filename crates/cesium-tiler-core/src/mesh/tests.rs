@@ -431,3 +431,119 @@ fn qem_materials_preserved() {
     let simplified = simplify(&mesh, &cfg);
     assert!(!simplified.materials.is_empty());
 }
+
+#[test]
+fn glb_encode_nonempty() {
+    use crate::mesh::glb::encode_mesh_glb;
+    use crate::mesh::types::{ObjMesh, ObjTriangle, ObjUv, ObjVertex};
+    use crate::meshopt_codec::MeshCompression;
+    let mut m = ObjMesh::default();
+    m.vertices.push(ObjVertex {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    });
+    m.vertices.push(ObjVertex {
+        x: 1.0,
+        y: 0.0,
+        z: 0.0,
+    });
+    m.vertices.push(ObjVertex {
+        x: 0.0,
+        y: 1.0,
+        z: 0.0,
+    });
+    m.uvs.push(ObjUv { u: 0.0, v: 0.0 });
+    m.uvs.push(ObjUv { u: 1.0, v: 0.0 });
+    m.uvs.push(ObjUv { u: 0.0, v: 1.0 });
+    m.triangles.push(ObjTriangle {
+        v: [0, 1, 2],
+        vt: [0, 1, 2],
+        vn: [-1, -1, -1],
+        material: -1,
+    });
+    let glb = encode_mesh_glb(&m, MeshCompression::None).unwrap();
+    assert_eq!(&glb[0..4], b"glTF");
+    assert!(glb.len() > 12);
+}
+
+#[test]
+fn glb_encode_quantized() {
+    use crate::mesh::glb::encode_mesh_glb;
+    use crate::mesh::types::{ObjMesh, ObjTriangle, ObjUv, ObjVertex};
+    use crate::meshopt_codec::MeshCompression;
+    let mut m = ObjMesh::default();
+    m.vertices.push(ObjVertex {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    });
+    m.vertices.push(ObjVertex {
+        x: 1.0,
+        y: 0.0,
+        z: 0.0,
+    });
+    m.vertices.push(ObjVertex {
+        x: 0.0,
+        y: 1.0,
+        z: 0.0,
+    });
+    m.uvs.push(ObjUv { u: 0.0, v: 0.0 });
+    m.uvs.push(ObjUv { u: 1.0, v: 0.0 });
+    m.uvs.push(ObjUv { u: 0.0, v: 1.0 });
+    m.triangles.push(ObjTriangle {
+        v: [0, 1, 2],
+        vt: [0, 1, 2],
+        vn: [-1, -1, -1],
+        material: -1,
+    });
+    let glb = encode_mesh_glb(&m, MeshCompression::Quantize).unwrap();
+    assert_eq!(&glb[0..4], b"glTF");
+    let s = String::from_utf8_lossy(&glb);
+    assert!(s.contains("KHR_mesh_quantization"));
+}
+
+#[test]
+fn glb_encode_meshopt() {
+    use crate::mesh::glb::encode_mesh_glb;
+    use crate::mesh::types::{ObjMesh, ObjTriangle, ObjUv, ObjVertex};
+    use crate::meshopt_codec::MeshCompression;
+    let mut m = ObjMesh::default();
+    m.vertices.push(ObjVertex {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    });
+    m.vertices.push(ObjVertex {
+        x: 1.0,
+        y: 0.0,
+        z: 0.0,
+    });
+    m.vertices.push(ObjVertex {
+        x: 0.0,
+        y: 1.0,
+        z: 0.0,
+    });
+    m.uvs.push(ObjUv { u: 0.0, v: 0.0 });
+    m.uvs.push(ObjUv { u: 1.0, v: 0.0 });
+    m.uvs.push(ObjUv { u: 0.0, v: 1.0 });
+    m.triangles.push(ObjTriangle {
+        v: [0, 1, 2],
+        vt: [0, 1, 2],
+        vn: [-1, -1, -1],
+        material: -1,
+    });
+    let glb = encode_mesh_glb(&m, MeshCompression::Meshopt).unwrap();
+    assert_eq!(&glb[0..4], b"glTF");
+    let s = String::from_utf8_lossy(&glb);
+    assert!(s.contains("EXT_meshopt_compression"));
+}
+
+#[test]
+fn glb_empty_mesh_errors() {
+    use crate::mesh::glb::encode_mesh_glb;
+    use crate::mesh::types::ObjMesh;
+    use crate::meshopt_codec::MeshCompression;
+    let m = ObjMesh::default();
+    assert!(encode_mesh_glb(&m, MeshCompression::None).is_err());
+}

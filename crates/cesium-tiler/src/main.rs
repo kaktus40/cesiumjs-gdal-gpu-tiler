@@ -675,6 +675,30 @@ enum Commands {
         #[arg(long)]
         workers: Option<usize>,
     },
+    /// Build an OGC 3D Tiles 1.1 pyramid from a photogrammetric mesh (.obj + .mtl + textures).
+    BuildMesh {
+        /// Input .obj file (with optional .mtl referenced via mtllib)
+        #[arg(short, long, required = true)]
+        input: PathBuf,
+        /// Output directory
+        #[arg(short, long, default_value = "./output/mesh")]
+        output: PathBuf,
+        /// Maximum triangles per octree leaf (default: 5000)
+        #[arg(long, default_value_t = 5000)]
+        max_tris_per_node: usize,
+        /// Maximum octree depth (default: 8)
+        #[arg(long, default_value_t = 8)]
+        max_depth: u32,
+        /// Minimum node size in meters (default: 1.0)
+        #[arg(long, default_value_t = 1.0)]
+        min_node_size: f32,
+        /// Geometry compression mode: none, quantize (default), or meshopt
+        #[arg(long, value_enum, default_value = "quantize")]
+        compression: CliMeshCompression,
+        /// Enable gzip compression on .glb files
+        #[arg(long, default_value_t = false)]
+        gzip: bool,
+    },
     /// Repair low-zoom (z <= 5) root tiles in an existing terrain SQLite archive for CesiumJS 3D mode.
     RepairRoots {
         /// Path to a terrain .sqlite/.mbtiles archive
@@ -1008,6 +1032,45 @@ fn main() -> Result<()> {
                 stats.tiles_written,
                 stats.min_zoom,
                 stats.max_zoom,
+                stats.total_bytes as f64 / (1024.0 * 1024.0),
+                output.display()
+            );
+        }
+        Commands::BuildMesh {
+            input,
+            output,
+            max_tris_per_node,
+            max_depth,
+            min_node_size,
+            compression,
+            gzip,
+        } => {
+            let mesh = cesium_tiler_core::mesh::io::parse_obj(&input)
+                .map_err(|e| anyhow!("Failed to parse OBJ: {e}"))?;
+            let eff_compression = match compression {
+                CliMeshCompression::None => cesium_tiler_core::MeshCompression::None,
+                CliMeshCompression::Quantize => cesium_tiler_core::MeshCompression::Quantize,
+                CliMeshCompression::Meshopt => cesium_tiler_core::MeshCompression::Meshopt,
+            };
+            let cfg = cesium_tiler_core::mesh::MeshBuildConfig {
+                mesh,
+                output: output.clone(),
+                octree: cesium_tiler_core::mesh::OctreeConfig {
+                    max_triangles_per_node: max_tris_per_node,
+                    max_depth,
+                    min_node_size,
+                },
+                compression: eff_compression,
+                gzip,
+                qem_ratio: None,
+            };
+            let stats = cesium_tiler_core::mesh::build_mesh(&cfg)?;
+            println!(
+                "Mesh 3D Tiles 1.1 complete in {:.2}s: {} leaves, {} nodes (max depth {}), {:.2} MiB -> '{}'",
+                stats.elapsed_secs,
+                stats.leaves_written,
+                stats.node_count,
+                stats.max_depth,
                 stats.total_bytes as f64 / (1024.0 * 1024.0),
                 output.display()
             );

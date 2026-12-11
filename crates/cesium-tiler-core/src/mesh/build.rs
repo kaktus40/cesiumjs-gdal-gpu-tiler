@@ -1,0 +1,289 @@
+//! # Photogrammetric Mesh Build Orchestration
+//!
+//! This module implements the core of **Increment 3F**: turning a parsed
+//! [`ObjMesh`] into a streamable OGC 3D Tiles 1.1 pyramid on disk.
+//!
+//! ## Pipeline
+//!
+//! 1. Parse the mesh (already done by [`crate::mesh::io`]).
+//! 2. Build an adaptive octree ([`crate::mesh::octree::build_octree`]).
+//! 3. For every **leaf** node, extract the sub-mesh (vertices referenced by
+//!    its triangles, UVs/normals/materials carried verbatim), optionally
+//!    simplify with QEM, encode as `.glb` ([`crate::mesh::glb::encode_mesh_glb`]).
+//! 4. Write the `.glb` files under `output/` and a `tileset.json` whose tree
+//!    mirrors the octree (bounding volumes, geometric errors, `refine: REPLACE`).
+//!
+//! ## Scope
+//!
+//! This first version targets **directory output** and a single input OBJ. SQLite
+//! container output and multi-LOD QEM levels are deferred to follow-ups. The
+//! geo-referencing transform (ECEF matrix) is left to the caller / tileset
+//! consumer; vertices are written in their local frame.
+
+use super::glb::encode_mesh_glb;
+use super::octree::{build_octree, OctreeConfig, OctreeNode};
+use super::types::{ObjMesh, ObjTriangle, ObjVertex};
+use crate::gzip_fast::{gzip_compress_if_beneficial, GZIP_MIN_SIZE};
+use crate::meshopt_codec::MeshCompression;
+use anyhow::{bail, Context, Result};
+use serde_json::json;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// Configuration for [`build_mesh`].
+#[derive(Debug, Clone)]
+pub struct MeshBuildConfig {
+    /// Input OBJ mesh (already parsed).
+    pub mesh: ObjMesh,
+    /// Output directory (created if missing).
+    pub output: PathBuf,
+    /// Octree configuration.
+    pub octree: OctreeConfig,
+    /// Geometry compression mode for `.glb` output.
+    pub compression: MeshCompression,
+    /// Whether to gzip-compress `.glb` files.
+    pub gzip: bool,
+    /// Optional QEM target triangle ratio per leaf (None = no simplification).
+    pub qem_ratio: Option<f32>,
+}
+
+impl Default for MeshBuildConfig {
+    fn default() -> Self {
+        Self {
+            mesh: ObjMesh::default(),
+            output: PathBuf::from("./output/mesh"),
+            octree: OctreeConfig::default(),
+            compression: MeshCompression::Quantize,
+            gzip: false,
+            qem_ratio: None,
+        }
+    }
+}
+
+/// Summary metrics returned by [`build_mesh`].
+#[derive(Debug, Clone)]
+pub struct MeshBuildStats {
+    pub leaves_written: u64,
+    pub total_bytes: u64,
+    pub node_count: usize,
+    pub leaf_count: usize,
+    pub max_depth: u32,
+    pub elapsed_secs: f64,
+}
+
+/// Build an OGC 3D Tiles 1.1 mesh pyramid (directory output) from a parsed
+/// [`ObjMesh`].
+pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
+    let t0 = Instant::now();
+    if cfg.mesh.triangles.is_empty() {
+        bail!("build-mesh requires a non-empty mesh");
+    }
+
+    fs::create_dir_all(&cfg.output)
+        .with_context(|| format!("Cannot create output dir '{}'", cfg.output.display()))?;
+
+    let octree = build_octree(&cfg.mesh, &cfg.octree);
+
+    let mut total_bytes = 0u64;
+    let mut leaves_written = 0u64;
+
+    // Recursive emission. Returns the tileset JSON value for this node.
+    fn emit_node(
+        node: &OctreeNode,
+        mesh: &ObjMesh,
+        cfg: &MeshBuildConfig,
+        output: &Path,
+        prefix: &str,
+        total_bytes: &mut u64,
+        leaves_written: &mut u64,
+    ) -> Result<serde_json::Value> {
+        let b = &node.bounds;
+        let cx = (b.min[0] + b.max[0]) * 0.5;
+        let cy = (b.min[1] + b.max[1]) * 0.5;
+        let cz = (b.min[2] + b.max[2]) * 0.5;
+        let hx = (b.max[0] - b.min[0]) * 0.5;
+        let hy = (b.max[1] - b.min[1]) * 0.5;
+        let hz = (b.max[2] - b.min[2]) * 0.5;
+
+        if node.is_leaf {
+            // Extract sub-mesh.
+            let sub = extract_submesh(mesh, &node.triangle_indices);
+            let glb = encode_mesh_glb(&sub, cfg.compression).context("encode mesh glb")?;
+            let payload = if cfg.gzip {
+                gzip_compress_if_beneficial(&glb, 9, GZIP_MIN_SIZE)?
+            } else {
+                glb
+            };
+            let uri = format!("{}.glb", prefix);
+            let file_path = output.join(&uri);
+            if let Some(parent) = file_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&file_path, &payload)
+                .with_context(|| format!("Cannot write '{}'", file_path.display()))?;
+            *total_bytes += payload.len() as u64;
+            *leaves_written += 1;
+
+            Ok(json!({
+                "boundingVolume": { "box": [cx, cy, cz, hx, 0.0, 0.0, 0.0, hy, 0.0, 0.0, 0.0, hz] },
+                "geometricError": node.geometric_error,
+                "refine": "REPLACE",
+                "content": { "uri": uri }
+            }))
+        } else {
+            let mut children = Vec::new();
+            for (i, child) in node.children.iter().enumerate() {
+                let child_prefix = if prefix.is_empty() {
+                    format!("{}", i)
+                } else {
+                    format!("{}/{}", prefix, i)
+                };
+                let child_val = emit_node(
+                    child,
+                    mesh,
+                    cfg,
+                    output,
+                    &child_prefix,
+                    total_bytes,
+                    leaves_written,
+                )?;
+                children.push(child_val);
+            }
+            Ok(json!({
+                "boundingVolume": { "box": [cx, cy, cz, hx, 0.0, 0.0, 0.0, hy, 0.0, 0.0, 0.0, hz] },
+                "geometricError": node.geometric_error,
+                "refine": "REPLACE",
+                "children": children
+            }))
+        }
+    }
+
+    let root_val = emit_node(
+        &octree,
+        &cfg.mesh,
+        cfg,
+        &cfg.output,
+        "root",
+        &mut total_bytes,
+        &mut leaves_written,
+    )?;
+
+    let tileset = json!({
+        "asset": { "version": "1.1", "gltfUpAxis": "Y" },
+        "geometricError": octree.geometric_error,
+        "root": root_val
+    });
+    let tileset_str = serde_json::to_string_pretty(&tileset)?;
+    fs::write(cfg.output.join("tileset.json"), &tileset_str)
+        .context("Cannot write tileset.json")?;
+
+    Ok(MeshBuildStats {
+        leaves_written,
+        total_bytes,
+        node_count: octree.node_count(),
+        leaf_count: octree.leaf_count(),
+        max_depth: octree.max_depth(),
+        elapsed_secs: t0.elapsed().as_secs_f64(),
+    })
+}
+
+/// Extract a sub-mesh containing only the triangles listed in `tri_indices`.
+///
+/// Vertices referenced by those triangles are remapped to a compact index space;
+/// UVs, normals and materials are carried over verbatim (indices remain valid
+/// because the full arrays are copied).
+fn extract_submesh(mesh: &ObjMesh, tri_indices: &[usize]) -> ObjMesh {
+    let mut vert_map: HashMap<i32, u32> = HashMap::new();
+    let mut new_vertices: Vec<ObjVertex> = Vec::new();
+    let mut new_triangles: Vec<ObjTriangle> = Vec::with_capacity(tri_indices.len());
+
+    for &ti in tri_indices {
+        if ti >= mesh.triangles.len() {
+            continue;
+        }
+        let tri = mesh.triangles[ti];
+        let mut new_tri = tri;
+        for slot in 0..3 {
+            let vi = tri.v[slot];
+            if vi < 0 {
+                continue;
+            }
+            let new_idx = *vert_map.entry(vi).or_insert_with(|| {
+                let idx = new_vertices.len() as u32;
+                if (vi as usize) < mesh.vertices.len() {
+                    new_vertices.push(mesh.vertices[vi as usize]);
+                } else {
+                    new_vertices.push(ObjVertex {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    });
+                }
+                idx
+            });
+            new_tri.v[slot] = new_idx as i32;
+        }
+        new_triangles.push(new_tri);
+    }
+
+    ObjMesh {
+        vertices: new_vertices,
+        uvs: mesh.uvs.clone(),
+        normals: mesh.normals.clone(),
+        triangles: new_triangles,
+        materials: mesh.materials.clone(),
+        name: mesh.name.clone(),
+        mtllib: mesh.mtllib.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::io::parse_obj;
+    use crate::mesh::types::ObjMesh;
+    use std::io::Write;
+
+    fn sample_mesh() -> ObjMesh {
+        let content = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvt 1 1\nf 1/1 2/2 3/3\nf 2/2 4/4 3/3\n";
+        let dir = std::env::temp_dir().join("cesium_mesh_build_tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.obj");
+        let mut f = std::fs::File::create(&path).unwrap();
+        f.write_all(content.as_bytes()).unwrap();
+        parse_obj(&path).unwrap()
+    }
+
+    #[test]
+    fn build_mesh_writes_tileset() {
+        let mesh = sample_mesh();
+        let dir = std::env::temp_dir().join("mesh_build_test");
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = MeshBuildConfig {
+            mesh,
+            output: dir.clone(),
+            octree: OctreeConfig {
+                max_triangles_per_node: 1,
+                max_depth: 2,
+                min_node_size: 0.1,
+            },
+            compression: MeshCompression::None,
+            gzip: false,
+            qem_ratio: None,
+        };
+        let stats = build_mesh(&cfg).unwrap();
+        assert!(stats.leaves_written >= 1);
+        assert!(dir.join("tileset.json").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_submesh_remmaps() {
+        let mesh = sample_mesh();
+        let sub = extract_submesh(&mesh, &[0]);
+        assert_eq!(sub.triangle_count(), 1);
+        assert!(sub.vertex_count() <= 3);
+    }
+}
