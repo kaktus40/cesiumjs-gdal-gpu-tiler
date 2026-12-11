@@ -3,7 +3,7 @@
 //! Unit tests covering the OBJ/MTL parsers (Increment 3A).
 
 use super::io::{parse_mtl, parse_obj};
-use super::types::ObjMesh;
+use super::types::{ObjMesh, ObjTriangle, ObjVertex};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -195,4 +195,157 @@ Tr 0.3\n";
     let mats = parse_mtl(&path).unwrap();
     // Tr 0.3 means 30% transparent -> d = 0.7
     assert!((mats[0].d - 0.7).abs() < 1e-6);
+}
+
+// ---------------------------------------------------------------------------
+// Octree tests (Increment 3B)
+// ---------------------------------------------------------------------------
+
+use super::octree::{build_octree, OctreeConfig};
+
+fn make_grid_mesh(nx: usize, ny: usize) -> ObjMesh {
+    // Build a simple grid of triangles (2 per cell) with distinct vertices.
+    let mut mesh = ObjMesh::default();
+    for iy in 0..=ny {
+        for ix in 0..=nx {
+            mesh.vertices.push(ObjVertex {
+                x: ix as f32,
+                y: iy as f32,
+                z: 0.0,
+            });
+        }
+    }
+    let stride = nx + 1;
+    for iy in 0..ny {
+        for ix in 0..nx {
+            let i0 = iy * stride + ix;
+            let i1 = i0 + 1;
+            let i2 = i0 + stride;
+            let i3 = i2 + 1;
+            // Triangle 1
+            mesh.triangles.push(ObjTriangle {
+                v: [i0 as i32, i1 as i32, i2 as i32],
+                vt: [-1, -1, -1],
+                vn: [-1, -1, -1],
+                material: -1,
+            });
+            // Triangle 2
+            mesh.triangles.push(ObjTriangle {
+                v: [i1 as i32, i3 as i32, i2 as i32],
+                vt: [-1, -1, -1],
+                vn: [-1, -1, -1],
+                material: -1,
+            });
+        }
+    }
+    mesh
+}
+
+#[test]
+fn octree_root_contains_all_triangles() {
+    let mesh = make_grid_mesh(4, 4); // 16 cells * 2 = 32 triangles
+    let cfg = OctreeConfig {
+        max_triangles_per_node: 8,
+        max_depth: 4,
+        min_node_size: 0.5,
+    };
+    let root = build_octree(&mesh, &cfg);
+    // Root interior nodes have empty triangle_indices; leaves hold them.
+    // Count total triangle references across leaves (may include overlaps).
+    fn count_leaves(node: &super::octree::OctreeNode) -> usize {
+        if node.is_leaf {
+            return node.triangle_indices.len();
+        }
+        node.children.iter().map(count_leaves).sum()
+    }
+    let total = count_leaves(&root);
+    // At least all triangles must be covered (overlaps may inflate count).
+    assert!(total >= mesh.triangle_count());
+}
+
+#[test]
+fn octree_leaves_respect_threshold() {
+    let mesh = make_grid_mesh(8, 8); // 64 cells * 2 = 128 triangles
+    let cfg = OctreeConfig {
+        max_triangles_per_node: 16,
+        max_depth: 6,
+        min_node_size: 0.5,
+    };
+    let root = build_octree(&mesh, &cfg);
+    fn check(node: &super::octree::OctreeNode, threshold: usize) {
+        if node.is_leaf {
+            assert!(
+                node.triangle_indices.len() <= threshold,
+                "leaf has {} tris > {}",
+                node.triangle_indices.len(),
+                threshold
+            );
+        } else {
+            for c in &node.children {
+                check(c, threshold);
+            }
+        }
+    }
+    check(&root, 16);
+}
+
+#[test]
+fn octree_single_triangle_is_leaf() {
+    let mesh = make_grid_mesh(1, 1); // 2 triangles
+    let cfg = OctreeConfig {
+        max_triangles_per_node: 100,
+        max_depth: 8,
+        min_node_size: 0.5,
+    };
+    let root = build_octree(&mesh, &cfg);
+    assert!(root.is_leaf);
+    assert_eq!(root.triangle_count(), 2);
+}
+
+#[test]
+fn octree_max_depth_respected() {
+    let mesh = make_grid_mesh(16, 16); // 256 cells * 2 = 512 triangles
+    let cfg = OctreeConfig {
+        max_triangles_per_node: 1,
+        max_depth: 3,
+        min_node_size: 0.01,
+    };
+    let root = build_octree(&mesh, &cfg);
+    assert!(root.max_depth() <= 3);
+}
+
+#[test]
+fn octree_node_count_and_leaf_count() {
+    let mesh = make_grid_mesh(2, 2);
+    let cfg = OctreeConfig::default();
+    let root = build_octree(&mesh, &cfg);
+    assert!(root.node_count() >= 1);
+    assert!(root.leaf_count() >= 1);
+}
+
+#[test]
+fn octree_empty_mesh() {
+    let mesh = ObjMesh::default();
+    let cfg = OctreeConfig::default();
+    let root = build_octree(&mesh, &cfg);
+    assert!(root.is_leaf);
+    assert_eq!(root.triangle_count(), 0);
+}
+
+#[test]
+fn octree_geometric_error_positive() {
+    let mesh = make_grid_mesh(2, 2);
+    let cfg = OctreeConfig::default();
+    let root = build_octree(&mesh, &cfg);
+    assert!(root.geometric_error >= 0.0);
+}
+
+#[test]
+fn octree_bounds_cover_mesh() {
+    let mesh = make_grid_mesh(3, 3);
+    let cfg = OctreeConfig::default();
+    let root = build_octree(&mesh, &cfg);
+    let mb = mesh.bounds().unwrap();
+    assert!(root.bounds.min[0] <= mb.min[0] + 1e-6);
+    assert!(root.bounds.max[0] >= mb.max[0] - 1e-6);
 }

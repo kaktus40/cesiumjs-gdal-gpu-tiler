@@ -359,13 +359,13 @@ What is a **photogrammetric mesh**, and how will [`mesh/`](../crates/cesium-tile
 
 1. **Input formats:** Wavefront `.obj` (+ `.mtl` + texture images) and glTF 2.0 (`.glb`/`.gltf`). The first increment (3A) implements the `.obj`/`.mtl` parser; glTF input follows in a later increment.
 2. **Parsing (Increment 3A, done):** [`mesh/io.rs`](../crates/cesium-tiler-core/src/mesh/io.rs) reads `.obj`/`.mtl` line by line via [`BufRead`] so memory stays bounded for multi-gigabyte meshes. Vertices, UVs and normals are stored in flat arrays; polygonal faces are fan-triangulated at parse time; material references (`usemtl`) are resolved against the MTL file.
-3. **Spatial subdivision (planned, Increment 3B):** an adaptive octree splits the mesh by triangle density (not a fixed grid), so dense city blocks get deeper subdivision than sparse terrain.
+3. **Spatial subdivision (Increment 3B, done):** an adaptive octree (`mesh/octree.rs`) splits the mesh by triangle density (not a fixed grid), so dense city blocks get deeper subdivision than sparse terrain. Configurable via `OctreeConfig` (`max_triangles_per_node`, `max_depth`, `min_node_size`).
 4. **Multi-LOD simplification (planned, Increment 3C):** Fast Quadric Mesh Simplification (QEM) generates LOD levels at 100/80/60/40/20 % triangle counts.
 5. **Texture atlas re-baking (planned, Increment 3D):** per-tile MaxRects bin packing repacks UVs into a single atlas texture per tile, eliminating redundant texture uploads.
 6. **Emission (planned, Increment 3E):** reuses [`tiles3d/mesh.rs`](../crates/cesium-tiler-core/src/tiles3d/mesh.rs) for `KHR_mesh_quantization`, glTF 2.0 `.glb` output, and `tileset.json` with `refine: "REPLACE"` and per-tile geometric error.
 7. **Geo-referencing:** a WGS84 ECEF transform matrix in `tileset.json` (like Obj2Tiles `--lat/--lon/--alt`), reusing [`splats/georef.rs`](../crates/cesium-tiler-core/src/splats/georef.rs).
 
-**Status:** Increment 3A (OBJ + MTL parser) complete with 14 unit tests. Later increments (3B–3F) are pending.
+**Status:** Increments 3A (OBJ + MTL parser, 14 tests) and 3B (adaptive octree, 8 tests) complete. Later increments (3C–3F) are pending.
 
 ---
 

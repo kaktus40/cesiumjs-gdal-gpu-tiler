@@ -10,16 +10,17 @@
 //! software such as OpenDroneMap, RealityCapture or Meshroom from drone photos.
 //! It is too large to load in a browser at once. This pipeline:
 //! 1. **Parses** the mesh (vertices, UVs, normals, faces, materials) — [`io`].
-//! 2. **Subdivides** it spatially into an octree of tiles (planned).
+//! 2. **Subdivides** it spatially into an adaptive octree of tiles ([`octree`]).
 //! 3. **Simplifies** each tile with QEM to produce LOD levels (planned).
 //! 4. **Re-bakes** textures into per-tile atlases (planned).
 //! 5. **Emits** quantized `.glb` 3D Tiles 1.1 (reuses [`crate::tiles3d`]).
 //!
 //! ## Current Status
 //!
-//! Increment **3A** (this commit): OBJ + MTL parsers with unit tests.
-//! Later increments add octree subdivision, QEM simplification, atlas baking,
-//! and the `build-mesh` CLI subcommand.
+//! Increment **3A** (done): OBJ + MTL parsers with unit tests.
+//! Increment **3B** (done): adaptive octree subdivision by triangle density.
+//! Later increments add QEM simplification, atlas baking, and the `build-mesh`
+//! CLI subcommand.
 //!
 //! ## Key Design Decisions
 //!
@@ -33,8 +34,10 @@
 //!   at parse time so downstream code only deals with triangles.
 
 pub mod io;
+pub mod octree;
 pub mod types;
 
+pub use octree::{build_octree, OctreeConfig, OctreeNode};
 pub use types::{Material, MeshBounds, MtlMaterial, ObjMesh, ObjTriangle, ObjVertex, TextureRef};
 
 #[cfg(test)]
