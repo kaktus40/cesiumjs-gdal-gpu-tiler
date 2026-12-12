@@ -417,6 +417,65 @@ fn pmtiles_hilbert_z2_bijection() {
     assert_eq!(ids, expected);
 }
 
+/// Regression (2026-12-11, `c8cdfdb`): `saturating_sub` in the Hilbert flip collapsed
+/// every geodetic tile with `x >= 2^z` onto a constant decoded `x` (1023 at z16,
+/// 2047 at z17, 4095 at z18). The expected ids below are the masked-convention values
+/// (`x & (2^z - 1)`) verified against the official `pmtiles` CLI: a tile stored at
+/// masked `16/854/50556` is retrieved by the official reader at the announced
+/// geodetic coordinate `16/66390/50556`.
+#[test]
+fn pmtiles_hilbert_geodetic_overrange_vectors() {
+    // (z, x, y, expected tile_id) — Paris D075 coordinates, x >= 2^z.
+    let cases: &[(u8, u32, u32, u64)] = &[
+        (16, 66390, 50556, 2_777_277_473),
+        (16, 66321, 50524, 2_777_280_078),
+        (16, 66460, 50589, 2_777_251_166),
+        (17, 132642, 101049, 11_109_120_316),
+        (18, 265284, 202099, 44_436_481_268),
+        (18, 265839, 202356, 44_436_019_386),
+    ];
+    for &(z, x, y, expected) in cases {
+        assert_eq!(
+            crate::pmtiles::zxy_to_tile_id(z, x, y),
+            expected,
+            "geodetic vector z{z} x{x} y{y}"
+        );
+        // Announced geodetic coordinate and masked counterpart share the official id.
+        let n = 1u32 << z;
+        assert_eq!(
+            crate::pmtiles::zxy_to_tile_id(z, x & (n - 1), y & (n - 1)),
+            expected,
+            "masked counterpart z{z} x{x} y{y}"
+        );
+    }
+}
+
+/// No-collapse regression: neighbouring geodetic tiles around Paris must yield
+/// distinct ids (the 11/12 bug mapped all of them onto a single id per zoom).
+#[test]
+fn pmtiles_hilbert_geodetic_patch_no_collapse() {
+    for &(z, x0, y) in &[
+        (16u8, 65536u32, 50556u32),
+        (17, 131072, 101049),
+        (18, 262144, 202099),
+    ] {
+        let ids: Vec<u64> = (0..8)
+            .map(|i| crate::pmtiles::zxy_to_tile_id(z, x0 + i, y))
+            .collect();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 8, "z{z} patch collapsed: {ids:?}");
+    }
+    // In-range behaviour unchanged.
+    assert_eq!(crate::pmtiles::zxy_to_tile_id(0, 0, 0), 0);
+    assert_eq!(crate::pmtiles::zxy_to_tile_id(2, 3, 3), 15);
+    assert_eq!(
+        crate::pmtiles::zxy_to_tile_id(16, 1023, 50556),
+        2_777_300_996
+    );
+}
+
 #[test]
 fn standalone_tar_export_sharded_mysql_and_shards_json() {
     let tmp = std::env::temp_dir().join("tin_export_sharded_mysql_test");

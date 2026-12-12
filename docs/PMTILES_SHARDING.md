@@ -113,19 +113,35 @@ function zxy_to_tile_id(z, x, y):
   if z == 0: return 0
   acc = ((1 << (2 * z)) - 1) / 3
   n = 1 << z
-  tx = x; ty = y; d = 0; s = n / 2
+  mask = n - 1
+  tx = x & mask; ty = y & mask; d = 0; s = n / 2
   while s > 0:
     rx = 1 if (tx & s) > 0 else 0
     ry = 1 if (ty & s) > 0 else 0
     d += s * s * ((3 * rx) ^ ry)
     if ry == 0:
       if rx == 1:
-        tx = n - 1 - tx
-        ty = n - 1 - ty
+        tx = mask - tx
+        ty = mask - ty
       swap(tx, ty)
     s = s / 2
   return acc + d
 ```
+
+> **Geodetic coordinates (`x >= 2^z`) are masked, not saturated.** Cesium's
+global-geodetic scheme spans `x in [0, 2^(z+1))` (two tiles at zoom 0), so Paris
+tiles legitimately carry `x >= 2^z`. The official PMTiles readers resolve such a
+coordinate through the masked id (`x & (2^z - 1)`), and this writer stores the
+payload under that same id, while shard routing always uses the announced `x`
+(`x_annonce % shard_count`). Regression note: commit `c8cdfdb` (2026-12-11)
+replaced the unbounded flip `tx = n - 1 - tx` with `saturating_sub`, which
+collapsed every `x >= 2^z` tile onto a handful of ids (decoded `x` constant per
+zoom: 1023 at z16, 2047 at z17, 4095 at z18; e.g. 10,543 entries but only 451
+distinct ids in `buildings_3dtiles_p6`). The masked form above restores the
+historical convention (`dd975ae`) without changing subtileset URIs; it is pinned
+by regression tests `pmtiles_hilbert_geodetic_overrange_vectors` and
+`pmtiles_hilbert_geodetic_patch_no_collapse` in
+`crates/cesium-export/src/tests.rs`.
 
 ### 4.3 Directory Traversal
 

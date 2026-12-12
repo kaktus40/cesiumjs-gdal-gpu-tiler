@@ -29,14 +29,30 @@ struct DirEntry {
 }
 
 /// Convert `(z, x, y)` to a PMTiles v3 Hilbert-curve `tile_id`.
+///
+/// Coordinates are masked to `z` bits (`x & (2^z - 1)`, `y & (2^z - 1)`) before the
+/// curve walk, matching the official PMTiles reader/writer semantics (`zxyToTileId` in
+/// the reference implementations). This is required for Cesium's global-geodetic
+/// tiling scheme, where `x` legitimately spans `[0, 2^(z+1))` (two tiles at zoom 0):
+/// Paris tiles have `x >= 2^z`, and readers resolve them through the masked id, so the
+/// writer must store payloads under that same id. Off-range coordinates therefore map
+/// deterministically onto their in-range masked counterpart (`x` modulo `2^z`).
+///
+/// Regression note (2026-12-11): commit `c8cdfdb` replaced the historical unbounded
+/// subtraction `tx = n - 1 - tx` with `saturating_sub`, which collapses every
+/// `x >= 2^z` tile onto a handful of ids (decoded `x` constant per zoom: 1023/2047/4095)
+/// because the subtraction saturates to 0 mid-walk. Restoring the masked convention
+/// (equivalent to wrapping subtraction within `z` bits) fixes retrieval at the
+/// announced coordinates without changing subtileset URIs.
 pub(crate) fn zxy_to_tile_id(z: u8, x: u32, y: u32) -> u64 {
     if z == 0 {
         return 0;
     }
     let acc = ((1u64 << (2 * z as u32)) - 1) / 3;
     let n = 1u64 << z;
-    let mut tx = x as u64;
-    let mut ty = y as u64;
+    let mask = n - 1;
+    let mut tx = u64::from(x) & mask;
+    let mut ty = u64::from(y) & mask;
     let mut d: u64 = 0;
     let mut s = n / 2;
     while s > 0 {
@@ -45,8 +61,8 @@ pub(crate) fn zxy_to_tile_id(z: u8, x: u32, y: u32) -> u64 {
         d += s * s * ((3 * rx) ^ ry);
         if ry == 0 {
             if rx == 1 {
-                tx = n.saturating_sub(1).saturating_sub(tx);
-                ty = n.saturating_sub(1).saturating_sub(ty);
+                tx = mask - tx;
+                ty = mask - ty;
             }
             std::mem::swap(&mut tx, &mut ty);
         }
