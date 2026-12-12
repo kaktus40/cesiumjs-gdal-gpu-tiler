@@ -1,6 +1,6 @@
 {
-  "_doc": "GitHub Pages demo: quantized-mesh terrain + IGN ORTHO HR 15cm (Paris subset, z<=17) + OSM buildings + IGN LiDAR HD RGB point cloud + SPZ2 Gaussian splats (pruned z<=15 subset, Seine/Eiffel window 2.2810..2.2970E, 48.8525..48.8660N). Regenerate with recipes/build_pages_demo.sh.",
-  "title": "Paris Trocadero & Eiffel Tower - LiDAR RGB, SPZ2 splats, IGN ortho HR (cesium-tiler live demo)",
+  "_doc": "GitHub Pages demo: quantized-mesh terrain + IGN ORTHO HR 15cm (Paris subset, z<=17) + IGN BD TOPO buildings (batiment, z<=17, same window) + IGN LiDAR HD RGB point cloud + SPZ2 Gaussian splats (pruned z<=15 subset, Seine/Eiffel window 2.2810..2.2970E, 48.8525..48.8660N). Regenerate with recipes/build_pages_demo.sh.",
+  "title": "Paris Trocadero & Eiffel Tower - IGN BD TOPO buildings, LiDAR RGB, SPZ2 splats, IGN ortho HR (cesium-tiler live demo)",
   "defaultImagery": "ign_ortho",
   "camera": {
     "lon": 2.2805,
@@ -32,7 +32,7 @@
   "overlays": [],
   "tilesets": [
     {
-      "name": "Buildings",
+      "name": "IGN BD TOPO buildings",
       "kind": "buildings",
       "url": "./data/buildings/tileset.json"
     },

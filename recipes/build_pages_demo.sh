@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Regenerate the GitHub Pages demo under demo/ (Paris Seine / Eiffel Tower window).
 #
-# Committed subset (~15 MiB total):
+# Committed subset (~17 MiB total):
 #   - quantized-mesh terrain z0..8                (work/ign_demo/output/terrain.sqlite)
 #   - IGN ORTHO HR 15 cm WebP, z<=17, Paris window (work/pmtiles_demo/D075/imagery_15cm_z18.mbtiles)
-#   - OSM buildings 3D Tiles                       (work/ign_demo/output/tiles3d.sqlite)
+#   - IGN BD TOPO buildings (batiment), z<=17      (work/pmtiles_demo/D075/batiment.fgb, clipped below)
 #   - IGN LiDAR HD RGB point cloud, z<=15 pruned   (work/ign_demo/output/pointcloud.sqlite)
 #   - SPZ2 Gaussian splats, z<=15 pruned           (work/ign_demo/output/splats.sqlite)
 #
@@ -12,21 +12,30 @@
 #   ./recipes/demos/ign_full_pipeline/run.sh   # build the source .sqlite archives first (optional if present)
 #   ./recipes/build_pages_demo.sh
 #
-# Requires: $CESIUM_EXPORT (default ./target/debug/cesium-export), python3.
+# Requires: $CESIUM_EXPORT and $CESIUM_TILER (defaults ./target/debug/cesium-export
+# and ./target/release/cesium-tiler), ogr2ogr (GDAL CLI, BD TOPO clip), python3.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-CESIUM_EXPORT="${CESIUM_EXPORT:-./target/debug/cesium-export}"
+CESIUM_EXPORT="${CESIUM_EXPORT:-./target/release/cesium-export}"
+CESIUM_TILER="${CESIUM_TILER:-./target/release/cesium-tiler}"
 SRC_DIR="${SRC_DIR:-work/ign_demo/output}"
 HR_SRC="${HR_SRC:-work/pmtiles_demo/D075/imagery_15cm_z18.mbtiles}"
+BATI_SRC="${BATI_SRC:-work/pmtiles_demo/D075/batiment.fgb/batiment.fgb}"
 OUT_DIR="demo/data"
 
 if [ ! -x "$CESIUM_EXPORT" ]; then
   echo "error: $CESIUM_EXPORT not found/executable. Build it first:" >&2
-  echo "  cargo build -p cesium-export" >&2
+  echo "  cargo build --release -p cesium-export" >&2
   exit 1
 fi
-for f in terrain.sqlite tiles3d.sqlite pointcloud.sqlite splats.sqlite; do
+if [ ! -x "$CESIUM_TILER" ]; then
+  echo "error: $CESIUM_TILER not found/executable. Build it first:" >&2
+  echo "  cargo build --release -p cesium-tiler" >&2
+  exit 1
+fi
+command -v ogr2ogr >/dev/null 2>&1 || { echo "error: ogr2ogr (GDAL CLI) is required for the BD TOPO clip." >&2; exit 1; }
+for f in terrain.sqlite pointcloud.sqlite splats.sqlite; do
   if [ ! -f "$SRC_DIR/$f" ]; then
     echo "error: $SRC_DIR/$f missing. Generate the sample archives first:" >&2
     echo "  ./recipes/demos/ign_full_pipeline/run.sh" >&2
@@ -38,11 +47,23 @@ if [ ! -f "$HR_SRC" ]; then
   echo "Build it with recipes/terrain/build_pmtiles_dept_demo.sh (dept 75) or set HR_SRC." >&2
   exit 1
 fi
+if [ ! -f "$BATI_SRC" ]; then
+  echo "error: $BATI_SRC missing (IGN BD TOPO 'batiment' FlatGeoBuf for Paris D075)." >&2
+  echo "Build it with recipes/terrain/build_pmtiles_dept_demo.sh (dept 75) or set BATI_SRC." >&2
+  exit 1
+fi
 
 rm -rf "$OUT_DIR/terrain_mnt" "$OUT_DIR/buildings" "$OUT_DIR/lidar" "$OUT_DIR/splats" "$OUT_DIR/imagery_hr"
 mkdir -p "$OUT_DIR"
 "$CESIUM_EXPORT" -i "$SRC_DIR/terrain.sqlite" -o "$OUT_DIR/terrain_mnt" --gunzip --resume
-"$CESIUM_EXPORT" -i "$SRC_DIR/tiles3d.sqlite" -o "$OUT_DIR/buildings" --gunzip --resume
+
+echo "Clipping IGN BD TOPO 'batiment' to the demo window (EPSG:2154) and building 3D Tiles..."
+# Window 2.2810..2.2970E, 48.8525..48.8660N in Lambert-93, padded so border
+# buildings intersecting the bbox are kept whole (the tiler then applies --bbox).
+ogr2ogr -f FlatGeoBuf /tmp/pages_demo_batiment_window.fgb "$BATI_SRC" batiment -spat 647200 6861600 648470 6863160
+rm -f /tmp/pages_demo_bati.sqlite*
+"$CESIUM_TILER" build3dtiles -i /tmp/pages_demo_batiment_window.fgb -o /tmp/pages_demo_bati.sqlite --format sqlite --compression meshopt --leaf-zoom 17 --bbox 2.2810,48.8525,2.2970,48.8660
+"$CESIUM_EXPORT" -i /tmp/pages_demo_bati.sqlite -o "$OUT_DIR/buildings" --gunzip
 
 echo "Exporting full LiDAR/splat pyramids to a scratch dir, then pruning..."
 "$CESIUM_EXPORT" -i "$SRC_DIR/pointcloud.sqlite" -o /tmp/pages_demo_pc_full --gunzip --resume
@@ -82,7 +103,7 @@ prune('/tmp/pages_demo_splats_full','demo/data/splats',15)
 
 c=sqlite3.connect('file:work/pmtiles_demo/D075/imagery_15cm_z18.mbtiles?mode=ro',uri=True)
 out=Path('demo/data/imagery_hr'); cnt=0
-for z in range(10,18):
+for z in range(0,18):
     n=2**z
     x0=int((W+180)/360*n); x1=int((E+180)/360*n)
     def my(lat): return int((1-math.log(math.tan(math.radians(lat))+1/math.cos(math.radians(lat)))/math.pi)/2*n)
