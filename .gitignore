@@ -53,3 +53,11 @@
 __pycache__/
 *.pyc
 .DS_Store
+
+# GitHub Pages live demo: lightweight terrain/imagery/buildings export is committed;
+# heavy LiDAR/splat exports are regenerated on demand by recipes/build_pages_demo.sh
+/demo/data/lidar/
+/demo/data/splats/
+
+# GitHub Pages build output (assembled by .github/workflows/docs.yml)
+/_site/

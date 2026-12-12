@@ -1,6 +1,8 @@
 # cesiumjs-gdal-gpu-tiler — GPGPU-First GDAL to CesiumJS `quantized-mesh-1.0`, OGC 3D Tiles 1.1, Orthoimagery & Draped Cadastral MVT Engine
 
 [![CI](https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/actions/workflows/ci.yml/badge.svg)](https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/actions/workflows/ci.yml)
+[![Live demo](https://img.shields.io/badge/Live%20demo-GitHub%20Pages-2ea44f)](https://kaktus40.github.io/cesiumjs-gdal-gpu-tiler/demo/)
+[![Website](https://img.shields.io/badge/Website-GitHub%20Pages-blue)](https://kaktus40.github.io/cesiumjs-gdal-gpu-tiler/)
 [![Release](https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/actions/workflows/release.yml/badge.svg)](https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/actions/workflows/release.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](Cargo.toml)
 
@@ -38,8 +40,17 @@ A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tilin
 | ![Adaptive RTIN quantized-mesh-1.0 wireframe in cesium-viewer](docs/images/viewer_alpine_terrain.png) | ![Paris OGC 3D Tiles 1.1 buildings and offline geocoder in cesium-viewer](docs/images/viewer_3d_buildings_paris.png) |
 | **3D Tiles Compression & WebP/KTX2 Roof Draping** | **3D Gaussian Splatting (`KHR_gaussian_splatting`)** |
 | ![3D Tiles quantization, meshopt compression, and WebP/KTX2 draping](docs/images/09_glb_compression_meshopt_drape.png) | ![3D Gaussian Splatting KHR_gaussian_splatting pipeline](docs/images/10_gaussian_splatting_pipeline.png) |
+| **Full IGN Pipeline — Terrain, Imagery, Buildings, Mesh, LiDAR & SPZ2 Splats** | **SPZ2 Gaussian Splats Rendered in CesiumJS 1.140** |
+| ![Full IGN pipeline demo: terrain, imagery, buildings, mesh, point cloud and splats](docs/images/viewer_ign_full_pipeline.png) | ![SPZ-compressed Gaussian splat cloud rendered by CesiumJS](docs/images/viewer_splats_spz_paris.png) |
 
 ---
+
+> **Try it live:** [GitHub Pages site](https://kaktus40.github.io/cesiumjs-gdal-gpu-tiler/) ·
+> [interactive demo](https://kaktus40.github.io/cesiumjs-gdal-gpu-tiler/demo/) ([`demo/`](demo/) —
+> quantized-mesh terrain + WebP imagery + OSM buildings, zero backend; regenerate heavier
+> LiDAR/splat layers with [`recipes/build_pages_demo.sh`](recipes/build_pages_demo.sh)).
+> Social preview banner: [`docs/images/social-preview.png`](docs/images/social-preview.png)
+> (upload it in *Settings → Social preview* on GitHub).
 
 ## Why This Project? (Self-Hosted Cesium ion & `ctb-tile` Alternative)
 

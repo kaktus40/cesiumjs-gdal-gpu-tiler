@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>cesiumjs-gdal-gpu-tiler — GPGPU Terrain, 3D Tiles 1.1 &amp; Point Cloud Engine</title>
+  <title>cesiumjs-gdal-gpu-tiler — GPGPU Terrain, 3D Tiles 1.1, LiDAR &amp; Gaussian Splat Engine</title>
   <meta name="description" content="Rust &amp; WebGPU (wgpu) tiling engine for CesiumJS: quantized-mesh-1.0 terrain, OGC 3D Tiles 1.1 buildings &amp; LiDAR point clouds, WebP imagery, OSM &amp; IGN pipelines." />
   <style>
     :root {
@@ -190,11 +190,12 @@
       <h1>High-Throughput GPGPU Tiling for CesiumJS</h1>
       <p>
         Build <strong>quantized-mesh-1.0</strong> terrain pyramids, <strong>OGC 3D Tiles 1.1</strong>
-        buildings &amp; pure-Rust <strong>LiDAR (.las/.laz)</strong> point clouds, <strong>WebP</strong> orthoimagery,
+        buildings, pure-Rust <strong>LiDAR (.las/.laz)</strong> point clouds, <strong>3D Gaussian Splats (SPZ2)</strong>, <strong>WebP</strong> orthoimagery,
         and offline <strong>MapsForge / Geocoder</strong> databases from GDAL rasters, OSM &amp; IGN datasets.
       </p>
       <div class="cta-row">
-        <a class="btn btn-primary" href="./api/cesium_tiler_core/index.html">Browse Rustdoc API</a>
+        <a class="btn btn-primary" href="./demo/">▶ Live Demo</a>
+        <a class="btn" href="./api/cesium_tiler_core/index.html">Browse Rustdoc API</a>
         <a class="btn" href="https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/blob/main/docs/USER_GUIDE.md">User Guide</a>
         <a class="btn" href="https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/blob/main/docs/BENCHMARKS.md">Benchmarks</a>
         <a class="btn" href="https://github.com/kaktus40/cesiumjs-gdal-gpu-tiler/releases">Download Binaries</a>
@@ -206,6 +207,20 @@
           <figcaption>
             <strong>Quantized-Mesh 1.0 Terrain (GPGPU wgpu)</strong>
             Adaptive RTIN / Delaunay simplification with 3D polygon grading (<code>--flatten-polygon</code>) &amp; WGS84 geoid support.
+          </figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="./images/viewer_ign_full_pipeline.png" alt="Full IGN pipeline in CesiumJS: terrain, imagery, buildings, mesh, LiDAR point cloud and SPZ2 Gaussian splats" />
+          <figcaption>
+            <strong>Full IGN Pipeline (all layers)</strong>
+            Self-hosted quantized-mesh terrain + WebP imagery + OSM buildings + photogrammetric mesh + LiDAR point cloud + <code>KHR_gaussian_splatting_compression_spz_2</code> splats — no Cesium ion.
+          </figcaption>
+        </figure>
+        <figure class="shot">
+          <img src="./images/viewer_splats_spz_paris.png" alt="SPZ-compressed 3D Gaussian splat cloud rendered by CesiumJS 1.140" />
+          <figcaption>
+            <strong>Gaussian Splats via SPZ v3 (CesiumJS 1.140+)</strong>
+            Every tile embeds a gzip SPZ blob as <code>bufferView</code> 0 — the payload CesiumJS rasterizes natively as splats.
           </figcaption>
         </figure>
         <figure class="shot">
@@ -228,6 +243,10 @@
         <div class="card">
           <h3>3D Grading &amp; Watermasks</h3>
           <p><code>--flatten-polygon</code> grades pads &amp; slopes in 3D with cosine edge blending; vector hydrography masks clamp ocean/lake vertices.</p>
+        </div>
+        <div class="card">
+          <h3>3D Gaussian Splats (SPZ2)</h3>
+          <p><code>build-splats</code> tiles <code>.ply</code>/<code>.splat</code> scenes into <code>KHR_gaussian_splatting</code> pyramids with an embedded SPZ v3 blob (<code>bufferView</code> 0) and voxel-merged REPLACE LODs.</p>
         </div>
         <div class="card">
           <h3>Pure-Rust LAZ Point Clouds</h3>

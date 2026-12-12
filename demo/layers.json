@@ -1,0 +1,40 @@
+{
+  "_doc": "GitHub Pages demo manifest (lightweight export of the ign_full_pipeline sample: quantized-mesh terrain z0..8, WebP imagery, OSM buildings). LiDAR/splats layers are heavier; regenerate them with recipes/build_pages_demo.sh and uncomment/add entries (see viewer/README.md).",
+  "title": "Paris Trocadero - cesium-tiler live demo (terrain, imagery, buildings)",
+  "defaultImagery": "ign_ortho",
+  "camera": {
+    "lon": 2.28,
+    "lat": 48.8535,
+    "height": 550,
+    "heading": 0,
+    "pitch": -48
+  },
+  "terrain": {
+    "url": "./data/terrain_mnt"
+  },
+  "imagery": [
+    {
+      "name": "IGN ORTHO (static WebP)",
+      "url": "./data/imagery",
+      "scheme": "tms",
+      "ext": "webp",
+      "projection": "EPSG:3857",
+      "minzoom": 0,
+      "maxzoom": 8,
+      "bounds": [
+        2.277542863136641,
+        48.85585954952021,
+        2.2912975007338128,
+        48.864932743487
+      ]
+    }
+  ],
+  "overlays": [],
+  "tilesets": [
+    {
+      "name": "Buildings",
+      "kind": "buildings",
+      "url": "./data/buildings/tileset.json"
+    }
+  ]
+}

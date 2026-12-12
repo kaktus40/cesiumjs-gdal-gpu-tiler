@@ -39,6 +39,11 @@ jobs:
           mkdir -p _site/api _site/images
           cp docs/site/index.html _site/index.html
           cp docs/images/*.png _site/images/
+          cp docs/images/*.gif _site/images/ 2>/dev/null || true
+          mkdir -p _site/demo
+          cp demo/index.html _site/demo/index.html
+          cp demo/layers.json _site/demo/layers.json
+          cp -r demo/data _site/demo/data
           cp -r target/doc/* _site/api/
 
       - uses: actions/configure-pages@v5
