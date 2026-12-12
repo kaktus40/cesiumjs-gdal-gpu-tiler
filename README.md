@@ -47,8 +47,9 @@ A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tilin
 
 > **Try it live:** [GitHub Pages site](https://kaktus40.github.io/cesiumjs-gdal-gpu-tiler/) ·
 > [interactive demo](https://kaktus40.github.io/cesiumjs-gdal-gpu-tiler/demo/) ([`demo/`](demo/) —
-> quantized-mesh terrain + WebP imagery + OSM buildings, zero backend; regenerate heavier
-> LiDAR/splat layers with [`recipes/build_pages_demo.sh`](recipes/build_pages_demo.sh)).
+> quantized-mesh terrain + IGN ORTHO HR imagery + OSM buildings + LiDAR HD RGB point cloud +
+> SPZ2 Gaussian splats over Paris Trocadéro, zero backend; regenerate with
+> [`recipes/build_pages_demo.sh`](recipes/build_pages_demo.sh)).
 > Social preview banner: [`docs/images/social-preview.png`](docs/images/social-preview.png)
 > (upload it in *Settings → Social preview* on GitHub).
 

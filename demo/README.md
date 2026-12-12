@@ -4,18 +4,23 @@ Static, zero-backend CesiumJS demo published at
 <https://kaktus40.github.io/cesiumjs-gdal-gpu-tiler/demo/> by
 `.github/workflows/docs.yml`.
 
-| File | Role |
-|---|---|
-| `index.html` | The static viewer (copy of `viewer/index.html`). |
-| `layers.json` | Manifest: quantized-mesh terrain (`data/terrain_mnt`, z0..8), static WebP imagery (`data/imagery`, z0..8), OSM buildings (`data/buildings`). |
-| `data/` | Lightweight `cesium-export --gunzip` output of the `ign_full_pipeline` sample (~400 KiB total). |
+Paris Seine / Trocadero / Eiffel Tower window
+(`2.2810..2.2970E, 48.8525..48.8660N`):
 
-Regenerate or extend (LiDAR point cloud + SPZ2 splats) with:
+| Layer | Content | Size |
+|---|---|---:|
+| Terrain | `quantized-mesh-1.0` z0..8 (`data/terrain_mnt`) | 180 KiB |
+| Imagery | IGN ORTHO HR 15 cm WebP subset z10..17 (`data/imagery_hr`) | ~2.3 MiB |
+| Buildings | OSM 3D Tiles 1.1 (`data/buildings`) | 112 KiB |
+| Point cloud | IGN LiDAR HD RGB, pruned z<=15 (`data/lidar`) | ~3.5 MiB |
+| Splats | SPZ2 Gaussian splats, pruned z<=15 (`data/splats`) | ~8.9 MiB |
 
-```bash
-./recipes/build_pages_demo.sh           # lightweight layers
-WITH_HEAVY=1 ./recipes/build_pages_demo.sh  # + LiDAR/splats (git-ignored, ~60 MiB)
-```
+Toggle layers in the viewer panel: Buildings / LiDAR HD RGB / Splats SPZ2.
+The LiDAR and splat layers overlap on purpose so you can compare the raw
+point cloud against the SPZ-compressed splat rendering of the same area.
+
+Regenerate everything with [`recipes/build_pages_demo.sh`](../recipes/build_pages_demo.sh)
+(requires the `run.sh` sample archives plus the D075 ORTHO HR mbtiles).
 
 Serve locally: `python3 -m http.server 8099 --directory demo`, then open
 <http://localhost:8099/>.
