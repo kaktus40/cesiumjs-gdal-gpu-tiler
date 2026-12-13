@@ -215,11 +215,11 @@ impl<'a> PbfFile<'a> {
     }
 }
 
-#[cfg(all(feature = "libdeflate", feature = "flate2-fallback"))]
+#[cfg(feature = "libdeflate")]
 #[allow(dead_code)]
 fn _use_flate2() {
-    // Keep `flate2` referenced when workspace feature unification enables both
-    // `libdeflate` and `flate2-fallback`, avoiding an unused-dependency warning.
+    // Keep `flate2` referenced in libdeflate builds (it is a mandatory dependency,
+    // also used by the unit tests), avoiding an unused-dependency warning.
     let _ = flate2::Compression::default();
 }
 

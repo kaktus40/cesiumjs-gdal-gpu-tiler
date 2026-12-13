@@ -10,12 +10,12 @@ keywords = ["osm", "pbf", "cesium", "geospatial", "gis"]
 categories = ["science::geo", "parser-implementations"]
 
 [features]
-default = ["flate2-fallback"]
+default = []
 libdeflate = []
-flate2-fallback = ["dep:flate2"]
+flate2-fallback = []
 
 [dependencies]
 anyhow.workspace = true
-flate2 = { workspace = true, optional = true }
+flate2.workspace = true
 log.workspace = true
 rayon.workspace = true
