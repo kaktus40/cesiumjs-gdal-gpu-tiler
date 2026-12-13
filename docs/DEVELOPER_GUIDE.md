@@ -456,7 +456,7 @@ cesiumjs-gdal-gpu-tiler/
     │   │   │   ├── reader.rs          # MultiZoneDirectReader LRU cache
     │   │   │   └── sink.rs            # MBTiles 1.3 ROWID / Dir writer
     │   │   ├── nvjpeg2k.rs            # Optional runtime dlopen NVIDIA nvJPEG2000 GPU decoder
-    │   │   ├── pointcloud.rs          # .las/.laz/.copc.laz -> OGC 3D Tiles 1.1 (.glb POINTS + meshopt)
+    │   │   ├── pointcloud.rs          # .las/.laz/.copc.laz/.e57 -> OGC 3D Tiles 1.1 (.glb POINTS + meshopt)
     │   │   ├── splats/                # 3D Gaussian Splatting (.ply/.splat/.spz -> KHR_gaussian_splatting)
     │   │   │   ├── mod.rs             # Orchestrator, SplatConfig, SplatStats & Pass 1/Pass 2 flow
     │   │   │   ├── math.rs            # UpAxis, sigmoid, Bowring ECEF, ENU<->glTF Y-up quaternions

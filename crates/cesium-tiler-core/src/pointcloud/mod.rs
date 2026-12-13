@@ -1,4 +1,4 @@
-//! Native OGC 3D Tiles 1.1 Point Cloud (`.las` / `.laz` / `.copc.laz` -> `.glb` `POINTS`)
+//! Native OGC 3D Tiles 1.1 Point Cloud (`.las` / `.laz` / `.copc.laz` / `.e57` -> `.glb` `POINTS`)
 //! generator (`cesium-tiler build-pointcloud`).
 //!
 //! Split into submodules by responsibility: `io` (LAS/LAZ reader), `math`
@@ -111,15 +111,15 @@ pub(crate) struct LasHeader {
 }
 
 /// Build an OGC 3D Tiles 1.1 point cloud pyramid (`.glb` `POINTS` + `EXT_structural_metadata`)
-/// from one or more `.las` / `.laz` / `.copc.laz` files using bounded-RAM out-of-core streaming.
+/// from one or more `.las` / `.laz` / `.copc.laz` / `.e57` files using bounded-RAM out-of-core streaming.
 pub fn build_pointcloud_pyramid(cfg: &PointCloudConfig) -> Result<PointCloudStats> {
     let t0 = Instant::now();
     if cfg.inputs.is_empty() {
-        bail!("build-pointcloud requires at least one .las/.laz input");
+        bail!("build-pointcloud requires at least one .las/.laz/.e57 input");
     }
-    let files = io::collect_las_files(&cfg.inputs)?;
+    let files = io::collect_pointcloud_files(&cfg.inputs)?;
     if files.is_empty() {
-        bail!("No .las/.laz files found in provided inputs");
+        bail!("No .las/.laz/.e57 files found in provided inputs");
     }
 
     let geoid = if cfg.vertical_datum == VerticalDatumMode::Wgs84 || cfg.geoid_grid.is_some() {
@@ -185,7 +185,7 @@ pub fn build_pointcloud_pyramid(cfg: &PointCloudConfig) -> Result<PointCloudStat
             let mut l_max_z = f64::NEG_INFINITY;
             let mut l_count = 0u64;
 
-            io::stream_las_points(
+            io::stream_points(
                 f,
                 cfg.source_srs.as_deref(),
                 geoid.as_deref(),

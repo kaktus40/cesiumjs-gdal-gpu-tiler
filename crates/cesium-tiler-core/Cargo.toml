@@ -19,6 +19,7 @@ cesium-osm = { version = "0.3.3", path = "../cesium-osm", default-features = fal
 anyhow.workspace = true
 arrow.workspace = true
 bytemuck.workspace = true
+e57 = "0.11"
 flate2.workspace = true
 flatgeobuf.workspace = true
 gdal-sys.workspace = true

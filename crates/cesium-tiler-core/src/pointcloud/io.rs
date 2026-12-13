@@ -1,4 +1,4 @@
-//! LAS / LAZ / COPC streaming reader helpers for the point-cloud pipeline.
+//! LAS / LAZ / COPC / E57 streaming reader helpers for the point-cloud pipeline.
 //!
 //! Pure-Rust LAS 1.0-1.4 and LAZ/COPC decoding via the `laz` crate, plus CRS
 //! reprojection and bounded-RAM chunk flushing. Used by
@@ -126,15 +126,15 @@ fn parse_las_header<R: Read + Seek>(r: &mut R) -> Result<LasHeader> {
     })
 }
 
-pub(crate) fn collect_las_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+pub(crate) fn collect_pointcloud_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     for p in inputs {
         if p.is_dir() {
             for entry in std::fs::read_dir(p)? {
                 let ep = entry?.path();
                 if ep.is_dir() {
-                    out.extend(collect_las_files(&[ep])?);
-                } else if is_las_or_laz(&ep) {
+                    out.extend(collect_pointcloud_files(&[ep])?);
+                } else if is_pointcloud_input(&ep) {
                     out.push(ep);
                 }
             }
@@ -148,9 +148,9 @@ pub(crate) fn collect_las_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-fn is_las_or_laz(p: &Path) -> bool {
+fn is_pointcloud_input(p: &Path) -> bool {
     let low = p.to_string_lossy().to_ascii_lowercase();
-    low.ends_with(".las") || low.ends_with(".laz")
+    low.ends_with(".las") || low.ends_with(".laz") || low.ends_with(".e57")
 }
 
 fn classification_fallback_rgb(cls: u8, intensity: u16) -> [u8; 3] {
@@ -327,6 +327,168 @@ where
 #[inline]
 fn ptr_or_null() -> *const std::os::raw::c_char {
     std::ptr::null()
+}
+
+/// Unified streaming entry point: dispatches to the LAS/LAZ reader or to the
+/// pure-Rust E57 reader based on the file extension.
+pub(crate) fn stream_points<F>(
+    path: &Path,
+    source_srs: Option<&str>,
+    geoid: Option<&GeoidModel>,
+    vertical_shift: f64,
+    on_batch: F,
+) -> Result<()>
+where
+    F: FnMut(&[LasPoint]) -> Result<()>,
+{
+    let low = path.to_string_lossy().to_ascii_lowercase();
+    if low.ends_with(".e57") {
+        stream_e57_points(path, source_srs, geoid, vertical_shift, on_batch)
+    } else {
+        stream_las_points(path, source_srs, geoid, vertical_shift, on_batch)
+    }
+}
+
+/// Stream points from an ASTM E2807 (`.e57`) file into `LasPoint` batches,
+/// mirroring [`stream_las_points`]. Cartesian coordinates are interpreted in
+/// the source CRS given by `--source-srs` or by the file's `coordinateMetadata`
+/// WKT string, then reprojected to WGS84 (EPSG:4326) via GDAL.
+pub(crate) fn stream_e57_points<F>(
+    path: &Path,
+    source_srs: Option<&str>,
+    geoid: Option<&GeoidModel>,
+    vertical_shift: f64,
+    mut on_batch: F,
+) -> Result<()>
+where
+    F: FnMut(&[LasPoint]) -> Result<()>,
+{
+    use e57::E57Reader;
+
+    let mut reader = E57Reader::from_file(path)
+        .map_err(|e| anyhow::anyhow!("Failed to open E57 '{}': {}", path.display(), e))?;
+    let pcs = reader.pointclouds();
+    if pcs.is_empty() {
+        return Ok(());
+    }
+
+    ensure_gdal_registered();
+    let srs_str = source_srs
+        .map(str::to_string)
+        .or_else(|| reader.coordinate_metadata().map(str::to_string))
+        .filter(|s| !s.trim().is_empty());
+    let ct = if let Some(ref srs) = srs_str {
+        let c_srs = CString::new(srs.as_str())?;
+        unsafe {
+            let src = sys::OSRNewSpatialReference(ptr_or_null());
+            if sys::OSRSetFromUserInput(src, c_srs.as_ptr()) != 0 {
+                sys::OSRDestroySpatialReference(src);
+                bail!("Invalid source CRS '{}' for '{}'", srs, path.display());
+            }
+            sys::OSRSetAxisMappingStrategy(
+                src,
+                sys::OSRAxisMappingStrategy::OAMS_TRADITIONAL_GIS_ORDER,
+            );
+            let dst = sys::OSRNewSpatialReference(ptr_or_null());
+            sys::OSRImportFromEPSG(dst, 4326);
+            sys::OSRSetAxisMappingStrategy(
+                dst,
+                sys::OSRAxisMappingStrategy::OAMS_TRADITIONAL_GIS_ORDER,
+            );
+            let ct = if sys::OSRIsSame(src, dst) != 0 {
+                std::ptr::null_mut()
+            } else {
+                sys::OCTNewCoordinateTransformation(src, dst)
+            };
+            sys::OSRDestroySpatialReference(src);
+            sys::OSRDestroySpatialReference(dst);
+            ct
+        }
+    } else {
+        std::ptr::null_mut()
+    };
+
+    let res = (|| -> Result<()> {
+        let mut batch_pts: Vec<LasPoint> = Vec::with_capacity(8192);
+        for pc in &pcs {
+            let mut simple = reader
+                .pointcloud_simple(pc)
+                .map_err(|e| anyhow::anyhow!("Failed to open E57 point cloud: {}", e))?;
+            simple.apply_pose(true);
+            simple.spherical_to_cartesian(true);
+
+            let mut xs = Vec::with_capacity(8192);
+            let mut ys = Vec::with_capacity(8192);
+            let mut zs = Vec::with_capacity(8192);
+            let mut metas: Vec<([u8; 3], u8, u16)> = Vec::with_capacity(8192);
+
+            for pt_res in simple {
+                let pt = pt_res.map_err(|e| anyhow::anyhow!("E57 point read error: {}", e))?;
+                let (x, y, z) = match pt.cartesian {
+                    e57::CartesianCoordinate::Valid { x, y, z } => (x, y, z),
+                    e57::CartesianCoordinate::Direction { x, y, z } => (x, y, z),
+                    e57::CartesianCoordinate::Invalid => continue,
+                };
+                if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                    continue;
+                }
+                let intensity_u16 = pt
+                    .intensity
+                    .map(|v| (v.clamp(0.0, 1.0) * 65535.0) as u16)
+                    .unwrap_or(0);
+                let rgb = if let Some(c) = pt.color {
+                    [
+                        (c.red.clamp(0.0, 1.0) * 255.0) as u8,
+                        (c.green.clamp(0.0, 1.0) * 255.0) as u8,
+                        (c.blue.clamp(0.0, 1.0) * 255.0) as u8,
+                    ]
+                } else {
+                    classification_fallback_rgb(0, intensity_u16)
+                };
+                xs.push(x);
+                ys.push(y);
+                zs.push(z);
+                metas.push((rgb, 0u8, intensity_u16));
+
+                if xs.len() >= 8192 {
+                    flush_point_chunk(
+                        &mut xs,
+                        &mut ys,
+                        &mut zs,
+                        &mut metas,
+                        ct,
+                        geoid,
+                        vertical_shift,
+                        &mut batch_pts,
+                    );
+                    on_batch(&batch_pts)?;
+                    batch_pts.clear();
+                }
+            }
+            if !xs.is_empty() {
+                flush_point_chunk(
+                    &mut xs,
+                    &mut ys,
+                    &mut zs,
+                    &mut metas,
+                    ct,
+                    geoid,
+                    vertical_shift,
+                    &mut batch_pts,
+                );
+                on_batch(&batch_pts)?;
+                batch_pts.clear();
+            }
+        }
+        Ok(())
+    })();
+
+    if !ct.is_null() {
+        unsafe {
+            sys::OCTDestroyCoordinateTransformation(ct);
+        }
+    }
+    res
 }
 
 #[allow(clippy::too_many_arguments)]

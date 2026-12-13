@@ -257,7 +257,7 @@
           if (probe.ok) tilesets3d = [{ name: "3D Tiles", url: "/tiles3d/tileset.json" }];
         } catch (_) {}
       }
-      const DETAIL_MIN_ZOOM = 11;
+      const DETAIL_MIN_ZOOM = 0;
       const estimateCameraZoom = () => {
         const carto = viewer.camera.positionCartographic;
         if (!carto) return 0;

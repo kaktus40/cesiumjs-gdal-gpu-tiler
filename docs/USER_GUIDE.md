@@ -348,7 +348,7 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-### 5.4 Build an OGC 3D Tiles 1.1 Point Cloud Pyramid (`.las` / `.laz`)
+### 5.4 Build an OGC 3D Tiles 1.1 Point Cloud Pyramid (`.las` / `.laz` / `.e57`)
 ```rust
 use std::path::PathBuf;
 use cesium_tiler_core::pointcloud::{build_pointcloud_pyramid, PointCloudConfig};
