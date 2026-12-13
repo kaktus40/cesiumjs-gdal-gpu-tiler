@@ -11,8 +11,8 @@
 //! It is too large to load in a browser at once. This pipeline:
 //! 1. **Parses** the mesh (vertices, UVs, normals, faces, materials) — [`io`].
 //! 2. **Subdivides** it spatially into an adaptive octree of tiles ([`octree`]).
-//! 3. **Simplifies** each tile with QEM to produce LOD levels (planned).
-//! 4. **Re-bakes** textures into per-tile atlases (planned).
+//! 3. **Simplifies** each tile with QEM to produce LOD levels (delivered, optional --qem-ratio).
+//! 4. **Re-bakes** textures into per-tile atlases (layout + UV remap delivered; pixel compositing pending).
 //! 5. **Emits** quantized `.glb` 3D Tiles 1.1 (reuses [`crate::tiles3d`]).
 //!
 //! ## Current Status
