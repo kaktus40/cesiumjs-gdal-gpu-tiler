@@ -15,7 +15,7 @@ jobs:
     name: Format & Clippy (Linux x86_64)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install native dependencies (GDAL, libdeflate, SQLite, Clang)
         run: |
@@ -57,7 +57,7 @@ jobs:
             os: macos-latest
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
@@ -108,7 +108,7 @@ jobs:
       run:
         shell: bash -el {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Setup conda-forge toolchain (GDAL, libdeflate, SQLite, Clang)
         uses: mamba-org/setup-micromamba@v2
