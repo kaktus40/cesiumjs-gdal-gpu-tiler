@@ -9,7 +9,10 @@ use gdal_sys as sys;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Once, OnceLock};
+
+static VSIMEM_IMG_SEQ: AtomicU64 = AtomicU64::new(0);
 
 static GDAL_INIT: Once = Once::new();
 static JP2_DRIVERS_CACHE: OnceLock<Vec<(&'static str, &'static CStr)>> = OnceLock::new();
@@ -203,16 +206,121 @@ pub(crate) fn open_raster_readonly(path: &Path) -> Result<sys::GDALDatasetH> {
 /// Returns `None` if the file cannot be opened as a raster.
 pub fn image_dimensions(path: &Path) -> Option<(u32, u32)> {
     ensure_gdal_registered();
-    let h = open_raster_readonly(path).ok()?;
+    let ds = OwnedDataset::open_readonly(path).ok()?;
     unsafe {
-        let w = sys::GDALGetRasterXSize(h);
-        let hh = sys::GDALGetRasterYSize(h);
-        sys::GDALClose(h);
+        let w = sys::GDALGetRasterXSize(ds.0);
+        let hh = sys::GDALGetRasterYSize(ds.0);
         if w > 0 && hh > 0 {
             Some((w as u32, hh as u32))
         } else {
             None
         }
+    }
+}
+
+/// Decode any GDAL-readable image file (PNG, JPEG, TIFF, PPM, WebP, ...) into
+/// tightly packed row-major `RGBA8` pixels `(width, height, rgba_bytes)`.
+///
+/// Supports grayscale (expanded to `R=G=B`), RGB (`A=255`), and RGBA inputs.
+/// Returns `None` if the file cannot be opened or read as a raster.
+pub fn read_image_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    ensure_gdal_registered();
+    let ds = OwnedDataset::open_readonly(path).ok()?;
+    read_dataset_rgba(&ds)
+}
+
+/// Decode an in-memory encoded image buffer (PNG, JPEG, WebP, ...) via GDAL
+/// `/vsimem/` into tightly packed row-major `RGBA8` pixels `(width, height, rgba_bytes)`.
+///
+/// `ext_hint` should be the file extension without a leading dot (e.g. `"png"`,
+/// `"jpg"`, `"webp"`) or `"img"` when unknown so GDAL can pick a driver cleanly.
+pub fn read_image_rgba_from_bytes(bytes: &[u8], ext_hint: &str) -> Option<(u32, u32, Vec<u8>)> {
+    if bytes.is_empty() {
+        return None;
+    }
+    ensure_gdal_registered();
+    let seq = VSIMEM_IMG_SEQ.fetch_add(1, Ordering::Relaxed);
+    let ext = if ext_hint.is_empty() { "img" } else { ext_hint };
+    let vpath = CString::new(format!("/vsimem/ct_mesh_img_{seq}.{ext}")).ok()?;
+    unsafe {
+        let fp = sys::VSIFileFromMemBuffer(
+            vpath.as_ptr(),
+            bytes.as_ptr() as *mut u8,
+            bytes.len() as u64,
+            0,
+        );
+        if fp.is_null() {
+            return None;
+        }
+        sys::VSIFCloseL(fp);
+        let raw_ds = sys::GDALOpen(vpath.as_ptr(), sys::GDALAccess::GA_ReadOnly);
+        if raw_ds.is_null() {
+            sys::VSIUnlink(vpath.as_ptr());
+            return None;
+        }
+        let ds = OwnedDataset(raw_ds);
+        let out = read_dataset_rgba(&ds);
+        drop(ds);
+        sys::VSIUnlink(vpath.as_ptr());
+        out
+    }
+}
+
+fn read_dataset_rgba(ds: &OwnedDataset) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let w = sys::GDALGetRasterXSize(ds.0);
+        let h = sys::GDALGetRasterYSize(ds.0);
+        let bands = sys::GDALGetRasterCount(ds.0);
+        if w <= 0 || h <= 0 || bands <= 0 {
+            return None;
+        }
+        let wu = w as usize;
+        let hu = h as usize;
+        let mut rgba = vec![255u8; wu * hu * 4];
+        let line_space = (wu * 4) as c_int;
+
+        let read_band = |band_idx: c_int, dst_offset: usize, buf: &mut [u8]| -> bool {
+            let band = sys::GDALGetRasterBand(ds.0, band_idx);
+            if band.is_null() {
+                return false;
+            }
+            let err = sys::GDALRasterIO(
+                band,
+                sys::GDALRWFlag::GF_Read,
+                0,
+                0,
+                w,
+                h,
+                buf.as_mut_ptr().add(dst_offset) as *mut std::ffi::c_void,
+                w,
+                h,
+                1 as sys::GDALDataType::Type,
+                4,
+                line_space,
+            );
+            err == sys::CPLErr::CE_None
+        };
+
+        if bands >= 3 {
+            if !read_band(1, 0, &mut rgba)
+                || !read_band(2, 1, &mut rgba)
+                || !read_band(3, 2, &mut rgba)
+            {
+                return None;
+            }
+            if bands >= 4 && !read_band(4, 3, &mut rgba) {
+                return None;
+            }
+        } else {
+            if !read_band(1, 0, &mut rgba) {
+                return None;
+            }
+            for px in rgba.as_chunks_mut::<4>().0 {
+                px[1] = px[0];
+                px[2] = px[0];
+            }
+        }
+        Some((w as u32, h as u32, rgba))
     }
 }
 

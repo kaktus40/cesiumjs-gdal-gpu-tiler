@@ -68,8 +68,11 @@ pub struct MtlMaterial {
     pub ns: f32,
     /// Dissolve (1.0 = opaque, 0.0 = fully transparent).
     pub d: f32,
-    /// Diffuse texture path (from `map_Kd`), if any.
+    /// Diffuse texture path (from `map_Kd` or external glTF image URI), if any.
     pub map_kd: Option<PathBuf>,
+    /// Pre-decoded embedded RGBA8 texture `(width, height, rgba_bytes)` from
+    /// glTF `bufferView` or `data:` URI images, if any.
+    pub embedded_rgba: Option<(u32, u32, Vec<u8>)>,
 }
 
 impl Default for MtlMaterial {
@@ -82,6 +85,7 @@ impl Default for MtlMaterial {
             ns: 1.0,
             d: 1.0,
             map_kd: None,
+            embedded_rgba: None,
         }
     }
 }

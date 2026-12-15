@@ -32,9 +32,9 @@ with open(out, "w") as f:
             f.write(f"f {b} {d} {c}\n")
 PY
 
-echo "=== Without QEM (leaves only) ==="
+echo "=== Without QEM (--no-qem, leaves only) ==="
 "$TILER" build-mesh -i "$TMP/mesh.obj" -o "$TMP/noqem" \
-  --max-tris-per-node 8 2>&1 | tail -1
+  --max-tris-per-node 8 --no-qem 2>&1 | tail -1
 echo "glb files: $(find "$TMP/noqem" -name '*.glb' | wc -l)"
 echo ""
 echo "=== With --qem-ratio 0.25 (multi-LOD) ==="

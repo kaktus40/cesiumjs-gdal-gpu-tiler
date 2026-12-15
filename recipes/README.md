@@ -17,6 +17,9 @@ All core binaries (`cesium-tiler`, `cesium-export`, `cesium-viewer`) work standa
 ## Benchmarks
 - [`benchmarks/bench_pointcloud.sh`](benchmarks/bench_pointcloud.sh): Zero-download benchmark generating a 25,000-point synthetic LAS and reporting wall-clock time, peak RSS, tile count and total bytes for `build-pointcloud`.
 - [`benchmarks/bench_splats.sh`](benchmarks/bench_splats.sh): Zero-download benchmark generating a 10,000-Gaussian synthetic `.ply` and reporting wall-clock time, peak RSS, tile count and total bytes for `build-splats`.
+- [`benchmarks/bench_mesh_atlas.sh`](benchmarks/bench_mesh_atlas.sh): Zero-download before-vs-after benchmark comparing `build-mesh` without `--atlas` against `--atlas --atlas-format jpeg|webp` on a 4-material textured mesh (wall time, peak RSS, `.glb` count/size, and embedded texture check).
+- [`benchmarks/bench_mesh_gltf.sh`](benchmarks/bench_mesh_gltf.sh): Zero-download benchmark on a multi-primitive `.glb` with 2 embedded PNG textures comparing `--no-qem` (leaves only, no atlas) against default QEM (`0.5` multi-LOD) + `--atlas --atlas-format webp`.
+- [`benchmarks/bench_mesh_large_atlas.sh`](benchmarks/bench_mesh_large_atlas.sh): Zero-download benchmark on a larger 16-material (`256×256` noisy textures), 18,432-triangle multi-LOD mesh measuring per-tile sub-atlas cropping and interior LOD downsampling (`--no-atlas` vs `--atlas --atlas-format jpeg|webp`).
 
 ## Files
 - [`pipeline_rgealti_1m.toml`](./pipeline_rgealti_1m.toml) & [`run_rgealti_1m_pipeline.sh`](terrain/run_rgealti_1m_pipeline.sh): Bounded-disk streaming pipeline for **RGE ALTI® 1m (all France, `z=0..17`)** — tiles each department at `z=17`, deletes raw GeoTIFFs immediately (`keep_raw = false`), merges all departments into `z=0..17`, and exports sharded PMTiles v3 (`<= 45G` per shard) + benchmark metrics.

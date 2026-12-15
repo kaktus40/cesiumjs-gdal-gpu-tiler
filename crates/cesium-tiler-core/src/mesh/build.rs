@@ -20,14 +20,15 @@
 //! geo-referencing transform (ECEF matrix) is left to the caller / tileset
 //! consumer; vertices are written in their local frame.
 
-use super::atlas::{pack_for_mesh, remap_mesh_uvs, AtlasConfig};
+use super::atlas::{build_submesh_atlas, AtlasConfig};
 use super::georef::{georeference_mesh, node_region_bounds};
-use super::glb::encode_mesh_glb;
+use super::glb::{encode_mesh_glb_with_texture, EmbeddedTexture};
 use super::octree::{build_octree, OctreeConfig, OctreeNode};
 use super::qem::{simplify, QemConfig};
 use super::types::{ObjMesh, ObjTriangle, ObjVertex};
-use crate::gdal_io::VerticalDatumMode;
+use crate::gdal_io::{read_image_rgba, VerticalDatumMode};
 use crate::gzip_fast::{gzip_compress_if_beneficial, GZIP_MIN_SIZE};
+use crate::imagery::{encode_drape_texture, DrapeTextureFormat};
 use crate::meshopt_codec::MeshCompression;
 use crate::splats::UpAxis;
 use crate::storage::OutputFormat;
@@ -53,12 +54,17 @@ pub struct MeshBuildConfig {
     pub compression: MeshCompression,
     /// Whether to gzip-compress `.glb` files.
     pub gzip: bool,
-    /// Optional QEM target triangle ratio per node (None = no simplification).
+    /// Optional QEM target triangle ratio per node (default: `Some(0.5)`;
+    /// `None` disables QEM and emits leaf tiles only).
     pub qem_ratio: Option<f32>,
     /// Whether to repack per-material textures into a single atlas and remap UVs.
     pub atlas: bool,
     /// Maximum atlas side length in pixels when `atlas` is enabled.
     pub atlas_max_size: u32,
+    /// Image codec used when embedding the composited atlas texture (`Jpeg`, `Webp`, or `Ktx2`).
+    pub atlas_format: DrapeTextureFormat,
+    /// Texture encoding quality (`1..=100`) when `atlas` is enabled.
+    pub atlas_quality: u8,
     /// Optional local placement origin `LON,LAT,ALT` for un-georeferenced meshes.
     pub origin: Option<[f64; 3]>,
     /// Input up-axis convention used when placing local coordinates via `origin`.
@@ -82,9 +88,11 @@ impl Default for MeshBuildConfig {
             octree: OctreeConfig::default(),
             compression: MeshCompression::Quantize,
             gzip: false,
-            qem_ratio: None,
+            qem_ratio: Some(0.5),
             atlas: false,
             atlas_max_size: 2048,
+            atlas_format: DrapeTextureFormat::Jpeg,
+            atlas_quality: 80,
             origin: None,
             up_axis: UpAxis::Y,
             source_srs: None,
@@ -136,32 +144,34 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
         cfg.vertical_shift,
     )?;
 
-    // Optional texture atlas packing + UV remapping (algorithmic only; pixel
-    // compositing of the atlas image is left to the caller).
-    if cfg.atlas {
+    // Decode per-material textures once when `--atlas` is enabled; each octree
+    // node will crop, optionally downsample (for interior LODs), and pack only
+    // the materials & UV regions it actually references.
+    let decoded_textures: Vec<Option<(u32, u32, Vec<u8>)>> = if cfg.atlas {
         let base_dir = mesh
             .mtllib
             .as_ref()
             .and_then(|p| p.parent())
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        let mut dims: Vec<Option<(u32, u32)>> = vec![None; mesh.materials.len()];
-        for (i, mat) in mesh.materials.iter().enumerate() {
-            if let Some(rel) = &mat.map_kd {
-                let full = base_dir.join(rel);
-                dims[i] = crate::gdal_io::image_dimensions(&full);
-            }
-        }
-        let atlas_cfg = AtlasConfig {
-            max_size: cfg.atlas_max_size,
-            allow_rotation: true,
-        };
-        if let Some(layout) = pack_for_mesh(&mesh, &dims, &atlas_cfg) {
-            if layout.width > 0 && layout.height > 0 {
-                remap_mesh_uvs(&mut mesh, &layout);
-            }
-        }
-    }
+        mesh.materials
+            .iter()
+            .map(|mat| {
+                mat.embedded_rgba.clone().or_else(|| {
+                    mat.map_kd.as_ref().and_then(|rel| {
+                        let direct = Path::new(rel);
+                        if direct.exists() {
+                            read_image_rgba(direct)
+                        } else {
+                            read_image_rgba(&base_dir.join(rel))
+                        }
+                    })
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let octree = build_octree(&mesh, &cfg.octree);
 
@@ -180,6 +190,7 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
         total_bytes: &mut u64,
         leaves_written: &mut u64,
         georeferenced: bool,
+        decoded_textures: &[Option<(u32, u32, Vec<u8>)>],
         collected: &mut Vec<(String, Vec<u8>)>,
     ) -> Result<serde_json::Value> {
         let b = &node.bounds;
@@ -218,6 +229,7 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
                     total_bytes,
                     leaves_written,
                     georeferenced,
+                    decoded_textures,
                     collected,
                 )?;
                 children.push(child_val);
@@ -239,7 +251,38 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
             if sub.vertices.is_empty() || sub.triangles.is_empty() {
                 None
             } else {
-                let glb = encode_mesh_glb(&sub, cfg.compression).context("encode mesh glb")?;
+                let node_tex = if !decoded_textures.is_empty() {
+                    let atlas_cfg = AtlasConfig {
+                        max_size: cfg.atlas_max_size,
+                        allow_rotation: true,
+                    };
+                    let downsample_shift = if node.is_leaf { 0 } else { 1 };
+                    if let Some(sa) = build_submesh_atlas(
+                        &mut sub,
+                        decoded_textures,
+                        &atlas_cfg,
+                        downsample_shift,
+                    ) {
+                        let bytes = encode_drape_texture(
+                            &sa.rgba,
+                            sa.width as usize,
+                            sa.height as usize,
+                            cfg.atlas_format,
+                            cfg.atlas_quality,
+                        )
+                        .context("encode per-tile sub-atlas texture")?;
+                        Some(EmbeddedTexture {
+                            bytes,
+                            format: cfg.atlas_format,
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let glb = encode_mesh_glb_with_texture(&sub, cfg.compression, node_tex.as_ref())
+                    .context("encode mesh glb")?;
                 let payload = if cfg.gzip {
                     gzip_compress_if_beneficial(&glb, 9, GZIP_MIN_SIZE)?
                 } else {
@@ -296,6 +339,7 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
         &mut total_bytes,
         &mut leaves_written,
         georeferenced,
+        &decoded_textures,
         &mut collected,
     )?;
 
@@ -438,9 +482,11 @@ mod tests {
             },
             compression: MeshCompression::None,
             gzip: false,
-            qem_ratio: None,
+            qem_ratio: Some(0.5),
             atlas: false,
             atlas_max_size: 2048,
+            atlas_format: DrapeTextureFormat::Jpeg,
+            atlas_quality: 80,
             origin: None,
             up_axis: UpAxis::Y,
             source_srs: None,
@@ -460,5 +506,56 @@ mod tests {
         let sub = extract_submesh(&mesh, &[0]);
         assert_eq!(sub.triangle_count(), 1);
         assert!(sub.vertex_count() <= 3);
+    }
+
+    #[test]
+    fn build_mesh_with_atlas_embeds_webp_texture_in_glb() {
+        let dir = std::env::temp_dir().join("cesium_mesh_atlas_embed_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // Write a tiny 8x8 PPM texture referenced by an MTL material.
+        let mut ppm = b"P6\n8 8\n255\n".to_vec();
+        for i in 0..(8 * 8) {
+            ppm.extend_from_slice(&[((i * 19) % 255) as u8, 120, 60]);
+        }
+        fs::write(dir.join("tex.ppm"), ppm).unwrap();
+        fs::write(
+            dir.join("mesh.mtl"),
+            "newmtl mat0\nKd 1.0 1.0 1.0\nmap_Kd tex.ppm\n",
+        )
+        .unwrap();
+        let obj_path = dir.join("mesh.obj");
+        fs::write(
+            &obj_path,
+            "mtllib mesh.mtl\nusemtl mat0\n\
+             v 0 0 0\nv 10 0 0\nv 0 10 0\nv 10 10 0\n\
+             vt 0 0\nvt 1 0\nvt 0 1\nvt 1 1\n\
+             f 1/1 2/2 3/3\nf 2/2 4/4 3/3\n",
+        )
+        .unwrap();
+
+        let mesh = parse_obj(&obj_path).unwrap();
+        let out_dir = dir.join("out");
+        let cfg = MeshBuildConfig {
+            mesh,
+            output: out_dir.clone(),
+            atlas: true,
+            atlas_max_size: 256,
+            atlas_format: DrapeTextureFormat::Webp,
+            atlas_quality: 80,
+            ..Default::default()
+        };
+        let stats = build_mesh(&cfg).unwrap();
+        assert_eq!(stats.leaves_written, 1);
+
+        let glb = fs::read(out_dir.join("root.glb")).unwrap();
+        let jlen = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
+        assert_eq!(json["images"][0]["mimeType"], "image/webp");
+        assert!(json["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"] == 0);
+        let used = json["extensionsUsed"].as_array().unwrap();
+        assert!(used.iter().any(|v| v == "EXT_texture_webp"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

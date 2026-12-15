@@ -698,10 +698,13 @@ enum Commands {
         /// Geometry compression mode: none, quantize (default), or meshopt
         #[arg(long, value_enum, default_value = "quantize")]
         compression: CliMeshCompression,
-        /// QEM simplification ratio per node (0.0..=1.0). When set, interior
+        /// QEM simplification ratio per node (0.0..=1.0, default: 0.5). Interior
         /// nodes also carry a simplified LOD mesh (multi-LOD REPLACE pyramid).
-        #[arg(long)]
-        qem_ratio: Option<f32>,
+        #[arg(long, default_value_t = 0.5)]
+        qem_ratio: f32,
+        /// Disable QEM simplification and emit leaf tiles only
+        #[arg(long, default_value_t = false)]
+        no_qem: bool,
         /// Enable gzip compression on .glb files
         #[arg(long, default_value_t = false)]
         gzip: bool,
@@ -711,6 +714,12 @@ enum Commands {
         /// Maximum atlas side length in pixels when --atlas is enabled (default: 2048)
         #[arg(long, default_value_t = 2048)]
         atlas_max_size: u32,
+        /// Atlas texture image format when --atlas is enabled: jpeg (default), webp, or ktx2
+        #[arg(long, value_enum, default_value_t = CliDrapeFormat::Jpeg)]
+        atlas_format: CliDrapeFormat,
+        /// Atlas texture encoding quality (1..=100, default: 80)
+        #[arg(long, default_value_t = 80)]
+        atlas_quality: u8,
         /// Local placement origin `LON,LAT,ALT` (WGS84 degrees & meters) for un-georeferenced meshes
         #[arg(long, value_name = "LON,LAT,ALT")]
         origin: Option<String>,
@@ -1077,8 +1086,11 @@ fn main() -> Result<()> {
             compression,
             gzip,
             qem_ratio,
+            no_qem,
             atlas,
             atlas_max_size,
+            atlas_format,
+            atlas_quality,
             origin,
             up_axis,
             source_srs,
@@ -1129,6 +1141,11 @@ fn main() -> Result<()> {
                 CliMeshCompression::Quantize => cesium_tiler_core::MeshCompression::Quantize,
                 CliMeshCompression::Meshopt => cesium_tiler_core::MeshCompression::Meshopt,
             };
+            let eff_atlas_format = match atlas_format {
+                CliDrapeFormat::Jpeg => cesium_tiler_core::DrapeTextureFormat::Jpeg,
+                CliDrapeFormat::Webp => cesium_tiler_core::DrapeTextureFormat::Webp,
+                CliDrapeFormat::Ktx2 => cesium_tiler_core::DrapeTextureFormat::Ktx2,
+            };
             let cfg = cesium_tiler_core::mesh::MeshBuildConfig {
                 mesh,
                 output: output.clone(),
@@ -1140,9 +1157,11 @@ fn main() -> Result<()> {
                 },
                 compression: eff_compression,
                 gzip,
-                qem_ratio,
+                qem_ratio: if no_qem { None } else { Some(qem_ratio) },
                 atlas,
                 atlas_max_size,
+                atlas_format: eff_atlas_format,
+                atlas_quality,
                 origin: parsed_origin,
                 up_axis: eff_up,
                 source_srs,

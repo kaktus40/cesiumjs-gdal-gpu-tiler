@@ -196,12 +196,16 @@ pub fn simplify(mesh: &ObjMesh, config: &QemConfig) -> ObjMesh {
         x
     }
 
-    // Build edge set: (u, v) with u < v.
+    // Build edge set (u < v) and per-vertex incident face lists for O(1) local updates.
     let mut edges: HashMap<(usize, usize), ()> = HashMap::new();
-    for tri in mesh.triangles.iter() {
+    let mut vert_faces: Vec<Vec<usize>> = vec![Vec::new(); n_verts];
+    for (fi, tri) in mesh.triangles.iter().enumerate() {
         let vs = [tri.v[0] as usize, tri.v[1] as usize, tri.v[2] as usize];
         for k in 0..3 {
             let a = vs[k];
+            if a < n_verts {
+                vert_faces[a].push(fi);
+            }
             let b = vs[(k + 1) % 3];
             if a == b {
                 continue;
@@ -307,43 +311,48 @@ pub fn simplify(mesh: &ObjMesh, config: &QemConfig) -> ObjMesh {
         vertex_alive[v] = false;
         parent[v] = u;
 
-        // Update UV: keep u's UV (already in mesh.uvs[u] if valid).
-        // Update faces: replace v with u, remove degenerate triangles.
-        for face in faces.iter_mut() {
-            if let Some(f) = face {
+        // Update only faces incident to `v` (and prune dead/degenerate faces from `u`).
+        let v_faces = std::mem::take(&mut vert_faces[v]);
+        for fi in v_faces {
+            if let Some(f) = faces[fi].as_mut() {
                 for vi in f.v.iter_mut() {
-                    let old = *vi as usize;
-                    if old == v {
-                        *vi = u as i32;
-                    } else {
-                        // Map through parent.
-                        *vi = find(&mut parent, old) as i32;
-                    }
+                    let r = find(&mut parent, *vi as usize);
+                    *vi = r as i32;
                 }
-                // Check degenerate.
                 if f.v[0] == f.v[1] || f.v[1] == f.v[2] || f.v[0] == f.v[2] {
-                    *face = None;
+                    faces[fi] = None;
                     current_tris -= 1;
+                } else {
+                    vert_faces[u].push(fi);
                 }
             }
         }
-
-        // Refresh edges incident to u: find all edges involving u or v's neighbors.
-        // Collect unique edge endpoints from remaining faces.
+        // Compact `vert_faces[u]` and collect edges incident to `u`.
         let mut affected: Vec<(usize, usize)> = Vec::new();
-        for f in faces.iter().flatten() {
+        vert_faces[u].retain(|&fi| {
+            let Some(f) = faces[fi].as_mut() else {
+                return false;
+            };
+            for vi in f.v.iter_mut() {
+                *vi = find(&mut parent, *vi as usize) as i32;
+            }
+            if f.v[0] == f.v[1] || f.v[1] == f.v[2] || f.v[0] == f.v[2] {
+                faces[fi] = None;
+                current_tris -= 1;
+                return false;
+            }
             let vs = [f.v[0] as usize, f.v[1] as usize, f.v[2] as usize];
             for k in 0..3 {
-                let a = find(&mut parent, vs[k]);
-                let b = find(&mut parent, vs[(k + 1) % 3]);
+                let a = vs[k];
+                let b = vs[(k + 1) % 3];
                 if a != b {
-                    let key = if a < b { (a, b) } else { (b, a) };
-                    if !affected.contains(&key) {
-                        affected.push(key);
-                    }
+                    affected.push(if a < b { (a, b) } else { (b, a) });
                 }
             }
-        }
+            true
+        });
+        affected.sort_unstable();
+        affected.dedup();
         // Re-push affected edges with updated costs.
         for (a, b) in affected {
             if vertex_alive[a] && vertex_alive[b] {

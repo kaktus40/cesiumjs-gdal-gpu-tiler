@@ -19,18 +19,35 @@
 //! QEM simplification or atlas packing (those are separate increments). It also
 //! does not emit `tileset.json`; the caller assembles tiles into a tileset.
 
+use crate::imagery::DrapeTextureFormat;
 use crate::mesh::types::ObjMesh;
 use crate::meshopt_codec::{encode_meshopt_triangles, encode_meshopt_vertices, MeshCompression};
 use anyhow::{bail, Result};
 use serde_json::json;
 
-/// Encode an [`ObjMesh`] into a binary glTF 2.0 (`.glb`) payload.
+/// Encoded texture image ready to be embedded inside a `.glb` asset.
+#[derive(Debug, Clone)]
+pub struct EmbeddedTexture {
+    /// Encoded image payload (JPEG, WebP, or KTX2).
+    pub bytes: Vec<u8>,
+    /// Image codec & matching glTF extension (`DrapeTextureFormat`).
+    pub format: DrapeTextureFormat,
+}
+
+/// Encode an [`ObjMesh`] into a binary glTF 2.0 (`.glb`) payload without an embedded texture.
 ///
-/// `center` is the tile center in the mesh's local frame (meters); positions are
-/// stored relative to it is **not** applied here — vertices are written as-is and
-/// the caller is responsible for any geo-referencing transform in `tileset.json`.
-/// Pass `MeshCompression::None` for raw `f32` output.
+/// Convenience wrapper around [`encode_mesh_glb_with_texture`].
 pub fn encode_mesh_glb(mesh: &ObjMesh, compression: MeshCompression) -> Result<Vec<u8>> {
+    encode_mesh_glb_with_texture(mesh, compression, None)
+}
+
+/// Encode an [`ObjMesh`] into a binary glTF 2.0 (`.glb`) payload, optionally
+/// embedding a packed atlas texture (`baseColorTexture`) in the binary chunk.
+pub fn encode_mesh_glb_with_texture(
+    mesh: &ObjMesh,
+    compression: MeshCompression,
+    texture: Option<&EmbeddedTexture>,
+) -> Result<Vec<u8>> {
     if mesh.vertices.is_empty() || mesh.triangles.is_empty() {
         bail!("Cannot encode empty mesh GLB");
     }
@@ -428,6 +445,23 @@ pub fn encode_mesh_glb(mesh: &ObjMesh, compression: MeshCompression) -> Result<V
     };
     views.push(idx_bv.clone());
     let idx_vi = views.len() - 1;
+    let img_vi = texture.map(|tex| {
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let off = bin.len();
+        bin.extend_from_slice(&tex.bytes);
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+        let vi = views.len();
+        views.push(json!({
+            "buffer": 0,
+            "byteOffset": off,
+            "byteLength": tex.bytes.len()
+        }));
+        vi
+    });
 
     // Fix accessors to reference correct bufferView indices.
     // pos_acc currently "bufferView": 0 (correct, pos_vi=0).
@@ -483,12 +517,16 @@ pub fn encode_mesh_glb(mesh: &ObjMesh, compression: MeshCompression) -> Result<V
         "material": 0
     });
 
+    let mut pbr = json!({
+        "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+        "metallicFactor": 0.1,
+        "roughnessFactor": 0.8
+    });
+    if texture.is_some() {
+        pbr["baseColorTexture"] = json!({ "index": 0 });
+    }
     let materials = json!([{
-        "pbrMetallicRoughness": {
-            "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
-            "metallicFactor": 0.1,
-            "roughnessFactor": 0.8
-        },
+        "pbrMetallicRoughness": pbr,
         "doubleSided": false
     }]);
 
@@ -501,6 +539,19 @@ pub fn encode_mesh_glb(mesh: &ObjMesh, compression: MeshCompression) -> Result<V
     if use_meshopt {
         extensions_used.push("EXT_meshopt_compression");
         extensions_required.push("EXT_meshopt_compression");
+    }
+    if let Some(tex) = texture {
+        match tex.format {
+            DrapeTextureFormat::Jpeg => {}
+            DrapeTextureFormat::Webp => {
+                extensions_used.push("EXT_texture_webp");
+                extensions_required.push("EXT_texture_webp");
+            }
+            DrapeTextureFormat::Ktx2 => {
+                extensions_used.push("KHR_texture_basisu");
+                extensions_required.push("KHR_texture_basisu");
+            }
+        }
     }
 
     let buffers = if use_meshopt {
@@ -529,6 +580,30 @@ pub fn encode_mesh_glb(mesh: &ObjMesh, compression: MeshCompression) -> Result<V
     }
     if !extensions_required.is_empty() {
         json_val["extensionsRequired"] = json!(extensions_required);
+    }
+    if let (Some(tex), Some(ivi)) = (texture, img_vi) {
+        json_val["images"] = json!([{
+            "bufferView": ivi,
+            "mimeType": tex.format.mime_type()
+        }]);
+        json_val["samplers"] = json!([{
+            "magFilter": 9729,
+            "minFilter": 9987,
+            "wrapS": 33071,
+            "wrapT": 33071
+        }]);
+        let tex_obj = match tex.format {
+            DrapeTextureFormat::Jpeg => json!({ "sampler": 0, "source": 0 }),
+            DrapeTextureFormat::Webp => json!({
+                "sampler": 0,
+                "extensions": { "EXT_texture_webp": { "source": 0 } }
+            }),
+            DrapeTextureFormat::Ktx2 => json!({
+                "sampler": 0,
+                "extensions": { "KHR_texture_basisu": { "source": 0 } }
+            }),
+        };
+        json_val["textures"] = json!([tex_obj]);
     }
 
     // Pad bin to 4.

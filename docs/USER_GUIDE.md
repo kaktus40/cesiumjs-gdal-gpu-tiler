@@ -395,6 +395,24 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
+### 5.4c Build an OGC 3D Tiles 1.1 Photogrammetric Mesh Pyramid (`build-mesh`)
+Converts `.obj` (+ `.mtl` + textures) or `.glb`/`.gltf` (including multi-primitive materials and embedded textures) into a multi-LOD OGC 3D Tiles 1.1 pyramid (`--qem-ratio 0.5` by default; pass `--no-qem` for leaf-only output).
+
+```bash
+# Multi-LOD pyramid with per-tile WebP sub-atlas and ECEF placement
+cesium-tiler build-mesh \
+  -i ./scene.glb \
+  -o ./output/mesh \
+  --atlas --atlas-format webp --atlas-quality 80 \
+  --origin 2.3522,48.8566,45.0
+```
+
+| Option | Default | Trade-off |
+| --- | --- | --- |
+| `--qem-ratio` / `--no-qem` | `0.5` | Multi-LOD `REPLACE` adds ~7% size for smooth coarse-to-fine streaming; `--no-qem` emits leaves only |
+| `--atlas-format` | `jpeg` | `webp` is typically ~25–30% smaller on smooth photogrammetry; `jpeg` is faster on high-frequency noise; `ktx2` reduces GPU VRAM |
+| `--compression` | `quantize` | `meshopt` adds vertex/index compression over `KHR_mesh_quantization` |
+
 ### 5.5 Query Geoid Undulation, Decode a Tile, or Export SQLite to Static Files
 ```rust
 use std::path::{Path, PathBuf};

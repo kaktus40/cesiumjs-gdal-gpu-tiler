@@ -11,8 +11,8 @@
 //! It is too large to load in a browser at once. This pipeline:
 //! 1. **Parses** the mesh (vertices, UVs, normals, faces, materials) — [`io`].
 //! 2. **Subdivides** it spatially into an adaptive octree of tiles ([`octree`]).
-//! 3. **Simplifies** each tile with QEM to produce LOD levels (delivered, optional --qem-ratio).
-//! 4. **Re-bakes** textures into per-tile atlases (layout + UV remap delivered; pixel compositing pending).
+//! 3. **Simplifies** each tile with QEM to produce multi-LOD `REPLACE` levels (default `--qem-ratio 0.5`, opt-out via `--no-qem`).
+//! 4. **Re-bakes** textures into per-tile atlases (MaxRects packing, UV remap, and RGBA pixel compositing into JPEG/WebP/KTX2).
 //! 5. **Emits** quantized `.glb` 3D Tiles 1.1 (reuses [`crate::tiles3d`]).
 //!
 //! ## Current Status
@@ -46,9 +46,12 @@ pub mod octree;
 pub mod qem;
 pub mod types;
 
-pub use atlas::{pack_for_mesh, pack_rects, remap_mesh_uvs, AtlasConfig, AtlasLayout, AtlasRect};
+pub use atlas::{
+    build_submesh_atlas, composite_atlas_rgba, pack_for_mesh, pack_rects, remap_mesh_uvs,
+    AtlasConfig, AtlasLayout, AtlasRect, SubmeshAtlas,
+};
 pub use build::{build_mesh, MeshBuildConfig, MeshBuildStats};
-pub use glb::encode_mesh_glb;
+pub use glb::{encode_mesh_glb, encode_mesh_glb_with_texture, EmbeddedTexture};
 pub use octree::{build_octree, OctreeConfig, OctreeNode};
 pub use qem::{simplify, simplify_lod_levels, QemConfig};
 pub use types::{Material, MeshBounds, MtlMaterial, ObjMesh, ObjTriangle, ObjVertex, TextureRef};

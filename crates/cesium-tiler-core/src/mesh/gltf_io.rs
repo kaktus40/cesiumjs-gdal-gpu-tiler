@@ -1,18 +1,20 @@
-//! # Minimal glTF 2.0 Importer (`gltf_io`)
+//! # glTF 2.0 Importer (`gltf_io`)
 //!
 //! Reads a glTF 2.0 asset (`.glb` binary container or `.gltf` JSON + external
-//! `.bin`) and converts its first mesh primitive into an [`ObjMesh`] so it can
-//! flow through the same `build-mesh` pipeline as Wavefront OBJ.
+//! `.bin` / images or base64 data URIs) and converts all `TRIANGLES` mesh
+//! primitives into an [`ObjMesh`] (including materials and textures) so it can
+//! flow through `build-mesh` and the texture atlas pipeline.
 //!
 //! ## Scope
 //!
-//! This is a **minimal, dependency-free** importer: it handles a single mesh
-//! with a single primitive, reading `POSITION`, `NORMAL`, `TEXCOORD_0` and
-//! index accessors. Images/textures and animations are ignored; materials are
-//! reduced to a single default material. It is sufficient to tile glTF meshes
-//! produced by common photogrammetry exporters.
+//! Dependency-free importer supporting multiple meshes/primitives, `POSITION`,
+//! `NORMAL`, `TEXCOORD_0`, index accessors (skipping non-triangle modes),
+//! `pbrMetallicRoughness` materials (`baseColorFactor`, `baseColorTexture`,
+//! `EXT_texture_webp`), and images stored in `bufferView`s, `data:` URIs, or
+//! external files.
 
-use crate::mesh::types::{ObjMesh, ObjNormal, ObjTriangle, ObjUv, ObjVertex};
+use crate::gdal_io::read_image_rgba_from_bytes;
+use crate::mesh::types::{MtlMaterial, ObjMesh, ObjNormal, ObjTriangle, ObjUv, ObjVertex};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::fs;
@@ -78,15 +80,7 @@ fn read_gltf(path: &Path) -> Result<(Value, Vec<Vec<u8>>)> {
         for b in bufs {
             if let Some(uri) = b.get("uri").and_then(|u| u.as_str()) {
                 if uri.starts_with("data:") {
-                    let comma = uri.find(',').context("malformed data URI")?;
-                    let (meta, payload) = uri.split_at(comma);
-                    let payload = &payload[1..];
-                    let bytes = if meta.ends_with(";base64") {
-                        base64_decode(payload)?
-                    } else {
-                        payload.as_bytes().to_vec()
-                    };
-                    buffers.push(bytes);
+                    buffers.push(decode_data_uri(uri)?.0);
                     continue;
                 } else {
                     let full = base.join(uri);
@@ -103,7 +97,7 @@ fn read_gltf(path: &Path) -> Result<(Value, Vec<Vec<u8>>)> {
     Ok((json, buffers))
 }
 
-fn convert(json: &Value, buffers: &[Vec<u8>], _path: &Path) -> Result<ObjMesh> {
+fn convert(json: &Value, buffers: &[Vec<u8>], path: &Path) -> Result<ObjMesh> {
     let meshes = json
         .get("meshes")
         .and_then(|m| m.as_array())
@@ -117,7 +111,11 @@ fn convert(json: &Value, buffers: &[Vec<u8>], _path: &Path) -> Result<ObjMesh> {
         .and_then(|b| b.as_array())
         .context("no bufferViews")?;
 
-    let mut out = ObjMesh::default();
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut out = ObjMesh {
+        materials: extract_materials(json, buffers, buffer_views, base_dir),
+        ..Default::default()
+    };
     let mut has_any = false;
 
     for mesh in meshes {
@@ -180,6 +178,13 @@ fn convert(json: &Value, buffers: &[Vec<u8>], _path: &Path) -> Result<ObjMesh> {
                 continue; // skip non-triangle primitives
             }
 
+            let mat_idx = prim
+                .get("material")
+                .and_then(|v| v.as_u64())
+                .map(|x| x as i32)
+                .filter(|&x| (x as usize) < out.materials.len())
+                .unwrap_or(-1);
+
             let base_v = out.vertices.len() as i32;
             let base_uv = out.uvs.len() as i32;
             let base_n = out.normals.len() as i32;
@@ -234,7 +239,7 @@ fn convert(json: &Value, buffers: &[Vec<u8>], _path: &Path) -> Result<ObjMesh> {
                     } else {
                         [-1, -1, -1]
                     },
-                    material: -1,
+                    material: mat_idx,
                 });
             }
             has_any = true;
@@ -419,4 +424,287 @@ fn base64_decode(input: &str) -> Result<Vec<u8>> {
         }
     }
     Ok(out)
+}
+
+fn decode_data_uri(uri: &str) -> Result<(Vec<u8>, Option<&str>)> {
+    let comma = uri.find(',').context("malformed data URI")?;
+    let (meta, payload) = uri.split_at(comma);
+    let payload = &payload[1..];
+    let bytes = if meta.ends_with(";base64") {
+        base64_decode(payload)?
+    } else {
+        payload.as_bytes().to_vec()
+    };
+    let mime = meta
+        .strip_prefix("data:")
+        .and_then(|s| s.split(';').next())
+        .filter(|s| !s.is_empty());
+    Ok((bytes, mime))
+}
+
+fn mime_to_ext(mime: Option<&str>) -> &'static str {
+    match mime.map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("image/png") => "png",
+        Some("image/jpeg") | Some("image/jpg") => "jpg",
+        Some("image/webp") => "webp",
+        Some("image/tiff") => "tif",
+        _ => "img",
+    }
+}
+
+/// Extract glTF materials and their baseColor textures (from `bufferView`,
+/// `data:` URI, or external file URI) into [`MtlMaterial`] entries.
+fn extract_materials(
+    json: &Value,
+    buffers: &[Vec<u8>],
+    buffer_views: &[Value],
+    base_dir: &Path,
+) -> Vec<MtlMaterial> {
+    let mats = match json.get("materials").and_then(|v| v.as_array()) {
+        Some(m) if !m.is_empty() => m,
+        _ => return Vec::new(),
+    };
+    let textures = json
+        .get("textures")
+        .and_then(|v| v.as_array())
+        .map(|v| v.as_slice())
+        .unwrap_or(&[]);
+    let images = json
+        .get("images")
+        .and_then(|v| v.as_array())
+        .map(|v| v.as_slice())
+        .unwrap_or(&[]);
+
+    mats.iter()
+        .enumerate()
+        .map(|(idx, m)| {
+            let mut out = MtlMaterial {
+                name: m
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| format!("gltf_mat_{idx}")),
+                ..Default::default()
+            };
+            let pbr = m.get("pbrMetallicRoughness");
+            if let Some(factor) = pbr
+                .and_then(|p| p.get("baseColorFactor"))
+                .and_then(|v| v.as_array())
+            {
+                if factor.len() >= 3 {
+                    out.kd = [
+                        factor[0].as_f64().unwrap_or(1.0) as f32,
+                        factor[1].as_f64().unwrap_or(1.0) as f32,
+                        factor[2].as_f64().unwrap_or(1.0) as f32,
+                    ];
+                }
+                if factor.len() >= 4 {
+                    out.d = factor[3].as_f64().unwrap_or(1.0) as f32;
+                }
+            }
+
+            let tex_idx = pbr
+                .and_then(|p| p.get("baseColorTexture"))
+                .and_then(|t| t.get("index"))
+                .and_then(|v| v.as_u64())
+                .map(|x| x as usize);
+
+            if let Some(tex) = tex_idx.and_then(|ti| textures.get(ti)) {
+                let img_idx = tex
+                    .get("source")
+                    .and_then(|v| v.as_u64())
+                    .or_else(|| {
+                        tex.get("extensions")
+                            .and_then(|e| e.get("EXT_texture_webp"))
+                            .and_then(|w| w.get("source"))
+                            .and_then(|v| v.as_u64())
+                    })
+                    .map(|x| x as usize);
+
+                if let Some(img) = img_idx.and_then(|ii| images.get(ii)) {
+                    if let Some(bv_idx) = img.get("bufferView").and_then(|v| v.as_u64()) {
+                        if let Some(bv) = buffer_views.get(bv_idx as usize) {
+                            let buf_idx =
+                                bv.get("buffer").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                            let byte_off =
+                                bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                            let byte_len =
+                                bv.get("byteLength").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                            if let Some(buf) = buffers.get(buf_idx) {
+                                if byte_off + byte_len <= buf.len() {
+                                    let ext_hint =
+                                        mime_to_ext(img.get("mimeType").and_then(|v| v.as_str()));
+                                    out.embedded_rgba = read_image_rgba_from_bytes(
+                                        &buf[byte_off..byte_off + byte_len],
+                                        ext_hint,
+                                    );
+                                }
+                            }
+                        }
+                    } else if let Some(uri) = img.get("uri").and_then(|v| v.as_str()) {
+                        if uri.starts_with("data:") {
+                            if let Ok((bytes, mime)) = decode_data_uri(uri) {
+                                out.embedded_rgba =
+                                    read_image_rgba_from_bytes(&bytes, mime_to_ext(mime));
+                            }
+                        } else {
+                            out.map_kd = Some(base_dir.join(uri));
+                        }
+                    }
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::imagery::{encode_drape_texture, DrapeTextureFormat};
+
+    #[test]
+    fn parse_gltf_reads_multi_primitive_materials_and_embedded_textures() {
+        let dir = std::env::temp_dir().join(format!("ct_gltf_mat_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let glb_path = dir.join("multi.glb");
+
+        // Two 4x4 JPEG textures: red (mat 0) and green (mat 1).
+        let red_rgba = [255, 0, 0, 255].repeat(16);
+        let green_rgba = [0, 255, 0, 255].repeat(16);
+        let tex0 = encode_drape_texture(&red_rgba, 4, 4, DrapeTextureFormat::Jpeg, 95).unwrap();
+        let tex1 = encode_drape_texture(&green_rgba, 4, 4, DrapeTextureFormat::Jpeg, 95).unwrap();
+
+        let positions: [[f32; 3]; 6] = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+        ];
+        let uvs: [[f32; 2]; 6] = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+        ];
+
+        let mut bin = Vec::new();
+        let pos_off = bin.len();
+        for p in &positions {
+            for f in p {
+                bin.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        let pos_len = bin.len() - pos_off;
+
+        let uv_off = bin.len();
+        for u in &uvs {
+            for f in u {
+                bin.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        let uv_len = bin.len() - uv_off;
+
+        let idx0_off = bin.len();
+        for i in [0u16, 1, 2] {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        let idx0_len = bin.len() - idx0_off;
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+
+        let idx1_off = bin.len();
+        for i in [3u16, 4, 5] {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        let idx1_len = bin.len() - idx1_off;
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+
+        let t0_off = bin.len();
+        bin.extend_from_slice(&tex0);
+        let t0_len = tex0.len();
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+
+        let t1_off = bin.len();
+        bin.extend_from_slice(&tex1);
+        let t1_len = tex1.len();
+        while !bin.len().is_multiple_of(4) {
+            bin.push(0);
+        }
+
+        let json_val = serde_json::json!({
+            "asset": { "version": "2.0" },
+            "buffers": [{ "byteLength": bin.len() }],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": pos_off, "byteLength": pos_len },
+                { "buffer": 0, "byteOffset": uv_off, "byteLength": uv_len },
+                { "buffer": 0, "byteOffset": idx0_off, "byteLength": idx0_len },
+                { "buffer": 0, "byteOffset": idx1_off, "byteLength": idx1_len },
+                { "buffer": 0, "byteOffset": t0_off, "byteLength": t0_len },
+                { "buffer": 0, "byteOffset": t1_off, "byteLength": t1_len }
+            ],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3" },
+                { "bufferView": 1, "componentType": 5126, "count": 6, "type": "VEC2" },
+                { "bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR" },
+                { "bufferView": 3, "componentType": 5123, "count": 3, "type": "SCALAR" }
+            ],
+            "images": [
+                { "bufferView": 4, "mimeType": "image/jpeg" },
+                { "bufferView": 5, "mimeType": "image/jpeg" }
+            ],
+            "textures": [
+                { "source": 0 },
+                { "source": 1 }
+            ],
+            "materials": [
+                { "name": "red_mat", "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } },
+                { "name": "green_mat", "pbrMetallicRoughness": { "baseColorTexture": { "index": 1 } } }
+            ],
+            "meshes": [{
+                "primitives": [
+                    { "attributes": { "POSITION": 0, "TEXCOORD_0": 1 }, "indices": 2, "material": 0 },
+                    { "attributes": { "POSITION": 0, "TEXCOORD_0": 1 }, "indices": 3, "material": 1 }
+                ]
+            }]
+        });
+
+        let mut json_bytes = serde_json::to_vec(&json_val).unwrap();
+        while !json_bytes.len().is_multiple_of(4) {
+            json_bytes.push(b' ');
+        }
+        let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut glb = Vec::with_capacity(total_len);
+        glb.extend_from_slice(&0x46546C67u32.to_le_bytes());
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total_len as u32).to_le_bytes());
+        glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        glb.extend_from_slice(&json_bytes);
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x004E4942u32.to_le_bytes());
+        glb.extend_from_slice(&bin);
+        fs::write(&glb_path, &glb).unwrap();
+
+        let parsed = parse_gltf(&glb_path).unwrap();
+        assert_eq!(parsed.triangles.len(), 2);
+        assert_eq!(parsed.materials.len(), 2);
+        assert_eq!(parsed.triangles[0].material, 0);
+        assert_eq!(parsed.triangles[1].material, 1);
+        assert!(parsed.materials[0].embedded_rgba.is_some());
+        assert!(parsed.materials[1].embedded_rgba.is_some());
+        let (w0, h0, _) = parsed.materials[0].embedded_rgba.as_ref().unwrap();
+        assert_eq!((*w0, *h0), (4, 4));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
