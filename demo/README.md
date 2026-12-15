@@ -4,6 +4,10 @@ Static, zero-backend CesiumJS demo published at
 <https://kaktus40.github.io/cesiumjs-gdal-gpu-tiler/demo/> by
 `.github/workflows/docs.yml`.
 
+`demo/index.html` is a **generated copy** of [`viewer/index.html`](../viewer/README.md) (the viewer
+source, manifest format and query-string options are documented there); edit `viewer/index.html`,
+then rerun `recipes/build_pages_demo.sh`. `demo/layers.json` is the manifest of this demo.
+
 Paris Seine / Trocadero / Eiffel Tower window
 (`2.2810..2.2970E, 48.8525..48.8660N`):
 

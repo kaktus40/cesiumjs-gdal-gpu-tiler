@@ -29,7 +29,9 @@ Every new feature, CLI subcommand, or configuration option must update the follo
   - Explain **why** the feature exists and the underlying geospatial / 3D / GPU concepts in plain, accessible words for a developer with no prior domain background (geodesy, ECEF/ENU, quaternions, 3D Tiles LODs, compression, etc.), linking to exact modules.
 - **Diagrams & Visuals**:
   - Whenever a new pipeline step or architectural concept is introduced, update `docs/generate_doc_diagrams.py`, regenerate the PNGs in `docs/images/`, visually inspect the rendered images, and embed them in the guides.
-
+- **GitHub Pages site & static viewer (keep them evolving in parallel with the tiler)**:
+  - `viewer/index.html` (with `viewer/layers.example.json` and `viewer/README.md`) is the **single source** of the static, zero-backend viewer; `recipes/build_pages_demo.sh` copies it to `demo/index.html`, which `.github/workflows/docs.yml` publishes. Never edit `demo/index.html` by hand.
+  - Whenever a new layer type, rendering option, or output format is added to the tiler, add matching support to `viewer/index.html` (and mirror it in `crates/cesium-viewer/src/viewer.html` when it applies), regenerate the demo with `recipes/build_pages_demo.sh`, and update the landing page `docs/site/index.html` (features, gallery, quickstart).
 ---
 
 ## 4. Systematic README & Prerequisites Pass
@@ -59,8 +61,9 @@ Run and verify (0 warnings, 0 failures) before every commit or release:
 4. `cargo test --workspace -- --test-threads=1`
 5. Run all newly added or impacted recipes in `recipes/`.
 6. Verify prerequisites in `README.md` (`## Prerequisites & System Dependencies`, `### Optional External Tools`) and `recipes/README.md` (`## Prerequisites`) match all current binary and recipe dependencies.
-7. Check `git status -s`: never commit `docs/roadmaps/`, `input/`, `output/`, `work/`, `.tmp/`, or any temporary file.
-8. **Before any `crates.io` publication**:
+7. If a layer type or rendering capability changed, confirm `viewer/index.html`, `demo/` (regenerated, loads without console errors) and `docs/site/index.html` are up to date.
+8. Check `git status -s`: never commit `docs/roadmaps/`, `input/`, `output/`, `work/`, `.tmp/`, or any temporary file.
+9. **Before any `crates.io` publication**:
    - Verify `Cargo.toml` metadata for every crate (`version`, `description`, `license`, `repository`, `readme`, internal dependency version alignment).
    - Run `cargo package --list` and `cargo publish --dry-run` for each target crate.
-9. Never run `git push` or `cargo publish` without an explicit request from the user.
+10. Never run `git push` or `cargo publish` without an explicit request from the user.

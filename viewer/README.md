@@ -9,6 +9,10 @@ opened.
 
 ![Static viewer showing IGN LiDAR HD + ORTHO HR + 0.50 m terrain](../docs/images/viewer_ign_lidar_rgb_paris.png)
 
+> **Source of truth.** This directory holds the viewer source. `recipes/build_pages_demo.sh` copies
+> `viewer/index.html` to `demo/index.html` (the live GitHub Pages demo, see [`demo/README.md`](../demo/README.md)),
+> so edit the page here and never in `demo/`.
+
 ## Files
 
 | File | Role |
