@@ -19,12 +19,30 @@ env:
 
 jobs:
   ci:
-    name: Full CI Gate
-    uses: ./.github/workflows/ci.yml
+    name: CI Gate (fmt, clippy, doc, tests)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install native dependencies (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgdal-dev libdeflate-dev libsqlite3-dev libclang-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Check fmt, clippy, doc & unit tests
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo doc --workspace --no-deps
+          cargo test --workspace --lib -- --test-threads=1
 
   build:
     name: Build ${{ matrix.artifact_name }}
-    continue-on-error: ${{ matrix.artifact_name == 'macos-x86_64' }}
     strategy:
       fail-fast: false
       matrix:
@@ -42,11 +60,6 @@ jobs:
           - artifact_name: macos-arm64
             os: macos-latest
             target: aarch64-apple-darwin
-            archive: tar.gz
-            cargo_flags: ""
-          - artifact_name: macos-x86_64
-            os: macos-15-intel
-            target: x86_64-apple-darwin
             archive: tar.gz
             cargo_flags: ""
           - artifact_name: windows-x86_64
