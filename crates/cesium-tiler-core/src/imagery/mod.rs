@@ -339,6 +339,9 @@ pub struct ImageryStats {
 /// with zero impact on GPU-accelerated throughput.
 pub(super) static JP2_GDAL_FALLBACK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Render an OSGeo TMS `tilemapresource.xml` manifest using `global-mercator` /
+/// `global-geodetic` profiles so `cesium-native` (Unreal/Unity) and CesiumJS
+/// unproject metric/degree bounds correctly.
 pub fn render_tilemapresource_xml(
     bounds: GeoBounds,
     scheme: ImageryScheme,
@@ -348,8 +351,8 @@ pub fn render_tilemapresource_xml(
     max_zoom: u8,
 ) -> String {
     let profile = match scheme {
-        ImageryScheme::WebMercator => "mercator",
-        ImageryScheme::Geodetic => "geodetic",
+        ImageryScheme::WebMercator => "global-mercator",
+        ImageryScheme::Geodetic => "global-geodetic",
     };
     let (ox, oy, minx, miny, maxx, maxy) = match scheme {
         ImageryScheme::WebMercator => {

@@ -422,6 +422,14 @@ Generates a complete Zero-ion bundle (Terrain `quantized-mesh-1.0`, Orthoimagery
 
 ![Zero-ion air-gapped Paris scene rendered in Unity 6 with Cesium for Unity](images/unity_air_gapped_paris.png)
 
+![Zero-ion air-gapped Paris scene rendered in Unreal Engine 5.8 with Cesium for Unreal](images/unreal_air_gapped_paris.png)
+
+Capabilities demonstrated in both engines:
+- **Zero-ion local serving** via `cesium-viewer` (plus **PMTiles v3** static archives via `cesium-export`)
+- **GPU-built `quantized-mesh-1.0` terrain** with WGS84 geoid undulation alignment (`--vertical-datum wgs84`)
+- **TMS orthoimagery (`global-mercator`)** draped directly onto the terrain via `CesiumTileMapServiceRasterOverlay`
+- **OGC 3D Tiles 1.1 buildings** with `KHR_mesh_quantization`, `EXT_texture_webp` roof draping, and BAN address metadata in France
+
 ### 5.5 Query Geoid Undulation, Decode a Tile, or Export SQLite to Static Files
 ```rust
 use std::path::{Path, PathBuf};

@@ -255,7 +255,9 @@ flowchart LR
         S_IMG["Orthoimagery<br/>JP2, GeoTIFF, COG"]
         S_VEC["GIS Vector<br/>GeoParquet, GPKG, SHP, GeoJSON"]
         S_OSM["OpenStreetMap<br/>.osm.pbf (native cesium-osm)"]
-        S_3DGS["3D Gaussian Splats<br/>.ply / .splat (binary & ASCII)"]
+        S_3DGS["3D Gaussian Splats<br/>.ply / .splat / .spz"]
+        S_PC["Point Clouds<br/>.las / .laz / .copc.laz / .e57"]
+        S_MESH["Photogrammetric Mesh<br/>.obj + .mtl / .glb / .gltf"]
         S_IGN["IGN Geoplateforme<br/>cesium-ign-downloader"]
     end
 
@@ -268,7 +270,9 @@ flowchart LR
         P_IMG["cesium-tiler build-imagery<br/>WebP / JPEG / PNG Pyramid"]
         P_VEC["cesium-tiler build-vector<br/>Mapbox Style -> WebP / PNG / MVT"]
         P_3D["cesium-tiler build3dtiles<br/>OGC 3D Tiles 1.1 (Quantize/Meshopt + WebP/KTX2)"]
-        P_3DGS["cesium-tiler build-splats<br/>KHR_gaussian_splatting LOD Pyramid"]
+        P_PC["cesium-tiler build-pointcloud<br/>OGC 3D Tiles 1.1 POINTS"]
+        P_MESH["cesium-tiler build-mesh<br/>Octree + QEM + Per-Tile Sub-Atlas"]
+        P_3DGS["cesium-tiler build-splats<br/>KHR_gaussian_splatting + SPZ2"]
         P_GEO["build-geocoder<br/>FTS5 + Trigram + R*Tree Index"]
     end
 
@@ -282,6 +286,8 @@ flowchart LR
     S_OSM --> P_3D
     S_OSM --> P_GEO
     S_3DGS --> P_3DGS
+    S_PC --> P_PC
+    S_MESH --> P_MESH
 
     subgraph Containers["Self-Contained Archives (output/)"]
         A_TER["terrain.sqlite"]
@@ -298,7 +304,8 @@ flowchart LR
     P_GEO --> A_GEO
 
     subgraph Serving["Preview & Production"]
-        VIEW["cesium-viewer<br/>HTTP/1.1 Server + CesiumJS"]
+        VIEW["cesium-viewer<br/>HTTP/1.1 Server (CesiumJS / Unity / Unreal)"]
+        EXP_PMT["cesium-export --to-pmtiles<br/>Sharded PMTiles v3 (Zero-Backend)"]
         EXP_DIR["cesium-export (directory)<br/>TMS / Terrain / 3D Tiles + web-config"]
         EXP_TAR["cesium-export --archive<br/>.tar / .tar.gz Archive"]
         EXP_SQL["cesium-export --to-mysql / --to-postgis<br/>MariaDB & PostGIS SQL Dumps"]

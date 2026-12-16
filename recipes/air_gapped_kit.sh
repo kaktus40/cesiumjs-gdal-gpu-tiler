@@ -180,11 +180,10 @@ min_z, max_z = conn.execute("SELECT MIN(zoom_level), MAX(zoom_level) FROM tiles"
 if min_z is not None and max_z is not None:
     row = conn.execute("SELECT value FROM metadata WHERE name='tilemapresource.xml'").fetchone()
     if row and row[0]:
-        xml = row[0].replace('profile="mercator"', 'profile="global-mercator"')
         xml = re.sub(
             r'\s*<TileSet\s+[^>]*order="(\d+)"[^>]*/?>',
             lambda m: m.group(0) if min_z <= int(m.group(1)) <= max_z else "",
-            xml,
+            row[0],
         )
         conn.execute("UPDATE metadata SET value=? WHERE name='tilemapresource.xml'", (xml,))
         conn.execute("UPDATE metadata SET value=? WHERE name='minzoom'", (str(min_z),))

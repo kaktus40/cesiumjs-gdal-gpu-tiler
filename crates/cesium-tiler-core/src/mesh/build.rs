@@ -155,9 +155,9 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
         mesh.materials
-            .iter()
+            .iter_mut()
             .map(|mat| {
-                mat.embedded_rgba.clone().or_else(|| {
+                std::mem::take(&mut mat.embedded_rgba).or_else(|| {
                     mat.map_kd.as_ref().and_then(|rel| {
                         let direct = Path::new(rel);
                         if direct.exists() {
