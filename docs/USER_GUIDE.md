@@ -413,6 +413,15 @@ cesium-tiler build-mesh \
 | `--atlas-format` | `jpeg` | `webp` is typically ~25–30% smaller on smooth photogrammetry; `jpeg` is faster on high-frequency noise; `ktx2` reduces GPU VRAM |
 | `--compression` | `quantize` | `meshopt` adds vertex/index compression over `KHR_mesh_quantization` |
 
+### 5.4d Air-Gapped Multi-Engine Kit (`recipes/air_gapped_kit.sh`)
+Generates a complete Zero-ion bundle (Terrain `quantized-mesh-1.0`, Orthoimagery TMS/PMTiles, Draped 3D Buildings with BAN addresses in France, Textured Mesh, Point Cloud, Gaussian Splats, and Offline Geocoder) for any `--bbox W,S,E,N` (with optional `--fetch` from IGN Geoplateforme and automatic synthetic fallback), consumable by CesiumJS, Cesium for Unity, and Cesium for Unreal:
+
+```bash
+./recipes/air_gapped_kit.sh --bbox 2.285,48.855,2.295,48.862 --fetch --serve --port 8090
+```
+
+![Zero-ion air-gapped Paris scene rendered in Unity 6 with Cesium for Unity](images/unity_air_gapped_paris.png)
+
 ### 5.5 Query Geoid Undulation, Decode a Tile, or Export SQLite to Static Files
 ```rust
 use std::path::{Path, PathBuf};

@@ -167,7 +167,31 @@ with open(out_path, "wb") as f:
 PY
 fi
 "${TILER}" build-imagery -i "${ORTHO_TIF}" -o "${OUT}/sqlite/imagery.mbtiles" \
-  --no-config --tile-format webp --quality 80 >/dev/null
+  --no-config --tile-format png >/dev/null
+
+# Keep only zoom levels that actually have tiles in imagery.mbtiles so
+# CesiumTileMapServiceRasterOverlay never requests missing zoom 0/1 tiles.
+python3 - "${OUT}/sqlite/imagery.mbtiles" <<'PY'
+import re, sqlite3, sys
+
+db = sys.argv[1]
+conn = sqlite3.connect(db)
+min_z, max_z = conn.execute("SELECT MIN(zoom_level), MAX(zoom_level) FROM tiles").fetchone()
+if min_z is not None and max_z is not None:
+    row = conn.execute("SELECT value FROM metadata WHERE name='tilemapresource.xml'").fetchone()
+    if row and row[0]:
+        xml = row[0].replace('profile="mercator"', 'profile="global-mercator"')
+        xml = re.sub(
+            r'\s*<TileSet\s+[^>]*order="(\d+)"[^>]*/?>',
+            lambda m: m.group(0) if min_z <= int(m.group(1)) <= max_z else "",
+            xml,
+        )
+        conn.execute("UPDATE metadata SET value=? WHERE name='tilemapresource.xml'", (xml,))
+        conn.execute("UPDATE metadata SET value=? WHERE name='minzoom'", (str(min_z),))
+        conn.commit()
+conn.close()
+PY
+
 "${EXPORTER}" -i "${OUT}/sqlite/imagery.mbtiles" -o "${OUT}/pmtiles" \
   --to-pmtiles "${OUT}/pmtiles/imagery.pmtiles" >/dev/null
 

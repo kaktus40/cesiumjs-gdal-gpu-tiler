@@ -540,6 +540,7 @@ mod tests {
         let cfg = MeshBuildConfig {
             mesh,
             output: out_dir.clone(),
+            qem_ratio: None,
             atlas: true,
             atlas_max_size: 256,
             atlas_format: DrapeTextureFormat::Webp,

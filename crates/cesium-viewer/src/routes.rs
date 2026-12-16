@@ -415,10 +415,19 @@ fn handle_tiles3d(
         });
     }
 
-    if let Some((z, x, y)) = parse_tile_rel(rel, ".glb") {
-        let tile_opt = match src3d {
-            ServeSource::Dir(dir) => std::fs::read(dir.join(format!("{z}/{x}/{y}.glb"))).ok(),
-            ServeSource::Sqlite { pool, .. } => pool.get().ok().and_then(|r| r.get_tile(z, x, y)),
+    if rel.ends_with(".glb") && !rel.contains("..") && !rel.starts_with('/') {
+        let tile_opt = if let Some((z, x, y)) = parse_tile_rel(rel, ".glb") {
+            match src3d {
+                ServeSource::Dir(dir) => std::fs::read(dir.join(format!("{z}/{x}/{y}.glb"))).ok(),
+                ServeSource::Sqlite { pool, .. } => {
+                    pool.get().ok().and_then(|r| r.get_tile(z, x, y))
+                }
+            }
+        } else {
+            match src3d {
+                ServeSource::Dir(dir) => std::fs::read(dir.join(rel)).ok(),
+                ServeSource::Sqlite { .. } => None,
+            }
         };
         return Some(if let Some(bytes) = tile_opt {
             let is_gzip = bytes.len() >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;

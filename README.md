@@ -42,6 +42,8 @@ A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tilin
 | ![3D Tiles quantization, meshopt compression, and WebP/KTX2 draping](docs/images/09_glb_compression_meshopt_drape.png) | ![3D Gaussian Splatting KHR_gaussian_splatting pipeline](docs/images/10_gaussian_splatting_pipeline.png) |
 | **Full IGN Pipeline — Terrain, Imagery, Buildings, Mesh, LiDAR & SPZ2 Splats** | **SPZ2 Gaussian Splats Rendered in CesiumJS 1.140** |
 | ![Full IGN pipeline demo: terrain, imagery, buildings, mesh, point cloud and splats](docs/images/viewer_ign_full_pipeline.png) | ![SPZ-compressed Gaussian splat cloud rendered by CesiumJS](docs/images/viewer_splats_spz_paris.png) |
+| **Air-Gapped Cesium for Unity — IGN Terrain + Ortho + 3D Buildings** | **Air-Gapped Kit (`recipes/air_gapped_kit.sh`)** |
+| ![Zero-ion air-gapped Paris scene in Unity 6 with Cesium for Unity: quantized-mesh terrain, IGN orthoimagery, and draped 3D buildings](docs/images/unity_air_gapped_paris.png) | Zero-ion local serving via `cesium-viewer` (`quantized-mesh-1.0` + TMS ortho + OGC 3D Tiles 1.1) and PMTiles v3 export via `cesium-export`. |
 
 ---
 
