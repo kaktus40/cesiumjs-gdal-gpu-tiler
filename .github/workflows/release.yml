@@ -24,6 +24,7 @@ jobs:
 
   build:
     name: Build ${{ matrix.artifact_name }}
+    continue-on-error: ${{ matrix.artifact_name == 'macos-x86_64' }}
     strategy:
       fail-fast: false
       matrix:

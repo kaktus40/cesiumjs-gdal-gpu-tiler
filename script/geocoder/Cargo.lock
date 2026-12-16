@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "build-geocoder"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "arrow",
@@ -381,10 +381,11 @@ dependencies = [
 
 [[package]]
 name = "cesium-osm"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "flate2",
+ "log",
  "rayon",
 ]
 
