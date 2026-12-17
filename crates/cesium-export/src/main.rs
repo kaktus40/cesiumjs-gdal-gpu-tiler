@@ -360,13 +360,27 @@ fn export_archive(cli: &Cli, cancel_flag: &Arc<AtomicBool>) -> Result<ExportStat
 
     let z_min = cli.min_zoom.unwrap_or(0) as i64;
     let z_max = cli.max_zoom.unwrap_or(255) as i64;
-    let total_in_db: u64 = conn
+    let has_mesh_tiles: bool = conn
         .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mesh_tiles'",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
+
+    let total_in_db: u64 = if has_mesh_tiles {
+        conn.query_row("SELECT COUNT(*) FROM mesh_tiles", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap_or(0) as u64
+    } else {
+        conn.query_row(
             "SELECT COUNT(*) FROM tiles WHERE zoom_level >= ?1 AND zoom_level <= ?2",
             params![z_min, z_max],
             |r| r.get::<_, i64>(0),
         )
-        .unwrap_or(0) as u64;
+        .unwrap_or(0) as u64
+    };
 
     let is_3dtiles = get_metadata(&conn, "tileset.json").is_some()
         && get_metadata(&conn, "layer.json").is_none();
@@ -421,6 +435,11 @@ fn export_archive(cli: &Cli, cancel_flag: &Arc<AtomicBool>) -> Result<ExportStat
     };
 
     if cli.to_mysql.is_some() || cli.to_pmtiles.is_some() {
+        if has_mesh_tiles {
+            return Err(anyhow!(
+                "--to-pmtiles / --to-mysql requires a 2D (z, x, y) pyramid; use directory or --archive .tar[.gz] export for build-mesh octree archives"
+            ));
+        }
         let shards =
             sharding::resolve_shard_count(&cli.input, cli.shards, cli.max_shard_size.as_deref())?;
         let extra = if is_imagery {
@@ -555,6 +574,54 @@ fn export_archive(cli: &Cli, cancel_flag: &Arc<AtomicBool>) -> Result<ExportStat
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(worker_threads)
         .build()?;
+
+    if has_mesh_tiles {
+        let mut tiles_exported: u64 = 0;
+        let mut tiles_skipped: u64 = 0;
+        let mut total_bytes: u64 = 0;
+        let mut stmt = conn.prepare("SELECT key, data FROM mesh_tiles")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            if cancel_flag.load(Ordering::Relaxed) {
+                break;
+            }
+            let key: String = row.get(0)?;
+            let blob: Vec<u8> = row.get(1)?;
+            let data = if cli.gunzip && blob.len() >= 2 && blob[0] == 0x1f && blob[1] == 0x8b {
+                gunzip_bytes(&blob)?
+            } else {
+                blob
+            };
+            if let Some(ref mut tw) = tar_writer {
+                tw.write_file(&key, &data)?;
+            } else {
+                let dest = cli.output.join(&key);
+                if cli.resume && dest.exists() {
+                    tiles_skipped += 1;
+                    continue;
+                }
+                if let Some(p) = dest.parent() {
+                    std::fs::create_dir_all(p)?;
+                }
+                write_atomic(&dest, &data)?;
+            }
+            tiles_exported += 1;
+            total_bytes += data.len() as u64;
+        }
+        if let Some(tw) = tar_writer {
+            tw.finish()?;
+        }
+        return Ok(ExportStats {
+            tiles_exported,
+            tiles_skipped,
+            total_bytes,
+            elapsed_secs: t0.elapsed().as_secs_f64(),
+            interrupted: cancel_flag.load(Ordering::Relaxed),
+            geocoder_db: false,
+            postgis_sql: false,
+            mysql_sql: false,
+        });
+    }
 
     let mut stmt = conn.prepare(
         "SELECT zoom_level, tile_column, tile_row, tile_data

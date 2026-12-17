@@ -352,9 +352,10 @@ with open(os.path.join(raw, "mesh.obj"), "w") as f:
     f.write("vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nvt 0.5 0.5\n")
     f.write("f 1/1 2/2 5/5\nf 2/2 3/3 5/5\nf 3/3 4/4 5/5\nf 4/4 1/1 5/5\n")
 PY
-"${TILER}" build-mesh -i "${OUT}/raw/mesh.obj" -o "${OUT}/pmtiles/mesh" \
-  --format dir --atlas --atlas-format webp --origin "${CENTER_LON},${CENTER_LAT},${GROUND_Z}" \
+"${TILER}" build-mesh -i "${OUT}/raw/mesh.obj" -o "${OUT}/sqlite/mesh.sqlite" \
+  --format sqlite --atlas --atlas-format webp --origin "${CENTER_LON},${CENTER_LAT},${GROUND_Z}" \
   --up-axis y --vertical-datum wgs84 --max-tris-per-node 4 >/dev/null
+"${EXPORTER}" -i "${OUT}/sqlite/mesh.sqlite" -o "${OUT}/pmtiles/mesh" >/dev/null
 
 # ---------------------------------------------------------------------------
 # 5. LiDAR Point Cloud (LAS -> build-pointcloud)

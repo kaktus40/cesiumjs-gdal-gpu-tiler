@@ -287,7 +287,7 @@ The browser reads `/viewer-config.json` (`terrain`, `tilesets3d`, imagery/WMS se
 
 ## Standalone Exporter (`cesium-export`) — Zero GDAL / Zero System SQLite
 
-`cesium-export` converts any terrain (`quantized-mesh-1.0`), OGC 3D Tiles 1.1, orthoimagery MBTiles 1.3, or offline geocoder archive (`.sqlite`, `.mbtiles`, `.tar[.gz]`, or `.sql[.gz]`) into static files, POSIX TAR archives, MariaDB SQL dumps, or sharded **PMTiles v3** archives on any bare machine (no GDAL, no SQLite, no GPU required):
+`cesium-export` converts any terrain (`quantized-mesh-1.0`), OGC 3D Tiles 1.1 (including `build-mesh --format sqlite` octree archives to directory/TAR), orthoimagery MBTiles 1.3, or offline geocoder archive (`.sqlite`, `.mbtiles`, `.tar[.gz]`, or `.sql[.gz]`) into static files, POSIX TAR archives, MariaDB SQL dumps, or sharded **PMTiles v3** archives on any bare machine (no GDAL, no SQLite, no GPU required):
 
 | CLI Flag | Default | Implications & Tuning Guidance |
 |---|---|---|

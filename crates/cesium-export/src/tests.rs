@@ -863,3 +863,62 @@ fn export_3dtiles_pmtiles_unpack_meta_json_writes_plain_files_and_manifest_keys(
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn standalone_export_unpacks_build_mesh_octree_sqlite() {
+    let tmp = std::env::temp_dir().join(format!("ce_mesh_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let db_path = tmp.join("mesh.sqlite");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT);
+         CREATE TABLE mesh_tiles (key TEXT PRIMARY KEY, data BLOB NOT NULL);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO metadata (name, value) VALUES ('tileset.json', ?1)",
+        rusqlite::params![r#"{"asset":{"version":"1.1"},"root":{"geometricError":1.0,"content":{"uri":"root.glb"}}}"#],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO mesh_tiles (key, data) VALUES (?1, ?2)",
+        rusqlite::params!["root.glb", b"glTF\x02\x00\x00\x00\x0c\x00\x00\x00"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO mesh_tiles (key, data) VALUES (?1, ?2)",
+        rusqlite::params!["root/0.glb", b"glTF\x02\x00\x00\x00\x0c\x00\x00\x00"],
+    )
+    .unwrap();
+    drop(conn);
+
+    let out_dir = tmp.join("out");
+    let cli = Cli {
+        input: db_path,
+        output: out_dir.clone(),
+        min_zoom: None,
+        max_zoom: None,
+        gunzip: false,
+        web_config: false,
+        workers: Some(1),
+        resume: false,
+        service: ImageryService::Tms,
+        wmts_base_url: None,
+        to_postgis: None,
+        to_mysql: None,
+        unpack_meta_json: false,
+        no_db_copy: false,
+        archive: None,
+        to_pmtiles: None,
+        shards: None,
+        max_shard_size: None,
+    };
+    let stats = export_archive(&cli, &Arc::new(AtomicBool::new(false))).unwrap();
+    assert_eq!(stats.tiles_exported, 2);
+    assert!(out_dir.join("tileset.json").exists());
+    assert!(out_dir.join("root.glb").exists());
+    assert!(out_dir.join("root/0.glb").exists());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
