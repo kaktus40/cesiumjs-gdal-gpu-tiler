@@ -527,8 +527,8 @@ curl -s  http://127.0.0.1:8080/tiles3d/batiments/tileset.json | jq '.asset, .geo
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <script src="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Cesium.js"></script>
-  <link href="https://cesium.com/downloads/cesiumjs/releases/1.124/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
+  <script src="https://cesium.com/downloads/cesiumjs/releases/1.145/Build/Cesium/Cesium.js"></script>
+  <link href="https://cesium.com/downloads/cesiumjs/releases/1.145/Build/Cesium/Widgets/widgets.css" rel="stylesheet" />
 </head>
 <body style="margin:0;height:100vh;">
   <div id="cesiumContainer" style="width:100%;height:100%;"></div>

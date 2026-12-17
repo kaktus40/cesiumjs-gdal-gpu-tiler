@@ -104,8 +104,7 @@ pub struct AdapterSummary {
 /// List all available `wgpu` GPU adapters on the system.
 pub fn list_adapters() -> Vec<AdapterSummary> {
     let instance = wgpu::Instance::default();
-    instance
-        .enumerate_adapters(wgpu::Backends::all())
+    pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
         .into_iter()
         .map(|a| {
             let info = a.get_info();
@@ -189,6 +188,7 @@ impl GpuContext {
             let filter_lc = filter.to_lowercase();
             instance
                 .enumerate_adapters(wgpu::Backends::all())
+                .await
                 .into_iter()
                 .find(|a| a.get_info().name.to_lowercase().contains(&filter_lc))
                 .ok_or_else(|| anyhow!("No GPU adapter matching '{filter}' found"))?
@@ -198,9 +198,10 @@ impl GpuContext {
                     power_preference: wgpu::PowerPreference::HighPerformance,
                     compatible_surface: None,
                     force_fallback_adapter: false,
+                    apply_limit_buckets: false,
                 })
                 .await
-                .ok_or_else(|| anyhow!("No suitable wgpu GPU adapter found"))?
+                .map_err(|e| anyhow!("No suitable wgpu GPU adapter found: {e}"))?
         };
 
         let adapter_info = adapter.get_info();
@@ -223,15 +224,13 @@ impl GpuContext {
             adapter_limits.max_compute_workgroup_storage_size.min(32768);
 
         let (device, queue) = adapter
-            .request_device(
-                &wgpu::DeviceDescriptor {
-                    label: Some("cesium-tiler-core-wgpu-device"),
-                    required_features: wgpu::Features::empty(),
-                    required_limits: limits,
-                    memory_hints: wgpu::MemoryHints::Performance,
-                },
-                None,
-            )
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("cesium-tiler-core-wgpu-device"),
+                required_features: wgpu::Features::empty(),
+                required_limits: limits,
+                memory_hints: wgpu::MemoryHints::Performance,
+                ..Default::default()
+            })
             .await
             .context("Failed to create wgpu device")?;
 
@@ -632,7 +631,7 @@ impl GpuContext {
             .map_async(wgpu::MapMode::Read, move |r| {
                 let _ = tx_t.send(r);
             });
-        self.device.poll(wgpu::Maintain::Poll);
+        let _ = self.device.poll(wgpu::PollType::Poll);
 
         Ok(PendingGpuExtract {
             out_set,
@@ -652,7 +651,7 @@ impl GpuContext {
         pool: &GpuBatchPool,
         pending: PendingGpuExtract,
     ) -> Result<Vec<ExtractedTileMesh>> {
-        self.device.poll(wgpu::Maintain::Wait);
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         pending.rx_h.recv()??;
         pending.rx_v.recv()??;
         pending.rx_t.recv()??;
@@ -748,14 +747,26 @@ impl GpuContext {
             .map_async(wgpu::MapMode::Read, move |r| {
                 let _ = tx2.send(r);
             });
-        self.device.poll(wgpu::Maintain::Wait);
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         rx1.recv()??;
         rx2.recv()??;
 
-        let h_vec = bytemuck::cast_slice(&pool.stg_h_readback.slice(0..h_bytes).get_mapped_range())
-            .to_vec();
-        let e_vec = bytemuck::cast_slice(&pool.stg_e_readback.slice(0..e_bytes).get_mapped_range())
-            .to_vec();
+        let h_vec = bytemuck::cast_slice(
+            &pool
+                .stg_h_readback
+                .slice(0..h_bytes)
+                .get_mapped_range()
+                .map_err(|e| anyhow!("Failed to map height staging buffer: {e}"))?,
+        )
+        .to_vec();
+        let e_vec = bytemuck::cast_slice(
+            &pool
+                .stg_e_readback
+                .slice(0..e_bytes)
+                .get_mapped_range()
+                .map_err(|e| anyhow!("Failed to map error staging buffer: {e}"))?,
+        )
+        .to_vec();
         pool.stg_h_readback.unmap();
         pool.stg_e_readback.unmap();
         Ok((h_vec, e_vec))
@@ -771,9 +782,18 @@ impl GpuContext {
         stg_triangles: &wgpu::Buffer,
         tris_bytes: u64,
     ) -> Vec<ExtractedTileMesh> {
-        let hdr_view = stg_headers.slice(0..headers_bytes).get_mapped_range();
-        let vrt_view = stg_vertices.slice(0..verts_bytes).get_mapped_range();
-        let tri_view = stg_triangles.slice(0..tris_bytes).get_mapped_range();
+        let hdr_view = stg_headers
+            .slice(0..headers_bytes)
+            .get_mapped_range()
+            .expect("mapped header staging buffer");
+        let vrt_view = stg_vertices
+            .slice(0..verts_bytes)
+            .get_mapped_range()
+            .expect("mapped vertex staging buffer");
+        let tri_view = stg_triangles
+            .slice(0..tris_bytes)
+            .get_mapped_range()
+            .expect("mapped triangle staging buffer");
 
         let headers: &[TileHeaderOut] = bytemuck::cast_slice(&hdr_view);
         let all_verts: &[CompactVertex] = bytemuck::cast_slice(&vrt_view);
@@ -996,12 +1016,24 @@ impl GpuContext {
         stg_e.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx2.send(r);
         });
-        self.device.poll(wgpu::Maintain::Wait);
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         rx1.recv()??;
         rx2.recv()??;
 
-        let h_vec = bytemuck::cast_slice(&stg_h.slice(..).get_mapped_range()).to_vec();
-        let e_vec = bytemuck::cast_slice(&stg_e.slice(..).get_mapped_range()).to_vec();
+        let h_vec = bytemuck::cast_slice(
+            &stg_h
+                .slice(..)
+                .get_mapped_range()
+                .map_err(|e| anyhow!("Failed to map reduced height staging buffer: {e}"))?,
+        )
+        .to_vec();
+        let e_vec = bytemuck::cast_slice(
+            &stg_e
+                .slice(..)
+                .get_mapped_range()
+                .map_err(|e| anyhow!("Failed to map reduced error staging buffer: {e}"))?,
+        )
+        .to_vec();
         stg_h.unmap();
         stg_e.unmap();
         Ok((h_vec, e_vec))
