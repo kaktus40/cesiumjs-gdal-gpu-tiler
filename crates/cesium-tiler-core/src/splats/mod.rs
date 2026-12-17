@@ -96,6 +96,9 @@ pub struct SplatConfig {
     /// Discard splats whose visual importance (`opacity * cbrt(volume)`) is below this threshold (default: `0.0`).
     /// Useful to prune noise and reduce tile counts on noisy captures; `0.0` keeps all splats above `min_opacity`.
     pub min_importance: f32,
+    /// Omit raw uncompressed `POINTS` fallback attributes from emitted `.glb`
+    /// tiles and write only the compressed SPZ v3 `bufferView` (default: `false`).
+    pub spz_only: bool,
     /// Gzip-compress emitted `.glb` tile payloads in SQLite/directory output (default: `true`).
     pub gzip: bool,
     /// Optional Rayon worker thread count (`None` defaults to `cores - 2`).
@@ -121,6 +124,7 @@ impl Default for SplatConfig {
             refine: SplatRefineMode::Replace,
             min_opacity: 0.01,
             min_importance: 0.0,
+            spz_only: false,
             gzip: true,
             workers: None,
         }

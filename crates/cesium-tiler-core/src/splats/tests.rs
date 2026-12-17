@@ -596,3 +596,49 @@ fn min_importance_filters_low_importance_splats() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn spz_only_omits_raw_fallback_and_shrinks_glb() {
+    use super::glb::{encode_splats_glb_with_options, SplatTileRecord};
+
+    let center_ecef = geodetic_to_ecef(2.3522, 48.8566, 40.0);
+    let splats: Vec<SplatTileRecord> = (0..128)
+        .map(|i| SplatTileRecord {
+            ecef: [
+                center_ecef[0] + (i as f64) * 0.05,
+                center_ecef[1] + ((i % 7) as f64) * 0.03,
+                center_ecef[2] + ((i % 5) as f64) * 0.02,
+            ],
+            alt: 40.0,
+            scale: [0.1, 0.2, 0.15],
+            rot_ecef: [0.0, 0.0, 0.0, 1.0],
+            opacity: 0.85,
+            sh_dc: [0.2, -0.1, 0.4],
+            sh_rest: vec![[0.01, -0.02, 0.03]; 15],
+            importance: 0.5,
+        })
+        .collect();
+
+    let hybrid = encode_splats_glb_with_options(&splats, 2.3522, 48.8566, center_ecef, 3, false)
+        .expect("hybrid GLB");
+    let spz_only = encode_splats_glb_with_options(&splats, 2.3522, 48.8566, center_ecef, 3, true)
+        .expect("spz_only GLB");
+
+    assert!(
+        spz_only.len() * 4 < hybrid.len(),
+        "spz_only ({} B) should be >4x smaller than hybrid ({} B)",
+        spz_only.len(),
+        hybrid.len()
+    );
+
+    let json_len = u32::from_le_bytes(spz_only[12..16].try_into().unwrap()) as usize;
+    let gltf: serde_json::Value = serde_json::from_slice(&spz_only[20..20 + json_len]).unwrap();
+    assert_eq!(gltf["bufferViews"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        gltf["extensionsRequired"],
+        serde_json::json!([
+            "KHR_gaussian_splatting",
+            "KHR_gaussian_splatting_compression_spz_2"
+        ])
+    );
+}

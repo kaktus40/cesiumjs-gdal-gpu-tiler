@@ -4,7 +4,7 @@
 //! Extracted from `mod.rs` to keep that orchestrator under the AGENTS.md 600-line
 //! target. Public surface is `run_pass2` plus the helpers it needs.
 
-use super::glb::{encode_splats_glb, SplatTileRecord};
+use super::glb::{encode_splats_glb_with_options, SplatTileRecord};
 use super::io::sh_coeffs_per_channel;
 use super::lod::{
     bounds_to_region, voxel_cluster_splats, EncodedMeta, SplatContent, SplatRegion, SplatTileNode,
@@ -51,6 +51,7 @@ pub(super) fn encode_splat_tile_job(
     splats: &[SplatTileRecord],
     children_coords: Vec<TileCoord>,
     out_sh_deg: u8,
+    spz_only: bool,
     gzip: bool,
 ) -> Result<EncodedSplatTile> {
     let b = coord.bounds();
@@ -76,7 +77,7 @@ pub(super) fn encode_splat_tile_job(
     let diag_m = (dx * dx + dy * dy + dz * dz).sqrt().max(1.0);
     let mean_alt = sum_z / (splats.len() as f64).max(1.0);
     let center = geodetic_to_ecef(clon, clat, mean_alt);
-    let glb = encode_splats_glb(splats, clon, clat, center, out_sh_deg)?;
+    let glb = encode_splats_glb_with_options(splats, clon, clat, center, out_sh_deg, spz_only)?;
     let payload = if gzip {
         gzip_compress_if_beneficial(&glb, 9, GZIP_MIN_SIZE)?
     } else {
@@ -173,7 +174,14 @@ pub(super) fn run_pass2(
                                 splats.truncate(max_cap);
                                 splats.sort_by(|a, b| b.importance.total_cmp(&a.importance));
                             }
-                            encode_splat_tile_job(coord, &splats, Vec::new(), out_sh_deg, cfg.gzip)
+                            encode_splat_tile_job(
+                                coord,
+                                &splats,
+                                Vec::new(),
+                                out_sh_deg,
+                                cfg.spz_only,
+                                cfg.gzip,
+                            )
                         })
                         .collect::<Result<Vec<_>>>()
                         .ok()?,
@@ -200,7 +208,14 @@ pub(super) fn run_pass2(
                             .par_iter()
                             .map(|&c| {
                                 let s = level_tiles.get(&c).unwrap();
-                                encode_splat_tile_job(c, s, Vec::new(), out_sh_deg, cfg.gzip)
+                                encode_splat_tile_job(
+                                    c,
+                                    s,
+                                    Vec::new(),
+                                    out_sh_deg,
+                                    cfg.spz_only,
+                                    cfg.gzip,
+                                )
                             })
                             .collect::<Result<Vec<_>>>()
                             .ok()?;
@@ -232,6 +247,7 @@ pub(super) fn run_pass2(
                                         &clustered,
                                         children_coords,
                                         level_sh,
+                                        cfg.spz_only,
                                         cfg.gzip,
                                     )?;
                                     Ok((pcoord, clustered, job))

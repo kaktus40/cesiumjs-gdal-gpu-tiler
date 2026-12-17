@@ -668,6 +668,9 @@ enum Commands {
         /// Discard splats whose visual importance (opacity * cbrt(volume)) is below this threshold (default: 0.0)
         #[arg(long, default_value_t = 0.0)]
         min_importance: f32,
+        /// Omit raw uncompressed POINTS fallback attributes and keep only the SPZ v3 bufferView (~5-10x smaller GLBs)
+        #[arg(long)]
+        spz_only: bool,
         /// Disable gzip compression on `.glb` tiles and `tileset.json`
         #[arg(long)]
         no_gzip: bool,
@@ -1011,6 +1014,7 @@ fn main() -> Result<()> {
             refine,
             min_opacity,
             min_importance,
+            spz_only,
             no_gzip,
             workers,
         } => {
@@ -1060,6 +1064,7 @@ fn main() -> Result<()> {
                     refine: eff_refine,
                     min_opacity,
                     min_importance,
+                    spz_only,
                     gzip: !no_gzip,
                     workers,
                 },
