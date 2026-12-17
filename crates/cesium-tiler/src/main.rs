@@ -77,6 +77,15 @@ enum CliOutputFormat {
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliTerrainFormat {
+    /// Classic Cesium quantized-mesh-1.0 (.terrain + layer.json)
+    QuantizedMesh,
+    /// Unified OGC 3D Tiles 1.1 (.glb + tileset.json)
+    #[value(name = "3dtiles")]
+    Tiles3d11,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
 enum CliResourceProfile {
     /// Leave CPU, GPU, and disk I/O headroom for working alongside builds
     Workstation,
@@ -229,6 +238,9 @@ enum Commands {
         /// Output storage format: dir (files) or sqlite (single-file ACID MBTiles)
         #[arg(long, value_enum)]
         format: Option<CliOutputFormat>,
+        /// Terrain tile representation: quantized-mesh (default) or 3dtiles (OGC 3D Tiles 1.1 GLB + tileset.json)
+        #[arg(long, value_enum, default_value_t = CliTerrainFormat::QuantizedMesh)]
+        terrain_format: CliTerrainFormat,
         /// Override source CRS when input lacks an embedded SRS (e.g. "EPSG:2154")
         #[arg(long)]
         source_srs: Option<String>,
@@ -1605,6 +1617,7 @@ fn main() -> Result<()> {
             input,
             output,
             format,
+            terrain_format,
             source_srs,
             no_auto_vrt,
             auto_vrt,
@@ -1702,11 +1715,18 @@ fn main() -> Result<()> {
             let eff_wm_vec =
                 watermask_vector.or_else(|| file_cfg.watermask_vector.clone().map(PathBuf::from));
 
+            let eff_terrain_format = match terrain_format {
+                CliTerrainFormat::QuantizedMesh => {
+                    cesium_tiler_core::TerrainTileFormat::QuantizedMesh
+                }
+                CliTerrainFormat::Tiles3d11 => cesium_tiler_core::TerrainTileFormat::Tiles3d11,
+            };
             let cfg = PyramidConfig {
                 inputs: input,
                 auto_vrt: eff_auto_vrt,
                 output_dir: resolved_output,
                 output_format,
+                terrain_format: eff_terrain_format,
                 source_srs,
                 min_zoom: min_zoom.unwrap_or(file_cfg.min_zoom),
                 max_zoom: eff_max_zoom,

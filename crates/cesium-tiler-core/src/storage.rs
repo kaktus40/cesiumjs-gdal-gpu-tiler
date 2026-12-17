@@ -39,6 +39,14 @@ pub trait TileSink {
         minzoom: u8,
         maxzoom: u8,
     ) -> Result<()>;
+    /// Write the final OGC 3D Tiles 1.1 `tileset.json` descriptor and archive metadata.
+    fn write_tileset_json(
+        &mut self,
+        json: &str,
+        bounds_csv: &str,
+        minzoom: u8,
+        maxzoom: u8,
+    ) -> Result<()>;
     /// Return `true` if a tile coordinate has already been written to this sink.
     fn tile_exists(&self, coord: TileCoord) -> bool;
     /// Flush any buffered writes to durable storage (called before checkpointing and shutdown).
@@ -47,30 +55,44 @@ pub trait TileSink {
     fn work_dir(&self) -> PathBuf;
 }
 
-/// Filesystem directory sink writing `{z}/{x}/{y}.terrain` atomically via `.tmp` rename.
+/// Filesystem directory sink writing `{z}/{x}/{y}.terrain` (or `.glb`) atomically via `.tmp` rename.
 pub struct DirectorySink {
     root: PathBuf,
+    ext: &'static str,
 }
 
 impl DirectorySink {
     /// Create a directory sink rooted at `root`, creating the directory if needed.
     pub fn new(root: PathBuf) -> Result<Self> {
+        Self::new_with_ext(root, "terrain")
+    }
+
+    /// Create a directory sink writing `{z}/{x}/{y}.{ext}` tiles.
+    pub fn new_with_ext(root: PathBuf, ext: &'static str) -> Result<Self> {
         std::fs::create_dir_all(&root)?;
-        Ok(Self { root })
+        Ok(Self { root, ext })
+    }
+
+    fn tile_path(&self, coord: TileCoord) -> PathBuf {
+        if self.ext == "terrain" {
+            self.root.join(coord.rel_path())
+        } else {
+            self.root
+                .join(format!("{}/{}/{}.{}", coord.z, coord.x, coord.y, self.ext))
+        }
     }
 }
 
 impl TileSink for DirectorySink {
     fn write_batch(&mut self, tiles: Vec<(TileCoord, Vec<u8>)>) -> Result<()> {
-        let root = &self.root;
         tiles
             .par_iter()
             .try_for_each(|(coord, data)| -> Result<()> {
-                let dest = root.join(coord.rel_path());
+                let dest = self.tile_path(*coord);
                 if let Some(parent) = dest.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                let tmp = dest.with_extension("terrain.tmp");
+                let tmp = dest.with_extension(format!("{}.tmp", self.ext));
                 std::fs::write(&tmp, data)
                     .with_context(|| format!("Failed to write temp tile '{}'", tmp.display()))?;
                 std::fs::rename(&tmp, &dest)
@@ -93,8 +115,22 @@ impl TileSink for DirectorySink {
         Ok(())
     }
 
+    fn write_tileset_json(
+        &mut self,
+        json: &str,
+        _bounds_csv: &str,
+        _minzoom: u8,
+        _maxzoom: u8,
+    ) -> Result<()> {
+        let dest = self.root.join("tileset.json");
+        let tmp = self.root.join("tileset.json.tmp");
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(&tmp, &dest)?;
+        Ok(())
+    }
+
     fn tile_exists(&self, coord: TileCoord) -> bool {
-        self.root.join(coord.rel_path()).exists()
+        self.tile_path(coord).exists()
     }
 
     fn flush(&mut self) -> Result<()> {
@@ -113,6 +149,13 @@ const SQLITE_CHANNEL_DEPTH: usize = 16;
 enum SqliteCmd {
     WriteBatch(Vec<(TileCoord, Vec<u8>)>),
     WriteLayerJson {
+        json: String,
+        bounds_csv: String,
+        minzoom: u8,
+        maxzoom: u8,
+        reply: mpsc::Sender<Result<()>>,
+    },
+    WriteTilesetJson {
         json: String,
         bounds_csv: String,
         minzoom: u8,
@@ -303,6 +346,46 @@ impl SqliteSink {
                             };
                             let _ = reply.send(res);
                         }
+                        SqliteCmd::WriteTilesetJson {
+                            json,
+                            bounds_csv,
+                            minzoom,
+                            maxzoom,
+                            reply,
+                        } => {
+                            let res = if let Some(ref e) = sticky_err {
+                                Err(anyhow!("SQLite writer error: {e}"))
+                            } else {
+                                sqlite_flush_pending(&mut conn, &mut pending, &mut pending_bytes)
+                                    .and_then(|()| {
+                                        let tx = conn.transaction()?;
+                                        let min_s = minzoom.to_string();
+                                        let max_s = maxzoom.to_string();
+                                        let entries = [
+                                            ("name", "tin-3dtiles-1.1"),
+                                            ("format", "3dtiles"),
+                                            ("scheme", "tms"),
+                                            ("projection", "EPSG:4326"),
+                                            ("bounds", bounds_csv.as_str()),
+                                            ("minzoom", min_s.as_str()),
+                                            ("maxzoom", max_s.as_str()),
+                                            ("tileset.json", json.as_str()),
+                                        ];
+                                        {
+                                            let mut stmt = tx.prepare_cached(
+                                                "INSERT OR REPLACE INTO metadata (name, value) VALUES (?1, ?2)",
+                                            )?;
+                                            for (k, v) in entries {
+                                                stmt.execute(params![k, v])?;
+                                            }
+                                        }
+                                        tx.commit()?;
+                                        let _ = conn.execute_batch("PRAGMA optimize;");
+                                        Ok(())
+                                    })
+                            };
+                            let _ = reply.send(res);
+                        }
                         SqliteCmd::TileExists { coord, reply } => {
                             let exists = pending.iter().any(|(c, _)| *c == coord)
                                 || conn
@@ -406,6 +489,31 @@ impl TileSink for SqliteSink {
             .ok_or_else(|| anyhow!("SQLite writer already shut down"))?;
         let (reply_tx, reply_rx) = mpsc::channel();
         tx.send(SqliteCmd::WriteLayerJson {
+            json: json.to_string(),
+            bounds_csv: bounds_csv.to_string(),
+            minzoom,
+            maxzoom,
+            reply: reply_tx,
+        })
+        .map_err(|_| anyhow!("SQLite writer thread terminated unexpectedly"))?;
+        reply_rx
+            .recv()
+            .map_err(|_| anyhow!("SQLite writer thread terminated before replying"))?
+    }
+
+    fn write_tileset_json(
+        &mut self,
+        json: &str,
+        bounds_csv: &str,
+        minzoom: u8,
+        maxzoom: u8,
+    ) -> Result<()> {
+        let tx = self
+            .tx
+            .as_ref()
+            .ok_or_else(|| anyhow!("SQLite writer already shut down"))?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(SqliteCmd::WriteTilesetJson {
             json: json.to_string(),
             bounds_csv: bounds_csv.to_string(),
             minzoom,

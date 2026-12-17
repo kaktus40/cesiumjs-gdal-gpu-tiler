@@ -22,6 +22,9 @@ use crate::rtin_cpu::{
     ExtractedTileMesh, RtinConfig,
 };
 use crate::storage::{AvailableTracker, DirectorySink, OutputFormat, SqliteSink, TileSink};
+use crate::terrain_glb::{
+    build_terrain_tileset_json, encode_terrain_glb, TerrainTileFormat, TerrainTileNodeMeta,
+};
 use crate::tiling::{
     compute_max_zoom, tiles_for_bounds, GeoBounds, TileCoord, TileRange, TILE_VERTICES_MAX,
 };
@@ -50,6 +53,8 @@ pub struct PyramidConfig {
     pub output_dir: PathBuf,
     /// Output storage container (`OutputFormat::Dir` or `OutputFormat::Sqlite`).
     pub output_format: OutputFormat,
+    /// Output tile representation (`QuantizedMesh` `.terrain` or `Tiles3d11` `.glb` + `tileset.json`).
+    pub terrain_format: TerrainTileFormat,
     /// Optional CRS override (e.g. `"EPSG:2154"`) for rasters without embedded SRS.
     pub source_srs: Option<String>,
     /// Coarsest TMS zoom level generated (default `0`, required for CesiumJS globe roots).
@@ -122,6 +127,7 @@ impl Default for PyramidConfig {
             auto_vrt: true,
             output_dir: PathBuf::from("./tiles"),
             output_format: OutputFormat::Dir,
+            terrain_format: TerrainTileFormat::QuantizedMesh,
             source_srs: None,
             min_zoom: 0,
             max_zoom: None,
@@ -237,6 +243,7 @@ pub fn morton2d(x: u32, y: u32) -> u64 {
 struct LevelAccumulator {
     stats: LevelStats,
     available: AvailableTracker,
+    tiles3d_nodes: Vec<TerrainTileNodeMeta>,
 }
 
 impl LevelAccumulator {
@@ -251,6 +258,7 @@ impl LevelAccumulator {
                 error_threshold,
             },
             available: AvailableTracker::default(),
+            tiles3d_nodes: Vec::new(),
         }
     }
 
@@ -260,6 +268,22 @@ impl LevelAccumulator {
         self.stats.total_triangles += tris;
         self.stats.total_bytes += bytes;
         self.available.insert(coord.x, coord.y);
+    }
+
+    fn record_3dtiles_node(&mut self, coord: TileCoord, min_h: f32, max_h: f32) {
+        let bounds = coord.bounds();
+        let (clon, clat) = bounds.center();
+        let mean_h = 0.5 * (min_h as f64 + max_h as f64);
+        self.tiles3d_nodes.push(TerrainTileNodeMeta {
+            coord,
+            bounds,
+            min_h,
+            max_h,
+            geometric_error: self.stats.error_threshold as f64,
+            center_lon: clon,
+            center_lat: clat,
+            center_ecef: crate::ellipsoid::geodetic_to_ecef(clon, clat, mean_h),
+        });
     }
 }
 
@@ -384,12 +408,12 @@ impl Engine {
         };
 
         // Parallel encoding + libdeflate gzip on bounded Rayon pool (leaves spare CPU cores for the user!)
-        type EncodedTileItem = (TileCoord, Vec<u8>, u64, u64);
+        type EncodedTileItem = (TileCoord, Vec<u8>, u64, u64, f32, f32);
         let encoded_batch: Result<Vec<EncodedTileItem>> = self.rayon_pool.install(|| {
             indices_to_write
                 .par_iter()
                 .enumerate()
-                .map(|(pos, &i)| -> Result<(TileCoord, Vec<u8>, u64, u64)> {
+                .map(|(pos, &i)| -> Result<EncodedTileItem> {
                     let coord = coords[i];
                     let bounds = coord.bounds();
                     let wm_elev = match (cfg.watermask_below, h_halos_for_watermask) {
@@ -421,20 +445,31 @@ impl Engine {
                     } else {
                         None
                     };
-                    let encoded = encode_quantized_mesh_with_level(
-                        &meshes[i],
-                        &bounds,
-                        cfg.include_normals,
-                        wm.as_ref(),
-                        meta_ref,
-                        cfg.gzip,
-                        cfg.gzip_level,
-                    )?;
+                    let encoded = match cfg.terrain_format {
+                        TerrainTileFormat::QuantizedMesh => encode_quantized_mesh_with_level(
+                            &meshes[i],
+                            &bounds,
+                            cfg.include_normals,
+                            wm.as_ref(),
+                            meta_ref,
+                            cfg.gzip,
+                            cfg.gzip_level,
+                        )?,
+                        TerrainTileFormat::Tiles3d11 => encode_terrain_glb(
+                            &meshes[i],
+                            &bounds,
+                            cfg.include_normals,
+                            cfg.gzip,
+                            cfg.gzip_level,
+                        )?,
+                    };
                     Ok((
                         coord,
                         encoded,
                         meshes[i].u.len() as u64,
                         (meshes[i].indices.len() / 3) as u64,
+                        meshes[i].min_height,
+                        meshes[i].max_height,
                     ))
                 })
                 .collect()
@@ -443,9 +478,12 @@ impl Engine {
         let encoded_batch = encoded_batch?;
         let mut to_sink = Vec::with_capacity(encoded_batch.len());
         let acc = &mut accumulators[z as usize];
-        for (coord, data, v, t) in encoded_batch {
+        for (coord, data, v, t, min_h, max_h) in encoded_batch {
             let b = data.len() as u64;
             acc.record(coord, v, t, b);
+            if cfg.terrain_format == TerrainTileFormat::Tiles3d11 {
+                acc.record_3dtiles_node(coord, min_h, max_h);
+            }
             to_sink.push((coord, data));
         }
         sink.write_batch(to_sink)?;
@@ -840,22 +878,35 @@ impl Engine {
             (None, None) => None,
         };
         let meta_json = build_metadata_json(parent_coord, z_max, eff_meta_avail, accumulators);
-        let encoded = encode_quantized_mesh_with_level(
-            &mesh,
-            &parent_bounds,
-            cfg.include_normals,
-            wm.as_ref(),
-            meta_json.as_deref(),
-            cfg.gzip,
-            cfg.gzip_level,
-        )?;
+        let encoded = match cfg.terrain_format {
+            TerrainTileFormat::QuantizedMesh => encode_quantized_mesh_with_level(
+                &mesh,
+                &parent_bounds,
+                cfg.include_normals,
+                wm.as_ref(),
+                meta_json.as_deref(),
+                cfg.gzip,
+                cfg.gzip_level,
+            )?,
+            TerrainTileFormat::Tiles3d11 => encode_terrain_glb(
+                &mesh,
+                &parent_bounds,
+                cfg.include_normals,
+                cfg.gzip,
+                cfg.gzip_level,
+            )?,
+        };
         let bytes = encoded.len() as u64;
-        accumulators[parent_coord.z as usize].record(
+        let acc = &mut accumulators[parent_coord.z as usize];
+        acc.record(
             parent_coord,
             mesh.u.len() as u64,
             (mesh.indices.len() / 3) as u64,
             bytes,
         );
+        if cfg.terrain_format == TerrainTileFormat::Tiles3d11 {
+            acc.record_3dtiles_node(parent_coord, mesh.min_height, mesh.max_height);
+        }
         sink.write_batch(vec![(parent_coord, encoded)])?;
 
         Ok(Some(parent_payload))
@@ -956,8 +1007,15 @@ pub fn build_pyramid(cfg: &PyramidConfig) -> Result<PyramidStats> {
         .unwrap_or_else(|| (worker_threads / 2).clamp(1, 4))
         .max(1);
 
+    let tile_ext = match cfg.terrain_format {
+        TerrainTileFormat::QuantizedMesh => "terrain",
+        TerrainTileFormat::Tiles3d11 => "glb",
+    };
     let mut sink: Box<dyn TileSink> = match cfg.output_format {
-        OutputFormat::Dir => Box::new(DirectorySink::new(cfg.output_dir.clone())?),
+        OutputFormat::Dir => Box::new(DirectorySink::new_with_ext(
+            cfg.output_dir.clone(),
+            tile_ext,
+        )?),
         OutputFormat::Sqlite => Box::new(SqliteSink::open(&cfg.output_dir)?),
     };
     let work_dir = sink.work_dir();
@@ -1406,16 +1464,6 @@ pub fn build_pyramid(cfg: &PyramidConfig) -> Result<PyramidStats> {
             available_by_zoom[z as usize] = accumulators[z as usize].available.to_ranges();
         }
 
-        let layer_json = LayerJson::new(
-            meta.bounds_4326,
-            z_min,
-            z_max,
-            available_by_zoom,
-            cfg.include_normals,
-            cfg.watermask_below.is_some() || cfg.watermask_vector.is_some(),
-            eff_meta_avail,
-        );
-        let json_str = serde_json::to_string_pretty(&layer_json)?;
         let bounds_csv = format!(
             "{},{},{},{}",
             meta.bounds_4326.west,
@@ -1423,7 +1471,32 @@ pub fn build_pyramid(cfg: &PyramidConfig) -> Result<PyramidStats> {
             meta.bounds_4326.east,
             meta.bounds_4326.north
         );
-        sink.write_layer_json(&json_str, &bounds_csv, z_min, z_max)?;
+        match cfg.terrain_format {
+            TerrainTileFormat::QuantizedMesh => {
+                let layer_json = LayerJson::new(
+                    meta.bounds_4326,
+                    z_min,
+                    z_max,
+                    available_by_zoom,
+                    cfg.include_normals,
+                    cfg.watermask_below.is_some() || cfg.watermask_vector.is_some(),
+                    eff_meta_avail,
+                );
+                let json_str = serde_json::to_string_pretty(&layer_json)?;
+                sink.write_layer_json(&json_str, &bounds_csv, z_min, z_max)?;
+            }
+            TerrainTileFormat::Tiles3d11 => {
+                let mut nodes_map = std::collections::BTreeMap::new();
+                for acc in &accumulators {
+                    for node in &acc.tiles3d_nodes {
+                        nodes_map.insert(node.coord, node.clone());
+                    }
+                }
+                let ts_json = build_terrain_tileset_json(&nodes_map, z_min, &meta.bounds_4326);
+                let json_str = serde_json::to_string_pretty(&ts_json)?;
+                sink.write_tileset_json(&json_str, &bounds_csv, z_min, z_max)?;
+            }
+        }
         sink.flush()?;
 
         // Clean up checkpoint once pyramid is 100% finished

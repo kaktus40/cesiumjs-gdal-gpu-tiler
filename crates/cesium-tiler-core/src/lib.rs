@@ -55,6 +55,7 @@ pub mod quantized_mesh;
 pub mod rtin_cpu;
 pub mod splats;
 pub mod storage;
+pub mod terrain_glb;
 pub mod tiles3d;
 mod tiles3d_fast_io;
 pub mod tiling;
@@ -87,6 +88,7 @@ pub mod prelude {
         export_sqlite_to_dir, repair_low_zoom_sqlite, DirectorySink, ExportConfig, ExportStats,
         OutputFormat, SqliteSink, SqliteTileReader, TileSink,
     };
+    pub use crate::terrain_glb::TerrainTileFormat;
     pub use crate::tiles3d::{build_3dtiles_pyramid, Tiles3dConfig, Tiles3dStats, VectorFieldMap};
     pub use crate::tiling::{GeoBounds, TileCoord};
     pub use crate::vector_pyramid::{
