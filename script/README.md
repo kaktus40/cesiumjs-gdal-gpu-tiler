@@ -90,13 +90,15 @@ script/enrich_3dtiles_rnb/target/release/enrich-3dtiles-rnb \
 * Pass 2: streams the Parquet files keeping only those buildings.
 * Pass 3: injects `rnb_id`, `address`, `usage`, `logements`, `etages`, `materiaux_murs`, `materiaux_toit` into `EXT_structural_metadata` (`--in-place` or `*_rnb.sqlite` copy).
 
-## 4. Archive Audit: `audit-archives`
+## 4. Archive Audit & Strict `cesium-native` Validator: `audit-archives`
 
 ```bash
-script/audit_archives/target/release/audit-archives -i output/*.sqlite output/*.mbtiles [--deep] [--sample-glb 500]
+script/audit_archives/target/release/audit-archives \
+  -i output/*.sqlite output/unpacked_3dtiles [--deep] [--sample-glb 500] [--strict-native] [--fail-on-warn] [--json]
 ```
 
 * Automatically detects the profile (`terrain`, `3dtiles`, `imagery`, `geocoder`), and prints metadata, the per-zoom pyramid, empty tiles, and GLB attribute presence rates.
+* With `--strict-native`, runs `cesium-native` (Unreal Engine / Unity) conformance checks on `.sqlite` archives and unpacked directories (`tileset.json` / `layer.json`): `boundingVolume` containment, `EXT_mesh_features` / `EXT_structural_metadata` schema & bufferView bounds, and `quantized-mesh-1.0` `.terrain` binary integrity. Use `--json` for CI output and `--fail-on-warn` to treat warnings as fatal.
 
 ## 5. PARCELLAIRE-EXPRESS Preparation: `prep-parcellaire`
 

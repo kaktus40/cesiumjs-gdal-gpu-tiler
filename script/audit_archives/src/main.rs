@@ -10,13 +10,15 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+mod validate;
+
 #[derive(Parser)]
 #[command(
     name = "audit-archives",
-    about = "Inspect and audit .sqlite / .mbtiles archives (terrain, 3D Tiles, imagery, cadastre, geocoder)."
+    about = "Inspect and audit .sqlite / .mbtiles archives and unpacked 3D Tiles / terrain directories."
 )]
 struct Args {
-    /// Archive files (.sqlite / .mbtiles) to inspect
+    /// Archive files (.sqlite / .mbtiles) or unpacked directories to inspect
     #[arg(short, long, num_args = 1.., required = true)]
     input: Vec<PathBuf>,
     /// Run SQLite PRAGMA quick_check (can take several minutes on >50 GB archives)
@@ -28,6 +30,15 @@ struct Args {
     /// Verify magic headers (gzip / glTF / WebP / JPEG / PNG) of every tile in parallel
     #[arg(long)]
     verify_magic: bool,
+    /// Run strict cesium-native (Unreal / Unity) conformance checks
+    #[arg(long)]
+    strict_native: bool,
+    /// Treat warnings as fatal when --strict-native is enabled
+    #[arg(long)]
+    fail_on_warn: bool,
+    /// Emit structured JSON validation report when --strict-native is enabled
+    #[arg(long)]
+    json: bool,
 }
 
 fn format_bytes(b: u64) -> String {
@@ -143,7 +154,29 @@ fn has_valid_magic(profile: &str, b: &[u8]) -> bool {
     }
 }
 
-fn audit_one(path: &Path, deep: bool, sample_glb: usize, verify_magic: bool) -> Result<()> {
+fn audit_one(
+    path: &Path,
+    deep: bool,
+    sample_glb: usize,
+    verify_magic: bool,
+    strict_native: bool,
+    json_mode: bool,
+) -> Result<Option<validate::ValidationReport>> {
+    if path.is_dir() {
+        if strict_native {
+            let report = validate::validate_directory(path, sample_glb)?;
+            if !json_mode {
+                println!("============================================================");
+                println!("Directory : {}", path.display());
+                report.print_human();
+            }
+            return Ok(Some(report));
+        }
+        anyhow::bail!(
+            "'{}' is a directory; pass --strict-native to validate unpacked 3D Tiles / terrain",
+            path.display()
+        );
+    }
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     println!("============================================================");
     println!("Archive : {}", path.display());
@@ -301,17 +334,46 @@ fn audit_one(path: &Path, deep: bool, sample_glb: usize, verify_magic: bool) -> 
         }
         println!("  Magic header check  : {checked} tiles checked, invalid={bad}");
     }
-    Ok(())
+    if strict_native && (profile == "3dtiles" || profile == "terrain") {
+        let report = validate::validate_sqlite(path, profile, sample_glb)?;
+        if !json_mode {
+            report.print_human();
+        }
+        return Ok(Some(report));
+    }
+    Ok(None)
 }
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    let mut reports = Vec::new();
+    let mut had_failure = false;
     for p in &args.input {
         if !p.exists() {
             println!("Missing path: {}", p.display());
+            had_failure = true;
             continue;
         }
-        audit_one(p, args.deep, args.sample_glb, args.verify_magic)?;
+        if let Some(report) = audit_one(
+            p,
+            args.deep,
+            args.sample_glb,
+            args.verify_magic,
+            args.strict_native,
+            args.json,
+        )? {
+            if report.errors > 0 || (args.fail_on_warn && report.warnings > 0) {
+                had_failure = true;
+            }
+            reports.push(report);
+        }
+    }
+    if args.strict_native && args.json {
+        let json_reports: Vec<Value> = reports.iter().map(|r| r.to_json()).collect();
+        println!("{}", serde_json::to_string_pretty(&json_reports)?);
+    }
+    if had_failure {
+        anyhow::bail!("Strict cesium-native validation failed");
     }
     Ok(())
 }

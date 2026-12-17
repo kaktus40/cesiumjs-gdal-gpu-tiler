@@ -308,7 +308,7 @@ The `script/` folder provides **optional** Rust companion tools that complement 
 | **`enrich-3dtiles-addresses`** | Bakes an `address` property into OGC 3D Tiles 1.1 `.glb` buildings by fast 3D spatial proximity against `addresses.sqlite` | `enrich-3dtiles-addresses -i output/buildings.sqlite -g output/addresses.sqlite` |
 | **`enrich-3dtiles-rnb`** | Enriches 3D Tiles buildings using BD TOPO 2026 (`batiment.parquet`, RNB IDs, `lien_adresse_vers_bdtopo.parquet`, plus optional `--geocoder` spatial fallback) in a single pass | `enrich-3dtiles-rnb -i output/buildings.sqlite --batiment batiment.parquet` |
 | **`enrich-3dtiles-premium`** | Enriches 3D Tiles buildings using explicit IGN `ADRESSE-PREMIUM` link tables (`A_ADR-PARC`, `B_ADR-BATI`, `C_BATI-PARC`) | `enrich-3dtiles-premium -i output/buildings.sqlite --adresses-ban ...` |
-| **`audit-archives`** | Inspects `.sqlite` / `.mbtiles` archives (auto-detects profile, zoom pyramid, empty tiles, GLB property coverage, optional `--verify-magic` & `--deep`) | `audit-archives -i output/*.sqlite --verify-magic` |
+| **`audit-archives`** | Inspects `.sqlite` / `.mbtiles` archives and unpacked directories (profile, zoom pyramid, GLB properties, `--verify-magic`, `--deep`, and `--strict-native` Unreal/Unity conformance checks with `--json` / `--fail-on-warn`) | `audit-archives -i output/*.sqlite --strict-native` |
 | **`prep-parcellaire`** | Consolidates/filters departmental `PARCELLAIRE-EXPRESS` shapefiles (`--mode symlinks`, `gpkg`, or `parquet`) for `cesium-tiler build-vector` / `build-geocoder` | `prep-parcellaire -i .../extrait -o output/parc_d05 --dept 05` |
 
 See **[script/README.md](script/README.md)** for compilation instructions, full CLI flags, and end-to-end examples.
