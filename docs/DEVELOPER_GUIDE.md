@@ -454,13 +454,18 @@ cesiumjs-gdal-gpu-tiler/
     │   │   ├── geoid.rs               # 3-tier WGS84 geoid (external GDAL/PROJ + offline fallback)
     │   │   ├── vrt.rs                 # Multi-CRS, flat-dir, -addalpha & multi-res VRT builder
     │   │   ├── gdal_io.rs             # GDAL 3.8–3.13+ FFI, MultiZoneDemReader, 64x64 PROJ grid
+    │   │   ├── gpkg.rs                # Multi-layer GeoPackage (.gpkg) discovery & safe FlatGeoBuf export
     │   │   ├── watermask_vec.rs       # SpatialWaterIndex (0.02°) + active-edge scanline O(E+active)
     │   │   ├── gzip_fast.rs           # Thread-local libdeflate FFI + flate2 fallback
     │   │   ├── progress.rs            # Single-line TTY progress + resume-aware ETA
     │   │   ├── rtin_cpu.rs            # Bit-exact CPU reference oracle (--cpu-only & GPU tests)
     │   │   ├── gpu.rs                 # wgpu context + double-buffered GpuBatchPool
     │   │   ├── quantized_mesh.rs      # .terrain binary encoder/decoder (ext 1, 2, 4)
+    │   │   ├── terrain_glb.rs         # Unified 3D Tiles 1.1 terrain .glb + tileset.json encoder
+    │   │   ├── implicit_tiling.rs     # OGC 3D Tiles 1.1 QUADTREE/OCTREE .subtree binary encoder
     │   │   ├── meshopt_codec.rs       # MeshCompression enum + EXT_meshopt_compression v0/v1 codecs
+    │   │   ├── draco_codec.rs         # Optional pure-Rust KHR_draco_mesh_compression (--features draco)
+    │   │   ├── tiles3d_fast_io.rs     # Zero-copy WKB/FlatGeoBuf streaming geometry reader
     │   │   ├── tiles3d/               # OGC 3D Tiles 1.1 + draping + quantization + EXT_meshopt_compression
     │   │   │   ├── mod.rs             # Macro-cell streaming, VectorFieldMap, Tiles3dConfig
     │   │   │   ├── ingest.rs          # OGR feature parsing & LOD filtering
@@ -479,18 +484,24 @@ cesiumjs-gdal-gpu-tiler/
     │   │   ├── ifc/                   # Pure-Rust ISO-10303-21 STEP BIM ingestion (build-ifc)
     │   │   │   ├── mod.rs             # Placement resolver, SweptSolid/Brep triangulator, 3D Tiles emitter
     │   │   │   └── step.rs            # STEP lexical tokenizer & Mat4 helpers
+    │   │   ├── combine.rs             # Heterogeneous 3D Tiles 1.1 composer (combine-tilesets)
+    │   │   ├── convert_tileset.rs     # implicitTiling (.subtree) -> explicit tileset.json (convert-tileset)
+    │   │   ├── temporal.rs            # Multi-epoch 3D Tiles 1.1 temporal linker (build-temporal)
+    │   │   ├── voxels.rs              # 3DTILES_content_voxels octree encoder (build-voxels)
+    │   │   ├── mesh/                  # Photogrammetric .obj/.glb -> octree + QEM + sub-atlas + Draco (build-mesh)
     │   │   ├── nvjpeg2k.rs            # Optional runtime dlopen NVIDIA nvJPEG2000 GPU decoder
-    │   │   ├── pointcloud.rs          # .las/.laz/.copc.laz/.e57 -> OGC 3D Tiles 1.1 (.glb POINTS + meshopt)
+    │   │   ├── pointcloud/            # .las/.laz/.copc.laz/.e57 -> OGC 3D Tiles 1.1 (.glb POINTS + meshopt)
     │   │   ├── splats/                # 3D Gaussian Splatting (.ply/.splat/.spz -> KHR_gaussian_splatting)
     │   │   │   ├── mod.rs             # Orchestrator, SplatConfig, SplatStats & Pass 1/Pass 2 flow
     │   │   │   ├── math.rs            # UpAxis, sigmoid, Bowring ECEF, ENU<->glTF Y-up quaternions
     │   │   │   ├── ply.rs             # Streaming binary/ASCII 3DGS .ply parser (SH 0..3)
+    │   │   │   ├── spz.rs             # Niantic SPZ v2/v3 (NGSP) reader/writer for KHR_gaussian_splatting_compression_spz_2
     │   │   │   ├── io.rs              # Format dispatch, file discovery, Antimatter15 .splat & Niantic .spz streaming
     │   │   │   ├── georef.rs          # --origin ENU placement & GDAL/PROJ georeferenced mapper
     │   │   │   ├── spill.rs           # Bounded-RAM 64-shard binary out-of-core spill I/O
     │   │   │   ├── lod.rs             # 3D voxel clustering (REPLACE) & tileset.json tree builder
     │   │   │   ├── glb.rs             # Binary glTF 2.0 encoder (SCALE, ROTATION, OPACITY, SH_DEGREE_*)
-    │   │   │   └── tests.rs           # Quaternion roundtrip, PLY/.splat decoding & LOD integration tests
+    │   │   │   └── tests.rs           # Quaternion roundtrip, PLY/.splat/.spz decoding & LOD integration tests
     │   │   ├── vector_pyramid/        # Mapbox GL Style v8 -> WebP/PNG/MVT pyramid builder
     │   │   ├── mvt.rs                 # Pure-Rust Mapbox Vector Tile v2.1 encoder
     │   │   ├── mapsforge.rs           # Native parallel MapsForge v3 (.map) writer for Locus Map
@@ -504,7 +515,7 @@ cesiumjs-gdal-gpu-tiler/
     ├── cesium-osm/                    # Pure-Rust multi-pass streaming .osm.pbf reader (shared)
     ├── cesium-tiler/                  # Production CLI binary (NO HTTP server)
     │   └── src/
-    │       ├── main.rs                # init, build, build3dtiles, build-imagery, build-vector, build-mapsforge, merge, inspect, info
+    │       ├── main.rs                # init, build, build3dtiles, build-imagery, build-vector, build-mapsforge, build-mesh, build-pointcloud, build-splats, build-voxels, build-temporal, build-instances, build-citygml, build-ifc, combine-tilesets, convert-tileset, merge, inspect, info
     │       └── config.rs              # Hardware inspector, interactive wizard, didactic cesium-tiler.toml
     ├── cesium-export/                 # Standalone zero-dep static / TAR / SQL / PMTiles v3 exporter
     │   └── src/
@@ -557,8 +568,12 @@ cargo doc --workspace --no-deps --document-private-items --open
 | `cesium-tiler.toml` defaults or `init` wizard | `crates/cesium-tiler/src/config.rs` |
 | Terrain mesh error, borders, or `.terrain` binary bytes | `crates/cesium-tiler-core/src/rtin_cpu.rs`, `shaders/*.wgsl`, `quantized_mesh.rs` |
 | 3D polygon terrain flattening (`--flatten-polygon`) | `crates/cesium-tiler-core/src/flatten_poly.rs` |
-| LiDAR point cloud 3D Tiles (`build-pointcloud`) & meshopt | `crates/cesium-tiler-core/src/pointcloud.rs`, `meshopt_codec.rs` |
-| 3D Gaussian Splatting (`build-splats`, `.ply`/`.splat`/`.spz`) | `crates/cesium-tiler-core/src/splats/{mod.rs, io.rs, glb.rs, math.rs, lod.rs}` |
+| LiDAR point cloud 3D Tiles (`build-pointcloud`) & meshopt | `crates/cesium-tiler-core/src/pointcloud/{mod.rs, glb.rs}`, `meshopt_codec.rs` |
+| 3D Gaussian Splatting (`build-splats`, `.ply`/`.splat`/`.spz`) | `crates/cesium-tiler-core/src/splats/{mod.rs, io.rs, spz.rs, glb.rs, math.rs, lod.rs}` |
+| Photogrammetric meshes (`build-mesh`, QEM, sub-atlas, Draco) | `crates/cesium-tiler-core/src/mesh/`, `draco_codec.rs` |
+| Composition (`combine-tilesets`) & implicit conversion (`convert-tileset`) | `crates/cesium-tiler-core/src/combine.rs`, `convert_tileset.rs`, `implicit_tiling.rs` |
+| GeoPackage (`.gpkg`) multi-layer ingestion | `crates/cesium-tiler-core/src/gpkg.rs` |
+| BIM / CityGML / GPU Instancing / Voxels / Temporal | `crates/cesium-tiler-core/src/{citygml.rs, ifc/, instancing.rs, voxels.rs, temporal.rs, semantic_glb.rs}` |
 | 3D building extrusion, roofs, quantization & `meshopt` | `crates/cesium-tiler-core/src/tiles3d/{mod.rs, mesh.rs}`, `meshopt_codec.rs` |
 | Orthoimagery & 3D roof drape formats (`jpeg`/`webp`/`ktx2`) | `crates/cesium-tiler-core/src/imagery/{mod.rs, codec.rs}`, `nvjpeg2k.rs` |
 | `.osm.pbf` parsing or tag filtering | `crates/cesium-osm/src/lib.rs`, `filter.rs`, `decode.rs` |
