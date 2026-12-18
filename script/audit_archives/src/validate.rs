@@ -706,12 +706,139 @@ pub fn validate_glb_bytes(
         }
     }
 
+    // Validate KHR_gaussian_splatting / KHR_gaussian_splatting_compression_spz_2 payloads.
+    check_splat_spz_extensions(&g, bin, bvs, loc, &mut findings);
+
     // Optional boundingVolume containment check (when POSITION is FLOAT VEC3 + node translation).
     if let Some(bounds) = expected_bounds {
         check_glb_bounds(&g, bin, bvs, accessors, bounds, loc, &mut findings);
     }
 
     findings
+}
+
+fn check_splat_spz_extensions(
+    g: &Value,
+    bin: &[u8],
+    bvs: &[Value],
+    loc: &str,
+    findings: &mut Vec<ValidationFinding>,
+) {
+    let mut push_err = |msg: String| {
+        findings.push(ValidationFinding {
+            severity: Severity::Error,
+            location: loc.to_string(),
+            message: msg,
+        });
+    };
+    let Some(meshes) = g.get("meshes").and_then(Value::as_array) else {
+        return;
+    };
+    let ext_used: Vec<&str> = g
+        .get("extensionsUsed")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+
+    for (mi, mesh) in meshes.iter().enumerate() {
+        let Some(prims) = mesh.get("primitives").and_then(Value::as_array) else {
+            continue;
+        };
+        for (pi, prim) in prims.iter().enumerate() {
+            let Some(exts) = prim.get("extensions") else {
+                continue;
+            };
+            let khr_gs = exts.get("KHR_gaussian_splatting");
+            let spz_ext = khr_gs
+                .and_then(|gs| gs.get("extensions"))
+                .and_then(|e| e.get("KHR_gaussian_splatting_compression_spz_2"))
+                .or_else(|| exts.get("KHR_gaussian_splatting_compression_spz_2"));
+            if khr_gs.is_some() && !ext_used.contains(&"KHR_gaussian_splatting") {
+                push_err(format!(
+                    "mesh[{mi}].prim[{pi}] uses KHR_gaussian_splatting missing from extensionsUsed"
+                ));
+            }
+            let Some(spz_obj) = spz_ext else {
+                continue;
+            };
+            if !ext_used.contains(&"KHR_gaussian_splatting_compression_spz_2") {
+                push_err(format!(
+                    "mesh[{mi}].prim[{pi}] uses KHR_gaussian_splatting_compression_spz_2 missing from extensionsUsed"
+                ));
+            }
+            let Some(bv_idx) = spz_obj
+                .get("bufferView")
+                .and_then(Value::as_u64)
+                .map(|x| x as usize)
+            else {
+                push_err(format!(
+                    "mesh[{mi}].prim[{pi}] SPZ extension missing integer bufferView"
+                ));
+                continue;
+            };
+            let Some(bv) = bvs.get(bv_idx) else {
+                push_err(format!(
+                    "mesh[{mi}].prim[{pi}] SPZ bufferView {bv_idx} out of range"
+                ));
+                continue;
+            };
+            let off = bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let len = bv.get("byteLength").and_then(Value::as_u64).unwrap_or(0) as usize;
+            if off.saturating_add(len) > bin.len() {
+                push_err(format!(
+                    "mesh[{mi}].prim[{pi}] SPZ bufferView[{bv_idx}] exceeds GLB BIN"
+                ));
+                continue;
+            }
+            let slice = &bin[off..off + len];
+            let mut raw = Vec::new();
+            let decoded: &[u8] = if slice.starts_with(b"NGSP") {
+                slice
+            } else {
+                let mut gz = flate2::read::GzDecoder::new(slice);
+                if let Err(e) = std::io::Read::read_to_end(&mut gz, &mut raw) {
+                    push_err(format!("mesh[{mi}].prim[{pi}] SPZ gzip decode failed: {e}"));
+                    continue;
+                }
+                &raw
+            };
+            if decoded.len() < 16 || &decoded[0..4] != b"NGSP" {
+                push_err(format!(
+                    "mesh[{mi}].prim[{pi}] SPZ bufferView[{bv_idx}] missing NGSP header"
+                ));
+                continue;
+            }
+            let version = u32::from_le_bytes(decoded[4..8].try_into().unwrap());
+            let num_points = u32::from_le_bytes(decoded[8..12].try_into().unwrap()) as usize;
+            let sh_degree = decoded[12];
+            if !(2..=3).contains(&version) || num_points == 0 {
+                push_err(format!(
+                    "mesh[{mi}].prim[{pi}] invalid SPZ version={version} numPoints={num_points}"
+                ));
+                continue;
+            }
+            let sh_dim = match sh_degree {
+                0 => 0usize,
+                1 => 3,
+                2 => 8,
+                3 => 15,
+                _ => {
+                    push_err(format!(
+                        "mesh[{mi}].prim[{pi}] invalid SPZ shDegree={sh_degree}"
+                    ));
+                    continue;
+                }
+            };
+            let rot_bytes = if version >= 3 { 4 } else { 3 };
+            let expected = 16 + num_points * (9 + 1 + 3 + 3 + rot_bytes + sh_dim * 3);
+            if decoded.len() < expected {
+                push_err(format!(
+                    "mesh[{mi}].prim[{pi}] SPZ payload truncated: {} < {expected} bytes",
+                    decoded.len()
+                ));
+            }
+        }
+    }
 }
 
 fn check_glb_bounds(

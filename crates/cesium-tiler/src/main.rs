@@ -684,9 +684,9 @@ enum Commands {
         #[arg(long)]
         workers: Option<usize>,
     },
-    /// Build an OGC 3D Tiles 1.1 3D Gaussian Splatting pyramid (`.ply` / `.splat` -> `.glb` `KHR_gaussian_splatting`).
+    /// Build an OGC 3D Tiles 1.1 3D Gaussian Splatting pyramid (`.ply` / `.splat` / `.spz` -> `.glb` `KHR_gaussian_splatting`).
     BuildSplats {
-        /// Input 3DGS `.ply` (binary/ASCII) or `.splat` files or directories
+        /// Input 3DGS `.ply` (binary/ASCII), `.splat`, or `.spz` (NGSP v2/v3 gzip or raw) files or directories
         #[arg(short, long, required = true, num_args = 1..)]
         input: Vec<PathBuf>,
         /// Output directory or `.sqlite` / `.mbtiles` archive

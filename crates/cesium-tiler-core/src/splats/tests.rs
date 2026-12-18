@@ -642,3 +642,84 @@ fn spz_only_omits_raw_fallback_and_shrinks_glb() {
         ])
     );
 }
+
+#[test]
+fn ngsp_spz_v3_and_v2_gzip_inputs_stream_with_sh_and_rotations() {
+    let tmp = std::env::temp_dir().join("cesium_ngsp_spz_input_test");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Gzip NGSP v3 payload with SH degree 1.
+    let sh_rest_in = [[0.25f32, -0.1, 0.05], [0.0, 0.2, -0.15], [-0.2, 0.1, 0.3]];
+    let spz_v3_blob = super::spz::encode_spz_v3(
+        &[super::spz::SpzSplat {
+            position: [1.5, -2.25, 3.0],
+            scale_log: [0.1f32.ln(), 0.2f32.ln(), 0.3f32.ln()],
+            rotation: [0.0, 0.0, 0.38268343, 0.9238795],
+            opacity_logit: 1.5,
+            sh_dc: [0.4, -0.2, 0.1],
+            sh_rest: &sh_rest_in,
+        }],
+        1,
+    )
+    .unwrap();
+    let v3_path = tmp.join("scene_v3.spz");
+    std::fs::write(&v3_path, &spz_v3_blob).unwrap();
+
+    let mut out_v3 = Vec::new();
+    io::stream_splat_file_dispatch(&v3_path, 0, |b| {
+        out_v3.extend_from_slice(b);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(out_v3.len(), 1);
+    assert!((out_v3[0].pos[0] - 1.5).abs() < 1e-3);
+    assert!((out_v3[0].pos[1] + 2.25).abs() < 1e-3);
+    assert!((out_v3[0].pos[2] - 3.0).abs() < 1e-3);
+    assert!((out_v3[0].scale[0] - 0.1).abs() < 0.02);
+    assert_eq!(out_v3[0].sh_rest.len(), 3);
+    assert!((out_v3[0].rot[3].abs() - 0.9238795).abs() < 0.01);
+
+    // 2. Gzip NGSP v2 payload (3-byte XYZ rotation, sh_degree=0).
+    let mut raw_v2 = Vec::with_capacity(16 + 19);
+    raw_v2.extend_from_slice(b"NGSP");
+    raw_v2.extend_from_slice(&2u32.to_le_bytes());
+    raw_v2.extend_from_slice(&1u32.to_le_bytes());
+    raw_v2.push(0); // sh_degree
+    raw_v2.push(12); // fractional_bits
+    raw_v2.push(0);
+    raw_v2.push(0);
+    let fixed_x = (2.0f32 * 4096.0).round() as i32;
+    let fixed_y = (-4096.0f32).round() as i32;
+    let fixed_z = (0.5f32 * 4096.0).round() as i32;
+    for v in [fixed_x, fixed_y, fixed_z] {
+        raw_v2.extend_from_slice(&v.to_le_bytes()[0..3]);
+    }
+    raw_v2.push(200); // alpha
+    raw_v2.extend_from_slice(&[128, 128, 128]); // color
+    raw_v2.extend_from_slice(&[160, 160, 160]); // scale
+    raw_v2.extend_from_slice(&[128, 128, 128]); // rot xyz ~ (0,0,0) -> w ~ 1
+
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+    let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+    gz.write_all(&raw_v2).unwrap();
+    let v2_blob = gz.finish().unwrap();
+    let v2_path = tmp.join("scene_v2.spz");
+    std::fs::write(&v2_path, &v2_blob).unwrap();
+
+    let mut out_v2 = Vec::new();
+    io::stream_splat_file_dispatch(&v2_path, 0, |b| {
+        out_v2.extend_from_slice(b);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(out_v2.len(), 1);
+    assert!((out_v2[0].pos[0] - 2.0).abs() < 1e-3);
+    assert!((out_v2[0].pos[1] + 1.0).abs() < 1e-3);
+    assert!((out_v2[0].pos[2] - 0.5).abs() < 1e-3);
+    assert!(out_v2[0].rot[3] > 0.99);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

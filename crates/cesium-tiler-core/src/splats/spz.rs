@@ -278,15 +278,22 @@ pub fn encode_spz_v3(splats: &[SpzSplat<'_>], sh_degree: u8) -> Result<Vec<u8>> 
     Ok(encoder.finish()?)
 }
 
-/// Decode a gzip-compressed SPZ v3 blob (versions 2-3 accepted; v1 float16
-/// positions are rejected) into Niantic cloud domains.
+/// Decode a gzip-compressed or raw `NGSP` SPZ blob (versions 2-3 accepted; v1
+/// float16 positions are rejected) into Niantic cloud domains.
 ///
-/// This is the reference decoder used by unit tests and mirrors
-/// `unpackGaussians` with an identity coordinate conversion.
+/// This is the reference decoder used by unit tests and `.spz` input streaming,
+/// mirroring `unpackGaussians` with an identity coordinate conversion.
 pub fn decode_spz_v3(blob: &[u8]) -> Result<SpzCloud> {
-    use flate2::read::GzDecoder;
-    let mut raw = Vec::new();
-    GzDecoder::new(blob).read_to_end(&mut raw)?;
+    let owned;
+    let raw: &[u8] = if blob.starts_with(b"NGSP") {
+        blob
+    } else {
+        use flate2::read::GzDecoder;
+        let mut buf = Vec::new();
+        GzDecoder::new(blob).read_to_end(&mut buf)?;
+        owned = buf;
+        &owned
+    };
     if raw.len() < 16 {
         bail!("SPZ payload too short: {} bytes", raw.len());
     }
