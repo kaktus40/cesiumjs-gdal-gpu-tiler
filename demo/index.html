@@ -217,7 +217,7 @@
         try {
           if (cfg.terrain.toLowerCase().endsWith(".pmtiles")) {
             const { ShardedPMTilesSource, PMTilesTerrainProvider } = await import(
-              "https://unpkg.com/cesium-pmtiles@0.4.1/dist/index.js"
+              "https://cdn.jsdelivr.net/npm/cesium-pmtiles@0.5.1/dist/index.js"
             );
             const terrainUrl = new URL(cfg.terrain, window.location.href).href;
             const terrainSource = new ShardedPMTilesSource({

@@ -5,7 +5,7 @@ import {
   ShardedPMTilesSource,
   PMTilesTerrainProvider,
   PMTilesImageryProvider,
-} from "https://unpkg.com/cesium-pmtiles@0.4.1/dist/index.js";
+} from "https://cdn.jsdelivr.net/npm/cesium-pmtiles@0.5.1/dist/index.js";
 
 const baseUrl = window.location.origin + "/pm";
 
