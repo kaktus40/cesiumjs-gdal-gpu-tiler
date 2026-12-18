@@ -41,6 +41,7 @@ fi
 CESIUM_EXPORT="${CESIUM_EXPORT:-./target/release/cesium-export}"
 CESIUM_TILER="${CESIUM_TILER:-./target/release/cesium-tiler}"
 SRC_DIR="${SRC_DIR:-work/ign_demo/output}"
+TERRAIN_SRC="${TERRAIN_SRC:-work/pmtiles_demo/D075/terrain_1m_z18.sqlite}"
 HR_SRC="${HR_SRC:-work/pmtiles_demo/D075/imagery_15cm_z18.mbtiles}"
 BATI_SRC="${BATI_SRC:-work/pmtiles_demo/D075/batiment.fgb/batiment.fgb}"
 TOWER_RGB="${TOWER_RGB:-input/ign_lidar_hd/LHD_0648-6863_rgb.laz}"
@@ -110,11 +111,54 @@ fi
 
 rm -rf "$OUT_DIR/terrain_mnt" "$OUT_DIR/terrain.pmtiles" "$OUT_DIR/buildings" "$OUT_DIR/lidar" "$OUT_DIR/splats" "$OUT_DIR/tower_splats" "$OUT_DIR/imagery_hr"
 mkdir -p "$OUT_DIR"
-"$CESIUM_EXPORT" -i "$SRC_DIR/terrain.sqlite" -o "$OUT_DIR" --to-pmtiles "$OUT_DIR/terrain.pmtiles" --no-db-copy
-"$CESIUM_EXPORT" -i "$SRC_DIR/terrain.sqlite" -o /tmp/pages_demo_terrain_tmp --min-zoom 8 --max-zoom 8 --gunzip
-cp /tmp/pages_demo_terrain_tmp/8/259/197.terrain /tmp/pages_demo_z8.terrain
 
-echo "Clipping IGN BD TOPO 'batiment' to the demo window (EPSG:2154) and building 3D Tiles..."
+echo "Extracting z=0..17 Paris demo terrain window from $TERRAIN_SRC -> $OUT_DIR/terrain.pmtiles..."
+python3 - <<PYEOF
+import json, math, pathlib, sqlite3
+src = sqlite3.connect("file:$TERRAIN_SRC?mode=ro", uri=True)
+dst_path = pathlib.Path("/tmp/pages_demo_terrain_win.sqlite")
+if dst_path.exists(): dst_path.unlink()
+dst = sqlite3.connect(dst_path)
+dst.execute("CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT)")
+dst.execute("CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB, PRIMARY KEY (zoom_level, tile_column, tile_row))")
+W, S, E, N = 2.2775, 48.8500, 2.2990, 48.8670
+max_z = 17
+for z in range(0, max_z + 1):
+    deg = 180.0 / (1 << z)
+    nx, ny = 2 << z, 1 << z
+    x0 = max(0, min(nx - 1, int(math.floor((W + 180.0) / deg))))
+    x1 = max(0, min(nx - 1, int(math.floor((E + 180.0) / deg))))
+    y0 = max(0, min(ny - 1, int(math.floor((S + 90.0) / deg))))
+    y1 = max(0, min(ny - 1, int(math.floor((N + 90.0) / deg))))
+    rows = src.execute(
+        "SELECT zoom_level, tile_column, tile_row, tile_data FROM tiles WHERE zoom_level=? AND tile_column BETWEEN ? AND ? AND tile_row BETWEEN ? AND ?",
+        (z, x0, x1, y0, y1),
+    ).fetchall()
+    dst.executemany("INSERT INTO tiles VALUES (?, ?, ?, ?)", rows)
+for k, v in src.execute("SELECT name, value FROM metadata").fetchall():
+    if k == "maxzoom": v = str(max_z)
+    if k == "layer.json":
+        lj = json.loads(v)
+        lj["maxzoom"] = max_z
+        lj["bounds"] = [W, S, E, N]
+        v = json.dumps(lj)
+    dst.execute("INSERT INTO metadata VALUES (?, ?)", (k, v))
+dst.commit()
+src.close(); dst.close()
+PYEOF
+"$CESIUM_EXPORT" -i /tmp/pages_demo_terrain_win.sqlite -o "$OUT_DIR" --to-pmtiles "$OUT_DIR/terrain.pmtiles" --no-db-copy
+rm -rf /tmp/pages_demo_terrain_tmp
+"$CESIUM_EXPORT" -i /tmp/pages_demo_terrain_win.sqlite -o /tmp/pages_demo_terrain_tmp --min-zoom 17 --max-zoom 17 --gunzip
+python3 - <<'PYEOF'
+import math, pathlib, shutil
+deg = 180.0 / (1 << 17)
+x = int(math.floor((2.2955 + 180.0) / deg))
+y = int(math.floor((48.8563 + 90.0) / deg))
+shutil.copy2(f"/tmp/pages_demo_terrain_tmp/17/{x}/{y}.terrain", "/tmp/pages_demo_z17.terrain")
+pathlib.Path("/tmp/pages_demo_z17_xy.txt").write_text(f"17 {x} {y}")
+PYEOF
+
+echo "Clipping IGN BD TOPO 'batiment' to the demo window (EPSG:2154) and building 3D Tiles draped on $TERRAIN_SRC..."
 # Window 2.2810..2.2970E, 48.8525..48.8660N in Lambert-93, padded so border
 # buildings intersecting the bbox are kept whole (the tiler then applies --bbox).
 ogr2ogr -f FlatGeoBuf /tmp/pages_demo_batiment_window.fgb "$BATI_SRC" batiment -spat 647200 6861600 648470 6863160
@@ -126,7 +170,7 @@ ogr2ogr -f FlatGeoBuf /tmp/pages_demo_batiment_window.fgb "$BATI_SRC" batiment -
 # "tower" would be ingested as point constructions, yielding zero buildings.
 ogr2ogr -f FlatGeoBuf /tmp/pages_demo_batiment_filtered.fgb /tmp/pages_demo_batiment_window.fgb -dialect SQLITE -sql "SELECT * FROM batiment WHERE cleabs NOT IN ('BATIMENT0000000000162158','BATIMENT0000000000162159','BATIMENT0000000000162160','BATIMENT0000000000162699')"
 rm -f /tmp/pages_demo_bati.sqlite*
-"$CESIUM_TILER" build3dtiles -i /tmp/pages_demo_batiment_filtered.fgb -o /tmp/pages_demo_bati.sqlite --format sqlite --compression meshopt --leaf-zoom 17 --bbox 2.2810,48.8525,2.2970,48.8660
+"$CESIUM_TILER" build3dtiles -i /tmp/pages_demo_batiment_filtered.fgb -o /tmp/pages_demo_bati.sqlite --format sqlite --dem "$TERRAIN_SRC" --compression meshopt --leaf-zoom 17 --bbox 2.2810,48.8525,2.2970,48.8660
 "$CESIUM_EXPORT" -i /tmp/pages_demo_bati.sqlite -o "$OUT_DIR/buildings" --gunzip
 
 echo "Exporting full LiDAR/splat pyramids (all leaves, z<=16)..."
@@ -222,15 +266,29 @@ PYEOF
   rm -rf "$OUT_DIR/terrain_mnt"
 fi
 
-if [ ! -f /tmp/pages_demo_z8.terrain ]; then
-  echo "error: /tmp/pages_demo_z8.terrain missing for exact quantized-mesh relief sampling." >&2
-  exit 1
+if [ ! -f /tmp/pages_demo_z17.terrain ]; then
+  if [ -f "$TERRAIN_SRC" ]; then
+    rm -rf /tmp/pages_demo_terrain_tmp
+    "$CESIUM_EXPORT" -i "$TERRAIN_SRC" -o /tmp/pages_demo_terrain_tmp --min-zoom 17 --max-zoom 17 --gunzip
+    python3 - <<'PYEOF'
+import math, pathlib, shutil
+deg = 180.0 / (1 << 17)
+x = int(math.floor((2.2955 + 180.0) / deg))
+y = int(math.floor((48.8563 + 90.0) / deg))
+shutil.copy2(f"/tmp/pages_demo_terrain_tmp/17/{x}/{y}.terrain", "/tmp/pages_demo_z17.terrain")
+pathlib.Path("/tmp/pages_demo_z17_xy.txt").write_text(f"17 {x} {y}")
+PYEOF
+  else
+    echo "error: /tmp/pages_demo_z17.terrain missing for exact quantized-mesh relief sampling." >&2
+    exit 1
+  fi
 fi
 
 python3 - <<'PYEOF'
 import gzip, json, pathlib, struct
 
-raw = pathlib.Path("/tmp/pages_demo_z8.terrain").read_bytes()
+raw = pathlib.Path("/tmp/pages_demo_z17.terrain").read_bytes()
+z_s, tx_s, ty_s = map(int, pathlib.Path("/tmp/pages_demo_z17_xy.txt").read_text().split())
 data = gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw
 _, _, _, min_h, max_h = struct.unpack("<dddff", data[:32])
 v_count = struct.unpack("<I", data[88:92])[0]
@@ -266,9 +324,9 @@ for k in range(0, len(idx_enc), 3):
         t.append(idx)
     tris.append(t)
 
-deg = 180.0 / 256.0
-w, e = 259 * deg - 180.0, 260 * deg - 180.0
-s, n = 197 * deg - 90.0, 198 * deg - 90.0
+deg = 180.0 / (1 << z_s)
+w, e = tx_s * deg - 180.0, (tx_s + 1) * deg - 180.0
+s, n = ty_s * deg - 90.0, (ty_s + 1) * deg - 90.0
 
 def sample_h(lon, lat):
     u = (lon - w) / (e - w)
