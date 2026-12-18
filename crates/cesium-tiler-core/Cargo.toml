@@ -16,7 +16,7 @@ flate2-fallback = ["cesium-osm/flate2-fallback"]
 draco = ["dep:draco-core"]
 
 [dependencies]
-cesium-osm = { version = "0.6.0", path = "../cesium-osm", default-features = false }
+cesium-osm = { version = "0.7.0", path = "../cesium-osm", default-features = false }
 anyhow.workspace = true
 arrow.workspace = true
 bytemuck.workspace = true
