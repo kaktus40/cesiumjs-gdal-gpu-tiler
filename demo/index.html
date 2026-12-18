@@ -334,21 +334,23 @@
       // ---------------------------------------------------------------------
       // 5. Initial camera, feature picking, cursor readout
       // ---------------------------------------------------------------------
-      const fitAll = () => {
+      const fitAll = (instant = false) => {
         if (cfg.camera && Number.isFinite(cfg.camera.lon)) {
-          viewer.camera.flyTo({
+          const opts = {
             destination: Cesium.Cartesian3.fromDegrees(cfg.camera.lon, cfg.camera.lat, cfg.camera.height || 1500),
             orientation: { heading: Cesium.Math.toRadians(cfg.camera.heading || 0), pitch: Cesium.Math.toRadians(cfg.camera.pitch ?? -45) },
-            duration: 1.5,
-          });
+          };
+          if (instant) viewer.camera.setView(opts);
+          else viewer.camera.flyTo({ ...opts, duration: 1.5 });
         } else if (loaded.length) {
-          viewer.flyTo(loaded[0], { duration: 1.5 });
+          viewer.flyTo(loaded[0], { duration: instant ? 0 : 1.5 });
         } else if (extent) {
-          viewer.camera.flyTo({ destination: extent, duration: 1.5 });
+          if (instant) viewer.camera.setView({ destination: extent });
+          else viewer.camera.flyTo({ destination: extent, duration: 1.5 });
         }
       };
-      document.getElementById("btnFit").onclick = fitAll;
-      fitAll();
+      document.getElementById("btnFit").onclick = () => fitAll(false);
+      fitAll(true);
       setStatus(info.length ? info.join(" | ") : "No static layers configured — see layers.example.json");
 
       const card = document.getElementById("featureCard");
