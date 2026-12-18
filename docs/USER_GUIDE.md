@@ -264,6 +264,32 @@ cargo run --manifest-path script/audit_archives/Cargo.toml -- \
 
 > **Try it:** Run [`recipes/compare_terrain_3dtiles.sh`](../recipes/compare_terrain_3dtiles.sh) to compare `quantized-mesh-1.0` vs `--terrain-format 3dtiles`, and [`recipes/compare_implicit_tiling.sh`](../recipes/compare_implicit_tiling.sh) to measure `tileset.json` shrinkage with `--implicit-tiling`.
 
+### 4.8 Heterogeneous Composition, Implicit Conversion, GPKG & Draco (`v0.7.0`)
+
+```bash
+# 1. Compose heterogeneous 3D Tiles 1.1 directories with optional ENU placement
+cesium-tiler combine-tilesets \
+  -i citygml=./output/citygml \
+  -i ifc=./output/ifc@2.2906,48.8581,78.0,0,0,0,1 \
+  -i trees=./output/trees \
+  -o ./output/combined --refine add --copy-assets
+
+# 2. Materialize an implicitTiling (.subtree) pyramid into an explicit tileset.json
+cesium-tiler convert-tileset \
+  -i ./output/terrain_implicit \
+  -o ./output/terrain_explicit --copy-assets
+
+# 3. Compress photogrammetric meshes with pure-Rust KHR_draco_mesh_compression
+cargo run --release --features draco --bin cesium-tiler -- build-mesh \
+  -i ./mesh.glb -o ./output/mesh_draco --compression draco
+
+# 4. Ingest a specific layer from a multi-layer GeoPackage (.gpkg)
+cesium-tiler build3dtiles \
+  -i ./city.gpkg --layer buildings -o ./output/buildings_3dtiles --format dir
+```
+
+> **Try it:** Run [`recipes/build_combine_demo.sh`](../recipes/build_combine_demo.sh), [`recipes/build_convert_tileset_demo.sh`](../recipes/build_convert_tileset_demo.sh), [`recipes/build_gpkg_demo.sh`](../recipes/build_gpkg_demo.sh), and [`recipes/comparisons/compare_mesh_draco.sh`](../recipes/comparisons/compare_mesh_draco.sh).
+
 For the exhaustive table of every `cesium-tiler.toml` key and CLI flag (with implications), see [CLI_REFERENCE.md](CLI_REFERENCE.md#complete-parameter-reference-cesium-tilertoml--cli-flags).
 
 ---
