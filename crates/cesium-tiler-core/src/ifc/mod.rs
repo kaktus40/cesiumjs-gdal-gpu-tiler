@@ -463,9 +463,23 @@ pub fn build_ifc_tileset(cfg: &IfcConfig) -> Result<IfcStats> {
         );
     }
 
-    // ENU -> glTF Y-up: X=east, Y=up (Z_enu), Z=-north (-Y_enu)
-    let positions: Vec<[f32; 3]> = pos_enu.iter().map(|p| [p[0], p[2], -p[1]]).collect();
-    let normals: Vec<[f32; 3]> = nrm_enu.iter().map(|n| [n[0], n[2], -n[1]]).collect();
+    let (mut min_e, mut min_n, mut min_u) = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let (mut max_e, mut max_n, mut max_u) =
+        (f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for p in &mut pos_enu {
+        min_e = min_e.min(p[0] as f64);
+        min_n = min_n.min(p[1] as f64);
+        min_u = min_u.min(p[2] as f64);
+        max_e = max_e.max(p[0] as f64);
+        max_n = max_n.max(p[1] as f64);
+        max_u = max_u.max(p[2] as f64);
+        // ENU -> glTF Y-up in place: X=east, Y=up (Z_enu), Z=-north (-Y_enu)
+        *p = [p[0], p[2], -p[1]];
+    }
+    for n in &mut nrm_enu {
+        *n = [n[0], n[2], -n[1]];
+    }
+
     let columns = [
         MetadataColumn::Strings {
             name: "global_id",
@@ -485,8 +499,8 @@ pub fn build_ifc_tileset(cfg: &IfcConfig) -> Result<IfcStats> {
         schema_id: "ifc_schema",
         class_name: "ifc_element",
         table_name: "ifc_elements",
-        positions: &positions,
-        normals: &normals,
+        positions: &pos_enu,
+        normals: &nrm_enu,
         colors: &colors,
         feature_ids: &fids,
         indices: &indices,
@@ -512,18 +526,6 @@ pub fn build_ifc_tileset(cfg: &IfcConfig) -> Result<IfcStats> {
     std::fs::create_dir_all(cfg.output.join(format!("{z}/{x}")))?;
     let rel_uri = format!("{z}/{x}/{y}.glb");
     std::fs::write(cfg.output.join(&rel_uri), &glb)?;
-
-    let (mut min_e, mut min_n, mut min_u) = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
-    let (mut max_e, mut max_n, mut max_u) =
-        (f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for &p in &pos_enu {
-        min_e = min_e.min(p[0] as f64);
-        min_n = min_n.min(p[1] as f64);
-        min_u = min_u.min(p[2] as f64);
-        max_e = max_e.max(p[0] as f64);
-        max_n = max_n.max(p[1] as f64);
-        max_u = max_u.max(p[2] as f64);
-    }
     let m_per_lat = 111_320.0;
     let m_per_lon = 111_320.0 * clat.to_radians().cos().abs().max(1e-4);
     let region = [

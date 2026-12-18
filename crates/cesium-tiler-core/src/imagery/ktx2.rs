@@ -214,34 +214,44 @@ fn resize_rgba_bilinear(
     if src_w == dst_w && src_h == dst_h {
         return rgba.to_vec();
     }
-    let mut out = vec![0u8; dst_w * dst_h * 4];
-    for y in 0..dst_h {
-        let sy = if dst_h > 1 {
-            (y as f64) * ((src_h - 1) as f64) / ((dst_h - 1) as f64)
-        } else {
-            0.0
-        };
-        let y0 = (sy.floor() as usize).min(src_h - 1);
-        let y1 = (y0 + 1).min(src_h - 1);
-        let fy = sy - (y0 as f64);
-        for x in 0..dst_w {
+    // Precompute X interpolation indices & weights once outside the Y loop.
+    let x_lut: Vec<(usize, usize, f32)> = (0..dst_w)
+        .map(|x| {
             let sx = if dst_w > 1 {
-                (x as f64) * ((src_w - 1) as f64) / ((dst_w - 1) as f64)
+                (x as f32) * ((src_w - 1) as f32) / ((dst_w - 1) as f32)
             } else {
                 0.0
             };
             let x0 = (sx.floor() as usize).min(src_w - 1);
             let x1 = (x0 + 1).min(src_w - 1);
-            let fx = sx - (x0 as f64);
-            let dst_idx = (y * dst_w + x) * 4;
+            (x0, x1, sx - (x0 as f32))
+        })
+        .collect();
+
+    let mut out = vec![0u8; dst_w * dst_h * 4];
+    for y in 0..dst_h {
+        let sy = if dst_h > 1 {
+            (y as f32) * ((src_h - 1) as f32) / ((dst_h - 1) as f32)
+        } else {
+            0.0
+        };
+        let y0 = (sy.floor() as usize).min(src_h - 1);
+        let y1 = (y0 + 1).min(src_h - 1);
+        let fy = sy - (y0 as f32);
+        let row0 = &rgba[y0 * src_w * 4..(y0 + 1) * src_w * 4];
+        let row1 = &rgba[y1 * src_w * 4..(y1 + 1) * src_w * 4];
+        let out_row = &mut out[y * dst_w * 4..(y + 1) * dst_w * 4];
+
+        for (x, &(x0, x1, fx)) in x_lut.iter().enumerate() {
+            let (i0, i1, dst_idx) = (x0 * 4, x1 * 4, x * 4);
             for c in 0..4 {
-                let p00 = rgba[(y0 * src_w + x0) * 4 + c] as f64;
-                let p10 = rgba[(y0 * src_w + x1) * 4 + c] as f64;
-                let p01 = rgba[(y1 * src_w + x0) * 4 + c] as f64;
-                let p11 = rgba[(y1 * src_w + x1) * 4 + c] as f64;
+                let p00 = row0[i0 + c] as f32;
+                let p10 = row0[i1 + c] as f32;
+                let p01 = row1[i0 + c] as f32;
+                let p11 = row1[i1 + c] as f32;
                 let top = p00 + (p10 - p00) * fx;
                 let bot = p01 + (p11 - p01) * fx;
-                out[dst_idx + c] = (top + (bot - top) * fy).round().clamp(0.0, 255.0) as u8;
+                out_row[dst_idx + c] = (top + (bot - top) * fy).round().clamp(0.0, 255.0) as u8;
             }
         }
     }

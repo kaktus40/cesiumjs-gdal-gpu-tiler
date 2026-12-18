@@ -120,13 +120,12 @@ pub struct CityGmlStats {
 }
 
 fn parse_pos_list(text: &str, vertical_shift: f64) -> Vec<[f64; 3]> {
-    let nums: Vec<f64> = text
+    let mut ring = Vec::new();
+    let mut it = text
         .split_whitespace()
-        .filter_map(|s| s.parse::<f64>().ok())
-        .collect();
-    let mut ring = Vec::with_capacity(nums.len() / 3);
-    for chunk in nums.as_chunks::<3>().0 {
-        ring.push([chunk[0], chunk[1], chunk[2] + vertical_shift]);
+        .filter_map(|s| s.parse::<f64>().ok());
+    while let (Some(x), Some(y), Some(z)) = (it.next(), it.next(), it.next()) {
+        ring.push([x, y, z + vertical_shift]);
     }
     if ring.len() >= 2 && ring.first() == ring.last() {
         ring.pop();
@@ -420,9 +419,25 @@ pub fn build_citygml_tileset(cfg: &CityGmlConfig) -> Result<CityGmlStats> {
         .or_else(|| detect_citygml_srs(&xml))
         .filter(|s| !is_wgs84_lonlat_srs(s))
     {
+        // Batch all polygon vertices into a single GDAL/PROJ transform call.
+        let total_pts: usize = buildings
+            .iter()
+            .flat_map(|b| b.polygons.iter())
+            .map(|p| p.ring.len())
+            .sum();
+        let mut batch = Vec::with_capacity(total_pts);
+        for b in &buildings {
+            for p in &b.polygons {
+                batch.extend_from_slice(&p.ring);
+            }
+        }
+        DemMetadata::reproject_xyz_to_4326(&srs, &mut batch)?;
+        let mut offset = 0usize;
         for b in &mut buildings {
             for p in &mut b.polygons {
-                DemMetadata::reproject_xyz_to_4326(&srs, &mut p.ring)?;
+                let len = p.ring.len();
+                p.ring.copy_from_slice(&batch[offset..offset + len]);
+                offset += len;
             }
         }
     }

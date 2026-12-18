@@ -230,19 +230,46 @@ fn parse_step_args(s: &str) -> Vec<StepVal> {
     out
 }
 
-/// Parse all `#id = KIND(...);` STEP entities from a raw `.ifc` text payload.
+/// Parse all `#id = KIND(...);` STEP entities from a raw `.ifc` text payload in a single pass.
 pub(super) fn parse_step_entities(src: &str) -> BTreeMap<u64, StepEntity> {
-    let clean = strip_step_comments(src);
+    let bytes = src.as_bytes();
     let mut map = BTreeMap::new();
-    let mut cur = String::new();
+    let mut i = 0usize;
+    let mut stmt_start = 0usize;
     let mut in_str = false;
+    let mut has_inline_comment = false;
 
-    for ch in clean.chars() {
-        if ch == '\'' {
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\'' {
             in_str = !in_str;
-            cur.push(ch);
-        } else if ch == ';' && !in_str {
-            let stmt = cur.trim();
+            i += 1;
+        } else if !in_str && i + 1 < bytes.len() && b == b'/' && bytes[i + 1] == b'*' {
+            if i == stmt_start || bytes[stmt_start..i].iter().all(|c| c.is_ascii_whitespace()) {
+                // Leading comment before statement: skip without copying.
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                stmt_start = i;
+            } else {
+                has_inline_comment = true;
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
+        } else if b == b';' && !in_str {
+            let raw_stmt = &src[stmt_start..i];
+            let owned;
+            let stmt = if has_inline_comment {
+                owned = strip_step_comments(raw_stmt);
+                owned.trim()
+            } else {
+                raw_stmt.trim()
+            };
             if let Some(rest) = stmt.strip_prefix('#') {
                 if let Some((id_str, rhs)) = rest.split_once('=') {
                     if let Ok(id) = id_str.trim().parse::<u64>() {
@@ -257,9 +284,11 @@ pub(super) fn parse_step_entities(src: &str) -> BTreeMap<u64, StepEntity> {
                     }
                 }
             }
-            cur.clear();
+            i += 1;
+            stmt_start = i;
+            has_inline_comment = false;
         } else {
-            cur.push(ch);
+            i += 1;
         }
     }
     map
