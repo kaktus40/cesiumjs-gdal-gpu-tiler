@@ -74,6 +74,7 @@ All core binaries (`cesium-tiler`, `cesium-export`, `cesium-viewer`) work standa
 - [`compare_implicit_tiling.sh`](compare_implicit_tiling.sh): Zero-download side-by-side comparison building explicit `tileset.json` vs OGC 3D Tiles 1.1 `implicitTiling` (`--implicit-tiling`, `subtrees/0.0.0.subtree`), reporting `tileset.json` size, `.subtree` size, and `.glb` count.
 - [`build_voxels_demo.sh`](build_voxels_demo.sh): Zero-download `3DTILES_content_voxels` demo generating an 8-band 3D atmospheric plume GeoTIFF and exporting an octree voxel tileset (`tileset.json`, `.subtree`, `.glb`).
 - [`build_temporal_demo.sh`](build_temporal_demo.sh): Zero-download multi-date 3D Tiles 1.1 demo building `2024-01-01` and `2026-01-01` terrain epochs and linking them with `cesium-tiler build-temporal`.
+- [`build_instances_demo.sh`](build_instances_demo.sh): Zero-download `EXT_mesh_gpu_instancing` demo placing 500 instanced 3D trees around Champ-de-Mars (Paris) into compact OGC 3D Tiles 1.1 `.glb` tiles.
 
 ## Required IGN Layers for Administrative/Cadastre Styling + Combined Geocoder
 

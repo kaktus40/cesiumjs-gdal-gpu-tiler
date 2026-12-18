@@ -42,6 +42,7 @@ pub mod gzip_fast;
 pub mod imagery;
 mod imagery_checkpoint;
 pub mod implicit_tiling;
+pub mod instancing;
 pub mod mapsforge;
 pub mod merge;
 pub mod mesh;
@@ -76,6 +77,9 @@ pub mod prelude {
     pub use crate::imagery::{
         build_imagery_pyramid, create_synthetic_rgb_geotiff, DrapeTextureFormat, ImageryConfig,
         ImageryLevelStats, ImageryScheme, ImageryStats, ImageryTileFormat,
+    };
+    pub use crate::instancing::{
+        build_instances_tileset, InstanceConfig, InstanceRecord, InstanceStats, PrototypePreset,
     };
     pub use crate::meshopt_codec::MeshCompression;
     pub use crate::pyramid::{build_pyramid, PyramidConfig, PyramidStats};

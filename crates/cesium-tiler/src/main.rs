@@ -86,6 +86,14 @@ enum CliTerrainFormat {
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliInstancePreset {
+    /// Stylized low-poly tree (trunk + canopy)
+    Tree,
+    /// Stylized streetlamp pole + luminaire
+    Lamp,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
 enum CliResourceProfile {
     /// Leave CPU, GPU, and disk I/O headroom for working alongside builds
     Workstation,
@@ -800,6 +808,33 @@ enum Commands {
         /// Output directory where the combined temporal tileset.json is written
         #[arg(short, long, default_value = "./output/temporal")]
         output: PathBuf,
+    },
+    /// Convert GeoJSON Point/MultiPoint features into an EXT_mesh_gpu_instancing 3D Tiles 1.1 directory.
+    BuildInstances {
+        /// Input GeoJSON point file
+        #[arg(short, long)]
+        input: PathBuf,
+        /// Output directory (tileset.json + {z}/{x}/{y}.glb)
+        #[arg(short, long, default_value = "./output/instances")]
+        output: PathBuf,
+        /// Procedural prototype preset: tree or lamp
+        #[arg(long, value_enum, default_value_t = CliInstancePreset::Tree)]
+        preset: CliInstancePreset,
+        /// Quadtree tile zoom level (10..=20, default: 17)
+        #[arg(long, default_value_t = 17)]
+        leaf_zoom: u8,
+        /// Default WGS84 elevation in meters for 2D points (default: 35.0)
+        #[arg(long, default_value_t = 35.0)]
+        default_alt: f64,
+        /// Default uniform scale factor (default: 1.0)
+        #[arg(long, default_value_t = 1.0)]
+        default_scale: f32,
+        /// Optional DEM raster to drape instance elevations onto terrain
+        #[arg(long)]
+        dem: Option<PathBuf>,
+        /// Vertical datum conversion when draping on --dem: wgs84 (default) or preserve
+        #[arg(long, default_value = "wgs84")]
+        vertical_datum: String,
     },
     /// Show detected host hardware (CPU, RAM, wgpu GPUs, disk, geoids) and GDAL version.
     Info,
@@ -1903,6 +1938,43 @@ fn main() -> Result<()> {
                 "Temporal 3D Tiles 1.1 complete: {} epoch(s) linked -> '{}'",
                 stats.epoch_count,
                 stats.output_tileset.display()
+            );
+        }
+        Commands::BuildInstances {
+            input,
+            output,
+            preset,
+            leaf_zoom,
+            default_alt,
+            default_scale,
+            dem,
+            vertical_datum,
+        } => {
+            let eff_preset = match preset {
+                CliInstancePreset::Tree => cesium_tiler_core::PrototypePreset::Tree,
+                CliInstancePreset::Lamp => cesium_tiler_core::PrototypePreset::Lamp,
+            };
+            let vdatum = match vertical_datum.to_ascii_lowercase().as_str() {
+                "preserve" | "raw" => VerticalDatumMode::Preserve,
+                _ => VerticalDatumMode::Wgs84,
+            };
+            let stats =
+                cesium_tiler_core::build_instances_tileset(&cesium_tiler_core::InstanceConfig {
+                    input,
+                    output: output.clone(),
+                    preset: eff_preset,
+                    leaf_zoom,
+                    default_alt_m: default_alt,
+                    default_scale,
+                    dem,
+                    vertical_datum: vdatum,
+                })?;
+            println!(
+                "Instanced 3D Tiles 1.1 complete: {} instances -> {} .glb tiles ({} B) -> '{}'",
+                stats.instance_count,
+                stats.tiles_written,
+                stats.total_glb_bytes,
+                output.display()
             );
         }
     }
