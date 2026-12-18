@@ -12,17 +12,21 @@ COMBINED="$OUT/combined_tileset"
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-echo "=== 1. Ensuring CityGML, IFC, and SPZ child tilesets exist ==="
+echo "=== 1. Ensuring CityGML, IFC (adjacent), and Instances child tilesets exist ==="
 "$ROOT/recipes/build_citygml_demo.sh" >/dev/null
 "$ROOT/recipes/build_ifc_demo.sh" >/dev/null
-"$ROOT/recipes/splats/build_spz_input_demo.sh" >/dev/null
+"$ROOT/recipes/build_instances_demo.sh" >/dev/null
+# Place the IFC pavilion 40m east of the CityGML building so both are clearly visible side-by-side
+cargo run --manifest-path "$ROOT/Cargo.toml" --release --bin cesium-tiler -- \
+    build-ifc -i "$ROOT/output/ifc_demo/pavilion.ifc" -o "$OUT/ifc_adjacent" \
+    --origin 2.2906,48.8581,78.0 --leaf-zoom 17 >/dev/null
 
-echo "=== 2. Combining heterogeneous tilesets (--copy-assets) ==="
+echo "=== 2. Combining mesh/instanced tilesets (--copy-assets) ==="
 cargo run --manifest-path "$ROOT/Cargo.toml" --release --bin cesium-tiler -- \
     combine-tilesets \
     -i "citygml=$ROOT/output/citygml_demo/citygml_3dtiles" \
-       "ifc=$ROOT/output/ifc_demo/ifc_3dtiles" \
-       "splats=$ROOT/output/spz_input_demo/tiles_spz_only" \
+       "ifc=$OUT/ifc_adjacent" \
+       "instances=$ROOT/output/instances_demo/trees_3dtiles" \
     -o "$COMBINED" --refine add --copy-assets
 
 echo "=== 3. Master tileset.json ==="

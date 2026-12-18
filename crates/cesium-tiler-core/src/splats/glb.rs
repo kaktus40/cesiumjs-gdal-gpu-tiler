@@ -170,16 +170,51 @@ pub fn encode_splats_glb_with_options(
 
     let mut attrs = Map::new();
     if spz_only {
-        // Bufferless POSITION accessor preserves exact tile-local min/max bounds
-        // without duplicating raw f32 vertex arrays inside BIN.
-        accessors.push(json!({
-            "componentType": 5126,
-            "count": n,
-            "type": "VEC3",
-            "min": pmin,
-            "max": pmax
-        }));
-        attrs.insert("POSITION".into(), json!(0));
+        // CesiumJS 1.145 `GltfSpzLoader` (`getSpzInfoFromGltf`) requires the
+        // splat attributes (`POSITION`, `COLOR_0`, `SCALE`, `ROTATION`,
+        // `OPACITY`, and `SH_DEGREE_{1..=deg}_COEF_{m}`) to be declared on the
+        // primitive so it can resolve `numPoints` and `shDegree`, while
+        // omitting `bufferView` keeps the BIN chunk strictly SPZ-only.
+        let mut push_bufferless = |comp_type: u32,
+                                   normalized: bool,
+                                   acc_type: &str,
+                                   min_max: Option<([f32; 3], [f32; 3])>|
+         -> usize {
+            let mut acc = Map::new();
+            acc.insert("componentType".into(), json!(comp_type));
+            if normalized {
+                acc.insert("normalized".into(), json!(true));
+            }
+            acc.insert("count".into(), json!(n));
+            acc.insert("type".into(), json!(acc_type));
+            if let Some((amin, amax)) = min_max {
+                acc.insert("min".into(), json!(amin));
+                acc.insert("max".into(), json!(amax));
+            }
+            let idx = accessors.len();
+            accessors.push(Value::Object(acc));
+            idx
+        };
+        let acc_pos = push_bufferless(5126, false, "VEC3", Some((pmin, pmax)));
+        let acc_col = push_bufferless(5121, true, "VEC4", None);
+        let acc_scale = push_bufferless(5126, false, "VEC3", None);
+        let acc_rot = push_bufferless(5126, false, "VEC4", None);
+        let acc_op = push_bufferless(5126, false, "SCALAR", None);
+        attrs.insert("POSITION".into(), json!(acc_pos));
+        attrs.insert("COLOR_0".into(), json!(acc_col));
+        attrs.insert("KHR_gaussian_splatting:SCALE".into(), json!(acc_scale));
+        attrs.insert("KHR_gaussian_splatting:ROTATION".into(), json!(acc_rot));
+        attrs.insert("KHR_gaussian_splatting:OPACITY".into(), json!(acc_op));
+        for deg in 1..=deg_clamped {
+            let band_len = 2 * usize::from(deg) + 1;
+            for m in 0..band_len {
+                let acc_sh = push_bufferless(5126, false, "VEC3", None);
+                attrs.insert(
+                    format!("KHR_gaussian_splatting:SH_DEGREE_{deg}_COEF_{m}"),
+                    json!(acc_sh),
+                );
+            }
+        }
     } else {
         let mut push_attr = |bytes: &[u8],
                              comp_type: u32,

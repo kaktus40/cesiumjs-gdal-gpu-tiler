@@ -348,7 +348,7 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
     )?;
 
     let tileset = json!({
-        "asset": { "version": "1.1", "gltfUpAxis": "Y" },
+        "asset": { "version": "1.1", "gltfUpAxis": "Z" },
         "geometricError": octree.geometric_error,
         "root": root_val
     });

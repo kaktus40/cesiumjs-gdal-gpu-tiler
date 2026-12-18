@@ -269,11 +269,18 @@ pub fn write_implicit_quadtree_dir(
     }
     std::fs::write(&subtree_path, subtree_bytes)?;
 
+    // Ensure root_geometric_error is large enough relative to the root tile's
+    // geographic span so CesiumJS refines past empty ancestor levels at Fit Extent.
+    let root_bounds = root.bounds();
+    let approx_span_m = ((root_bounds.east - root_bounds.west).abs() * 111_320.0)
+        .max((root_bounds.north - root_bounds.south).abs() * 111_320.0);
+    let effective_root_ge = root_geometric_error.max(approx_span_m * 0.12);
+
     Ok(build_implicit_quadtree_tileset_json(
-        root.bounds(),
+        root_bounds,
         min_h,
         max_h,
-        root_geometric_error,
+        effective_root_ge,
         levels,
         uri_template,
     ))

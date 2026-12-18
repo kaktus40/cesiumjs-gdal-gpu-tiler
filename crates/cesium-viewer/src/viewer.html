@@ -802,12 +802,17 @@
           updatePreview();
         }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
-        grFile.addEventListener("change", (ev) => {
+        grFile.addEventListener("change", async (ev) => {
           const f = ev.target.files && ev.target.files[0];
           if (!f) return;
           previewFileName = f.name;
           if (previewUrl) URL.revokeObjectURL(previewUrl);
-          previewUrl = URL.createObjectURL(f);
+          let buf = await f.arrayBuffer();
+          const u8 = new Uint8Array(buf);
+          if (u8.length >= 2 && u8[0] === 0x1f && u8[1] === 0x8b && typeof DecompressionStream !== "undefined") {
+            buf = await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+          }
+          previewUrl = URL.createObjectURL(new Blob([buf], { type: "model/gltf-binary" }));
           if (previewEntity) {
             viewer.entities.remove(previewEntity);
             previewEntity = null;
