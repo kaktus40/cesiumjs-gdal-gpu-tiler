@@ -44,10 +44,59 @@ impl DrapeTextureFormat {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ktx2Tool {
     Toktx,
     Basisu,
+}
+
+/// KTX2 supercompression mode (`KHR_texture_basisu`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Ktx2Mode {
+    /// Automatic selection: `Uastc` when `quality >= 90`, `Etc1s` otherwise.
+    #[default]
+    Auto,
+    /// High-precision UASTC block compression (4x4 BC7-like blocks, optional Zstd supercompression).
+    Uastc,
+    /// Compact ETC1S / BasisLZ compression with quantizer level mapped from quality (`1..=255`).
+    Etc1s,
+}
+
+/// Fine-grained KTX2 encoding options (`toktx` / `basisu`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ktx2Options {
+    /// Supercompression codec (`Auto`, `Uastc`, or `Etc1s`).
+    pub mode: Ktx2Mode,
+    /// Whether to generate a full mipmap chain inside the `.ktx2` payload (default: `true`).
+    pub mipmaps: bool,
+    /// Optional Zstandard supercompression level (`1..=22`) applied to UASTC payloads on `toktx`.
+    pub zcmp_level: Option<u8>,
+}
+
+impl Default for Ktx2Options {
+    fn default() -> Self {
+        Self {
+            mode: Ktx2Mode::Auto,
+            mipmaps: true,
+            zcmp_level: None,
+        }
+    }
+}
+
+impl Ktx2Options {
+    /// Resolve `Auto` into a concrete [`Ktx2Mode`] (`Uastc` vs `Etc1s`) using `quality`.
+    pub fn resolve_mode(self, quality: u8) -> Ktx2Mode {
+        match self.mode {
+            Ktx2Mode::Auto => {
+                if quality >= 90 {
+                    Ktx2Mode::Uastc
+                } else {
+                    Ktx2Mode::Etc1s
+                }
+            }
+            concrete => concrete,
+        }
+    }
 }
 
 static KTX2_TOOL_PROBE: OnceLock<Option<Ktx2Tool>> = OnceLock::new();
@@ -568,13 +617,88 @@ pub(super) fn decode_rgba_tile(encoded: &[u8], ext: &str, tile_size: usize) -> R
     }
 }
 
-/// Encode a draped roof RGBA texture into JPEG, WebP, or KTX2 (`toktx`/`basisu`).
+fn build_ktx2_tool_args(
+    tool: Ktx2Tool,
+    quality: u8,
+    ktx2: Ktx2Options,
+    out_ktx2: &std::path::Path,
+    in_png: &std::path::Path,
+) -> Vec<String> {
+    let qlevel = ((quality.clamp(1, 100) as u32 * 255) / 100).clamp(1, 255);
+    let mode = ktx2.resolve_mode(quality);
+    let mut args = Vec::new();
+    match tool {
+        Ktx2Tool::Toktx => {
+            args.push("--t2".to_string());
+            if ktx2.mipmaps {
+                args.push("--genmipmap".to_string());
+            }
+            match mode {
+                Ktx2Mode::Uastc => {
+                    args.push("--encode".to_string());
+                    args.push("uastc".to_string());
+                    let uq = ((quality.clamp(1, 100) as u32 * 4) / 100).min(4);
+                    args.push("--uastc_quality".to_string());
+                    args.push(uq.to_string());
+                    if let Some(zcmp) = ktx2.zcmp_level {
+                        args.push("--zcmp".to_string());
+                        args.push(zcmp.clamp(1, 22).to_string());
+                    }
+                }
+                Ktx2Mode::Etc1s | Ktx2Mode::Auto => {
+                    args.push("--encode".to_string());
+                    args.push("etc1s".to_string());
+                    args.push("--qlevel".to_string());
+                    args.push(qlevel.to_string());
+                }
+            }
+            args.push(out_ktx2.to_string_lossy().into_owned());
+            args.push(in_png.to_string_lossy().into_owned());
+        }
+        Ktx2Tool::Basisu => {
+            args.push("-ktx2".to_string());
+            if ktx2.mipmaps {
+                args.push("-mipmap".to_string());
+            }
+            match mode {
+                Ktx2Mode::Uastc => {
+                    args.push("-uastc".to_string());
+                    let uq = ((quality.clamp(1, 100) as u32 * 4) / 100).min(4);
+                    args.push("-uastc_level".to_string());
+                    args.push(uq.to_string());
+                }
+                Ktx2Mode::Etc1s | Ktx2Mode::Auto => {
+                    args.push("-q".to_string());
+                    args.push(qlevel.to_string());
+                }
+            }
+            args.push("-output_file".to_string());
+            args.push(out_ktx2.to_string_lossy().into_owned());
+            args.push(in_png.to_string_lossy().into_owned());
+        }
+    }
+    args
+}
+
+/// Encode a draped roof RGBA texture into JPEG, WebP, or KTX2 (`toktx`/`basisu`) using default KTX2 options.
 pub fn encode_drape_texture(
     rgba: &[u8],
     width: usize,
     height: usize,
     format: DrapeTextureFormat,
     quality: u8,
+) -> Result<Vec<u8>> {
+    encode_drape_texture_with_options(rgba, width, height, format, quality, Ktx2Options::default())
+}
+
+/// Encode a draped roof or atlas RGBA texture into JPEG, WebP, or KTX2 with explicit [`Ktx2Options`].
+pub fn encode_drape_texture_with_options(
+    rgba: &[u8],
+    width: usize,
+    height: usize,
+    format: DrapeTextureFormat,
+    quality: u8,
+    ktx2: Ktx2Options,
 ) -> Result<Vec<u8>> {
     match format {
         DrapeTextureFormat::Jpeg => {
@@ -586,7 +710,7 @@ pub fn encode_drape_texture(
         DrapeTextureFormat::Ktx2 => {
             let tool = detect_ktx2_tool().ok_or_else(|| {
                 anyhow!(
-                    "KTX2 encoding requested (--drape-format ktx2) but neither 'toktx' (Khronos KTX-Software) nor 'basisu' was found on PATH. Install KTX-Software or use --drape-format webp / jpeg."
+                    "KTX2 encoding requested (--drape-format ktx2 / --atlas-format ktx2) but neither 'toktx' (Khronos KTX-Software) nor 'basisu' was found on PATH. Install KTX-Software or use webp / jpeg."
                 )
             })?;
             let png_bytes = encode_rgba_rect(rgba, width, height, ImageryTileFormat::Png, 100)?;
@@ -599,37 +723,73 @@ pub fn encode_drape_texture(
             let _guard_out = TempFileGuard(out_ktx2.clone());
             std::fs::write(&in_png, &png_bytes)?;
 
-            let qlevel = ((quality.clamp(1, 100) as u32 * 255) / 100).clamp(1, 255);
-            let status = match tool {
-                Ktx2Tool::Toktx => {
-                    let mut cmd = Command::new("toktx");
-                    cmd.arg("--t2").arg("--genmipmap");
-                    if quality >= 90 {
-                        cmd.arg("--encode").arg("uastc");
-                    } else {
-                        cmd.arg("--encode")
-                            .arg("etc1s")
-                            .arg("--qlevel")
-                            .arg(qlevel.to_string());
-                    }
-                    cmd.arg(&out_ktx2).arg(&in_png).output()?
-                }
-                Ktx2Tool::Basisu => Command::new("basisu")
-                    .arg("-ktx2")
-                    .arg("-mipmap")
-                    .arg("-q")
-                    .arg(qlevel.to_string())
-                    .arg("-output_file")
-                    .arg(&out_ktx2)
-                    .arg(&in_png)
-                    .output()?,
+            let args = build_ktx2_tool_args(tool, quality, ktx2, &out_ktx2, &in_png);
+            let bin = match tool {
+                Ktx2Tool::Toktx => "toktx",
+                Ktx2Tool::Basisu => "basisu",
             };
+            let status = Command::new(bin).args(&args).output()?;
             if !status.status.success() {
                 let stderr = String::from_utf8_lossy(&status.stderr);
                 return Err(anyhow!("KTX2 encoder failed: {}", stderr.trim()));
             }
             Ok(std::fs::read(&out_ktx2)?)
         }
+    }
+}
+
+#[cfg(test)]
+mod ktx2_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn builds_toktx_and_basisu_args_for_uastc_etc1s_and_mipmaps() {
+        let out = Path::new("/tmp/out.ktx2");
+        let inp = Path::new("/tmp/in.png");
+
+        let uastc_args = build_ktx2_tool_args(
+            Ktx2Tool::Toktx,
+            78,
+            Ktx2Options {
+                mode: Ktx2Mode::Uastc,
+                mipmaps: true,
+                zcmp_level: Some(9),
+            },
+            out,
+            inp,
+        );
+        assert!(uastc_args.contains(&"--genmipmap".to_string()));
+        assert!(uastc_args.windows(2).any(|w| w == ["--encode", "uastc"]));
+        assert!(uastc_args.windows(2).any(|w| w == ["--zcmp", "9"]));
+
+        let etc1s_no_mip = build_ktx2_tool_args(
+            Ktx2Tool::Toktx,
+            95,
+            Ktx2Options {
+                mode: Ktx2Mode::Etc1s,
+                mipmaps: false,
+                zcmp_level: None,
+            },
+            out,
+            inp,
+        );
+        assert!(!etc1s_no_mip.contains(&"--genmipmap".to_string()));
+        assert!(etc1s_no_mip.windows(2).any(|w| w == ["--encode", "etc1s"]));
+
+        let basisu_uastc = build_ktx2_tool_args(
+            Ktx2Tool::Basisu,
+            80,
+            Ktx2Options {
+                mode: Ktx2Mode::Uastc,
+                mipmaps: false,
+                zcmp_level: None,
+            },
+            out,
+            inp,
+        );
+        assert!(basisu_uastc.contains(&"-uastc".to_string()));
+        assert!(!basisu_uastc.contains(&"-mipmap".to_string()));
     }
 }
 

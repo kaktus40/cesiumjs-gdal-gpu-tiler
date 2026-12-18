@@ -80,7 +80,7 @@ pub mod prelude {
     pub use crate::gpu::list_adapters;
     pub use crate::imagery::{
         build_imagery_pyramid, create_synthetic_rgb_geotiff, DrapeTextureFormat, ImageryConfig,
-        ImageryLevelStats, ImageryScheme, ImageryStats, ImageryTileFormat,
+        ImageryLevelStats, ImageryScheme, ImageryStats, ImageryTileFormat, Ktx2Mode, Ktx2Options,
     };
     pub use crate::instancing::{
         build_instances_tileset, InstanceConfig, InstanceRecord, InstanceStats, PrototypePreset,

@@ -28,7 +28,7 @@ use super::qem::{simplify, QemConfig};
 use super::types::{ObjMesh, ObjTriangle, ObjVertex};
 use crate::gdal_io::{read_image_rgba, VerticalDatumMode};
 use crate::gzip_fast::{gzip_compress_if_beneficial, GZIP_MIN_SIZE};
-use crate::imagery::{encode_drape_texture, DrapeTextureFormat};
+use crate::imagery::{encode_drape_texture_with_options, DrapeTextureFormat, Ktx2Options};
 use crate::meshopt_codec::MeshCompression;
 use crate::splats::UpAxis;
 use crate::storage::OutputFormat;
@@ -65,6 +65,8 @@ pub struct MeshBuildConfig {
     pub atlas_format: DrapeTextureFormat,
     /// Texture encoding quality (`1..=100`) when `atlas` is enabled.
     pub atlas_quality: u8,
+    /// Fine-grained KTX2 encoding options (`Uastc`/`Etc1s`, mipmaps, Zstd level) when `atlas_format == Ktx2`.
+    pub ktx2: Ktx2Options,
     /// Optional local placement origin `LON,LAT,ALT` for un-georeferenced meshes.
     pub origin: Option<[f64; 3]>,
     /// Input up-axis convention used when placing local coordinates via `origin`.
@@ -93,6 +95,7 @@ impl Default for MeshBuildConfig {
             atlas_max_size: 2048,
             atlas_format: DrapeTextureFormat::Jpeg,
             atlas_quality: 80,
+            ktx2: Ktx2Options::default(),
             origin: None,
             up_axis: UpAxis::Y,
             source_srs: None,
@@ -263,12 +266,13 @@ pub fn build_mesh(cfg: &MeshBuildConfig) -> Result<MeshBuildStats> {
                         &atlas_cfg,
                         downsample_shift,
                     ) {
-                        let bytes = encode_drape_texture(
+                        let bytes = encode_drape_texture_with_options(
                             &sa.rgba,
                             sa.width as usize,
                             sa.height as usize,
                             cfg.atlas_format,
                             cfg.atlas_quality,
+                            cfg.ktx2,
                         )
                         .context("encode per-tile sub-atlas texture")?;
                         Some(EmbeddedTexture {
@@ -487,6 +491,7 @@ mod tests {
             atlas_max_size: 2048,
             atlas_format: DrapeTextureFormat::Jpeg,
             atlas_quality: 80,
+            ktx2: Ktx2Options::default(),
             origin: None,
             up_axis: UpAxis::Y,
             source_srs: None,
@@ -545,6 +550,7 @@ mod tests {
             atlas_max_size: 256,
             atlas_format: DrapeTextureFormat::Webp,
             atlas_quality: 80,
+            ktx2: Ktx2Options::default(),
             ..Default::default()
         };
         let stats = build_mesh(&cfg).unwrap();

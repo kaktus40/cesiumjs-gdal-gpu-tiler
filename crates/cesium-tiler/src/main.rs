@@ -151,6 +151,44 @@ enum CliDrapeFormat {
     Ktx2,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum, Default)]
+enum CliKtx2Mode {
+    /// Automatic selection: uastc when quality >= 90, etc1s otherwise (default)
+    #[default]
+    Auto,
+    /// High-precision UASTC block compression (supports --ktx2-zcmp)
+    Uastc,
+    /// Compact ETC1S / BasisLZ compression
+    Etc1s,
+}
+
+#[derive(Clone, Copy, Debug, clap::Args)]
+struct CliKtx2Args {
+    /// KTX2 supercompression mode when format is ktx2: auto (default), uastc, or etc1s
+    #[arg(long, value_enum, default_value_t = CliKtx2Mode::Auto)]
+    ktx2_mode: CliKtx2Mode,
+    /// Disable mipmap generation inside KTX2 payloads (default: generate mipmaps)
+    #[arg(long, default_value_t = false)]
+    no_ktx2_mipmaps: bool,
+    /// Zstandard supercompression level (1..=22) for KTX2 UASTC payloads (toktx --zcmp)
+    #[arg(long)]
+    ktx2_zcmp: Option<u8>,
+}
+
+impl CliKtx2Args {
+    fn into_options(self) -> cesium_tiler_core::Ktx2Options {
+        cesium_tiler_core::Ktx2Options {
+            mode: match self.ktx2_mode {
+                CliKtx2Mode::Auto => cesium_tiler_core::Ktx2Mode::Auto,
+                CliKtx2Mode::Uastc => cesium_tiler_core::Ktx2Mode::Uastc,
+                CliKtx2Mode::Etc1s => cesium_tiler_core::Ktx2Mode::Etc1s,
+            },
+            mipmaps: !self.no_ktx2_mipmaps,
+            zcmp_level: self.ktx2_zcmp,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum CliUpAxis {
     /// Standard right-handed Y-up (Three.js / Nerfstudio / RealityScan)
@@ -420,6 +458,8 @@ enum Commands {
         /// Baked roof texture quality (1..=100, default: 78)
         #[arg(long, default_value_t = 78)]
         drape_quality: u8,
+        #[command(flatten)]
+        ktx2: CliKtx2Args,
         /// Geometry compression mode: none, quantize (default), or meshopt (EXT_meshopt_compression)
         #[arg(long, value_enum, conflicts_with_all = ["no_quantize", "quantize", "meshopt"])]
         compression: Option<CliMeshCompression>,
@@ -752,6 +792,8 @@ enum Commands {
         /// Atlas texture encoding quality (1..=100, default: 80)
         #[arg(long, default_value_t = 80)]
         atlas_quality: u8,
+        #[command(flatten)]
+        ktx2: CliKtx2Args,
         /// Local placement origin `LON,LAT,ALT` (WGS84 degrees & meters) for un-georeferenced meshes
         #[arg(long, value_name = "LON,LAT,ALT")]
         origin: Option<String>,
@@ -1207,6 +1249,7 @@ fn main() -> Result<()> {
             atlas_max_size,
             atlas_format,
             atlas_quality,
+            ktx2,
             origin,
             up_axis,
             source_srs,
@@ -1278,6 +1321,7 @@ fn main() -> Result<()> {
                 atlas_max_size,
                 atlas_format: eff_atlas_format,
                 atlas_quality,
+                ktx2: ktx2.into_options(),
                 origin: parsed_origin,
                 up_axis: eff_up,
                 source_srs,
@@ -1327,6 +1371,7 @@ fn main() -> Result<()> {
             drape_max_size,
             drape_format,
             drape_quality,
+            ktx2,
             compression,
             meshopt,
             no_quantize,
@@ -1384,6 +1429,7 @@ fn main() -> Result<()> {
                 drape_max_size,
                 drape_format: eff_drape_format,
                 drape_quality,
+                ktx2: ktx2.into_options(),
                 vertical_shift: vertical_shift.unwrap_or(file_cfg.tiles3d_vertical_shift),
                 gzip: eff_gzip,
                 compression: eff_compression,

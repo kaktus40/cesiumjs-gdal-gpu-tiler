@@ -149,6 +149,8 @@ pub struct Tiles3dConfig {
     pub drape_quality: u8,
     /// Texture format embedded in draped `.glb` roofs (`jpeg`, `webp`, or `ktx2`).
     pub drape_format: crate::imagery::DrapeTextureFormat,
+    /// Fine-grained KTX2 encoding options (`Uastc`/`Etc1s`, mipmaps, Zstd level) when `drape_format == Ktx2`.
+    pub ktx2: crate::imagery::Ktx2Options,
     pub vertical_shift: f64,
     /// Gzip-compress `.glb` tiles (default: true for SQLite / Apache / Nginx).
     pub gzip: bool,
@@ -186,6 +188,7 @@ impl Default for Tiles3dConfig {
             drape_max_size: 1024,
             drape_quality: 78,
             drape_format: crate::imagery::DrapeTextureFormat::Jpeg,
+            ktx2: crate::imagery::Ktx2Options::default(),
             vertical_shift: 0.0,
             gzip: true,
             compression: crate::meshopt_codec::MeshCompression::Quantize,
@@ -1124,12 +1127,13 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                                     .ok()
                                     .flatten()
                                     .and_then(|rgba| {
-                                        crate::imagery::encode_drape_texture(
+                                        crate::imagery::encode_drape_texture_with_options(
                                             &rgba,
                                             tex_w,
                                             tex_h,
                                             cfg.drape_format,
                                             drape_quality,
+                                            cfg.ktx2,
                                         )
                                         .ok()
                                     })
