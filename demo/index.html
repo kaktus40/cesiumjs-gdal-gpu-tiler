@@ -215,16 +215,30 @@
       const info = [];
       if (cfg.terrain) {
         try {
-          const base = cfg.terrain.replace(/\/$/, "");
-          const layer = await (await fetch(`${base}/layer.json`, { cache: "no-store" })).json();
-          const exts = layer.extensions || [];
-          viewer.terrainProvider = await Cesium.CesiumTerrainProvider.fromUrl(base, {
-            requestVertexNormals: exts.includes("octvertexnormals"),
-            requestWaterMask: exts.includes("watermask"),
-          });
-          viewer.scene.globe.enableLighting = exts.includes("octvertexnormals");
-          if (Array.isArray(layer.bounds)) extent = Cesium.Rectangle.fromDegrees(...layer.bounds);
-          info.push(`Terrain z${layer.minzoom ?? 0}..${layer.maxzoom ?? "?"}${exts.length ? " (" + exts.join(", ") + ")" : ""}`);
+          if (cfg.terrain.toLowerCase().endsWith(".pmtiles")) {
+            const { ShardedPMTilesSource, PMTilesTerrainProvider } = await import(
+              "https://unpkg.com/cesium-pmtiles@0.4.1/dist/index.js"
+            );
+            const terrainUrl = new URL(cfg.terrain, window.location.href).href;
+            const terrainSource = new ShardedPMTilesSource({
+              url: terrainUrl,
+              tileFormat: "terrain",
+              yScheme: "tms",
+            });
+            viewer.terrainProvider = new PMTilesTerrainProvider({ source: terrainSource, cesium: Cesium });
+            info.push("Terrain (cesium-pmtiles)");
+          } else {
+            const base = cfg.terrain.replace(/\/$/, "");
+            const layer = await (await fetch(`${base}/layer.json`, { cache: "no-store" })).json();
+            const exts = layer.extensions || [];
+            viewer.terrainProvider = await Cesium.CesiumTerrainProvider.fromUrl(base, {
+              requestVertexNormals: exts.includes("octvertexnormals"),
+              requestWaterMask: exts.includes("watermask"),
+            });
+            viewer.scene.globe.enableLighting = exts.includes("octvertexnormals");
+            if (Array.isArray(layer.bounds)) extent = Cesium.Rectangle.fromDegrees(...layer.bounds);
+            info.push(`Terrain z${layer.minzoom ?? 0}..${layer.maxzoom ?? "?"}${exts.length ? " (" + exts.join(", ") + ")" : ""}`);
+          }
         } catch (err) {
           info.push(`Terrain error: ${err.message}`);
         }
