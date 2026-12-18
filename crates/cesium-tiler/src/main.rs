@@ -896,6 +896,28 @@ enum Commands {
         #[arg(long, default_value_t = 0.0)]
         vertical_shift: f64,
     },
+    /// Convert an ISO-10303-21 STEP (.ifc) BIM model into semantic 3D Tiles 1.1.
+    BuildIfc {
+        /// Input .ifc (IFC2X3 / IFC4 STEP) file
+        #[arg(short, long)]
+        input: PathBuf,
+        /// Output directory (tileset.json + {z}/{x}/{y}.glb)
+        #[arg(short, long, default_value = "./output/ifc")]
+        output: PathBuf,
+        /// Local ENU placement origin "LON,LAT,ALT" (WGS84 degrees & meters)
+        #[arg(
+            long,
+            value_name = "LON,LAT,ALT",
+            default_value = "2.2901,48.8581,35.0"
+        )]
+        origin: String,
+        /// Quadtree tile zoom level (10..=20, default: 17)
+        #[arg(long, default_value_t = 17)]
+        leaf_zoom: u8,
+        /// Optional vertical offset in meters (default: 0.0)
+        #[arg(long, default_value_t = 0.0)]
+        vertical_shift: f64,
+    },
     /// Show detected host hardware (CPU, RAM, wgpu GPUs, disk, geoids) and GDAL version.
     Info,
 }
@@ -2061,6 +2083,37 @@ fn main() -> Result<()> {
                 stats.buildings,
                 stats.polygons,
                 stats.tiles_written,
+                stats.total_glb_bytes,
+                output.display()
+            );
+        }
+        Commands::BuildIfc {
+            input,
+            output,
+            origin,
+            leaf_zoom,
+            vertical_shift,
+        } => {
+            let nums: Vec<f64> = origin
+                .split(',')
+                .map(|p| p.trim().parse::<f64>())
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            if nums.len() != 3 {
+                return Err(anyhow!(
+                    "--origin expects 3 comma-separated floats: lon,lat,alt"
+                ));
+            }
+            let stats = cesium_tiler_core::build_ifc_tileset(&cesium_tiler_core::IfcConfig {
+                input,
+                output: output.clone(),
+                origin: [nums[0], nums[1], nums[2]],
+                vertical_shift,
+                leaf_zoom,
+            })?;
+            println!(
+                "IFC 3D Tiles 1.1 complete: {} BIM elements ({} tris, {} B GLB) -> '{}'",
+                stats.elements,
+                stats.triangles,
                 stats.total_glb_bytes,
                 output.display()
             );

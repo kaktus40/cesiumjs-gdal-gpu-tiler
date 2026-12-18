@@ -40,6 +40,7 @@ pub mod gdal_io;
 pub mod geoid;
 pub mod gpu;
 pub mod gzip_fast;
+pub mod ifc;
 pub mod imagery;
 mod imagery_checkpoint;
 pub mod implicit_tiling;
@@ -78,6 +79,7 @@ pub mod prelude {
     };
     pub use crate::geoid::GeoidModel;
     pub use crate::gpu::list_adapters;
+    pub use crate::ifc::{build_ifc_tileset, IfcConfig, IfcStats};
     pub use crate::imagery::{
         build_imagery_pyramid, create_synthetic_rgb_geotiff, DrapeTextureFormat, ImageryConfig,
         ImageryLevelStats, ImageryScheme, ImageryStats, ImageryTileFormat, Ktx2Mode, Ktx2Options,
