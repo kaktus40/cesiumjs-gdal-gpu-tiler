@@ -230,11 +230,13 @@ pub fn build_voxel_tileset_json(
             },
             "geometricError": geometric_error,
             "refine": "REPLACE",
-            "content": { "uri": "{level}/{x}/{y}/{z}.glb" },
-            "extensions": {
-                "3DTILES_content_voxels": {
-                    "dimensions": dimensions,
-                    "class": "voxel"
+            "content": {
+                "uri": "{level}/{x}/{y}/{z}.glb",
+                "extensions": {
+                    "3DTILES_content_voxels": {
+                        "dimensions": dimensions,
+                        "class": "voxel"
+                    }
                 }
             },
             "implicitTiling": {
@@ -340,7 +342,7 @@ mod tests {
         let ts =
             build_voxel_tileset_json(bounds, 0.0, 200.0, [2, 2, 2], "temperature", 1.0, 8.0, 64.0);
         assert_eq!(
-            ts["root"]["extensions"]["3DTILES_content_voxels"]["dimensions"],
+            ts["root"]["content"]["extensions"]["3DTILES_content_voxels"]["dimensions"],
             json!([2, 2, 2])
         );
         assert_eq!(ts["root"]["implicitTiling"]["subdivisionScheme"], "OCTREE");

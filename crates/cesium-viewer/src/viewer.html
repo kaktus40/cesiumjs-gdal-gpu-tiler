@@ -195,6 +195,20 @@
         globeBtn.classList.toggle("active", next);
       };
 
+      let wireOn = false;
+      const wireBtn = document.getElementById("toggleWire");
+      wireBtn.onclick = () => {
+        wireOn = !wireOn;
+        wireBtn.classList.toggle("active", wireOn);
+        try {
+          viewer.scene.globe._surface.tileProvider._debug.wireframe = wireOn;
+        } catch (_) {}
+        for (let i = 0; i < viewer.scene.primitives.length; i++) {
+          const p = viewer.scene.primitives.get(i);
+          if (p && "debugWireframe" in p) p.debugWireframe = wireOn;
+        }
+      };
+
       document.getElementById("exagSelect").onchange = (ev) => {
         viewer.scene.verticalExaggeration = parseFloat(ev.target.value) || 1.0;
       };
@@ -297,24 +311,50 @@
           if (effective && !loadedTileset && !loading) {
             loading = true;
             try {
-              const ts = await Cesium.Cesium3DTileset.fromUrl(src.url, {
-                maximumScreenSpaceError: 16,
-                cacheBytes: perTilesetCacheBytes,
-                maximumCacheOverflowBytes: 32 * 1024 * 1024,
-                preloadWhenHidden: false,
-              });
-              if (ts.pointCloudShading) {
-                ts.pointCloudShading.attenuation = true;
-                ts.pointCloudShading.baseResolution = 0.35;
-                ts.pointCloudShading.maximumAttenuation = 5.0;
-                ts.pointCloudShading.eyeDomeLighting = true;
-                ts.pointCloudShading.eyeDomeLightingStrength = 0.6;
+              const tsMeta = await (await fetch(src.url)).json().catch(() => null);
+              const isVoxel = tsMeta && Array.isArray(tsMeta.extensionsUsed) && tsMeta.extensionsUsed.includes("3DTILES_content_voxels") && Cesium.Cesium3DTilesVoxelProvider;
+              if (isVoxel) {
+                const propsObj = tsMeta.schema && tsMeta.schema.classes && tsMeta.schema.classes.voxel && tsMeta.schema.classes.voxel.properties ? tsMeta.schema.classes.voxel.properties : {};
+                const propName = Object.keys(propsObj)[0] || "value";
+                const pMin = Number(propsObj[propName] && propsObj[propName].min !== undefined ? propsObj[propName].min : 0.0);
+                const pMax = Number(propsObj[propName] && propsObj[propName].max !== undefined ? propsObj[propName].max : 1.0);
+                const span = Math.max(1e-6, pMax - pMin);
+                const provider = await Cesium.Cesium3DTilesVoxelProvider.fromUrl(src.url);
+                const customShader = new Cesium.CustomShader({
+                  fragmentShaderText: `
+                    void fragmentMain(FragmentInput fsInput, inout czm_modelMaterial material) {
+                      float v = clamp((fsInput.metadata.${propName} - ${pMin.toFixed(6)}) / ${span.toFixed(6)}, 0.0, 1.0);
+                      vec3 c = mix(vec3(0.05, 0.35, 0.95), vec3(0.1, 0.95, 0.65), smoothstep(0.0, 0.45, v));
+                      c = mix(c, vec3(1.0, 0.85, 0.1), smoothstep(0.45, 0.75, v));
+                      c = mix(c, vec3(0.95, 0.15, 0.1), smoothstep(0.75, 1.0, v));
+                      material.diffuse = c;
+                      material.alpha = smoothstep(0.05, 0.85, v) * 0.75;
+                    }
+                  `,
+                });
+                const vp = new Cesium.VoxelPrimitive({ provider, customShader });
+                viewer.scene.primitives.add(vp);
+                loadedTileset = vp;
+              } else {
+                const ts = await Cesium.Cesium3DTileset.fromUrl(src.url, {
+                  maximumScreenSpaceError: 16,
+                  cacheBytes: perTilesetCacheBytes,
+                  maximumCacheOverflowBytes: 32 * 1024 * 1024,
+                  preloadWhenHidden: false,
+                });
+                if (ts.pointCloudShading) {
+                  ts.pointCloudShading.attenuation = true;
+                  ts.pointCloudShading.baseResolution = 0.35;
+                  ts.pointCloudShading.maximumAttenuation = 5.0;
+                  ts.pointCloudShading.eyeDomeLighting = true;
+                  ts.pointCloudShading.eyeDomeLightingStrength = 0.6;
+                }
+                if (tiles3dStyle) {
+                  ts.style = new Cesium.Cesium3DTileStyle(tiles3dStyle);
+                }
+                viewer.scene.primitives.add(ts);
+                loadedTileset = ts;
               }
-              if (tiles3dStyle) {
-                ts.style = new Cesium.Cesium3DTileStyle(tiles3dStyle);
-              }
-              viewer.scene.primitives.add(ts);
-              loadedTileset = ts;
             } catch (err) {
               console.warn(`3D Tiles [${src.name}] failed`, err);
             } finally {
