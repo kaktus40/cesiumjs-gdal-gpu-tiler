@@ -122,7 +122,7 @@ dst = sqlite3.connect(dst_path)
 dst.execute("CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT)")
 dst.execute("CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB, PRIMARY KEY (zoom_level, tile_column, tile_row))")
 W, S, E, N = 2.2775, 48.8500, 2.2990, 48.8670
-max_z = 17
+max_z = 18
 avail = []
 for z in range(0, max_z + 1):
     deg = 180.0 / (1 << z)
