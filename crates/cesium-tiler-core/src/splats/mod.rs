@@ -337,14 +337,16 @@ pub fn build_splats_pyramid(cfg: &SplatConfig) -> Result<SplatStats> {
 
     let ref_lat = cfg.origin.map_or(45.0, |o| o[1]);
     let leaf_z = resolve_leaf_zoom_with_span_guard(cfg.leaf_zoom, cfg.max_tile_span_m, ref_lat);
-    let lods = cfg.lod_levels.clamp(1, 6);
+    let mut effective_cfg = cfg.clone();
+    effective_cfg.leaf_zoom = leaf_z;
+    let lods = effective_cfg.lod_levels.clamp(1, 6);
     let min_z = leaf_z.saturating_sub(lods - 1);
 
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let spill_base = cfg
+    let spill_base = effective_cfg
         .output
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -357,22 +359,22 @@ pub fn build_splats_pyramid(cfg: &SplatConfig) -> Result<SplatStats> {
         .map(|s| spill_dir.join(format!("shard_{s:02}.bin")))
         .collect();
 
-    let bounds = spill_splats_to_shards(&files, cfg, &mapper, &shard_paths, leaf_z)?;
+    let bounds = spill_splats_to_shards(&files, &effective_cfg, &mapper, &shard_paths, leaf_z)?;
     if bounds.splats_total == 0 {
         bail!("No valid Gaussian splats remained after filtering");
     }
 
-    let mut sqlite_sink = match cfg.output_format {
-        OutputFormat::Sqlite => Some(SqliteSink::open(&cfg.output)?),
+    let mut sqlite_sink = match effective_cfg.output_format {
+        OutputFormat::Sqlite => Some(SqliteSink::open(&effective_cfg.output)?),
         OutputFormat::Dir => {
-            std::fs::create_dir_all(&cfg.output)?;
+            std::fs::create_dir_all(&effective_cfg.output)?;
             None
         }
     };
 
     // Pass 2: Process each ancestor shard. Encoding is parallelised across shards and
     // within each shard; results are merged sequentially to keep SQLite writes ordered.
-    let pass2 = pass2::run_pass2(cfg, &pool, &shard_paths)?;
+    let pass2 = pass2::run_pass2(&effective_cfg, &pool, &shard_paths)?;
     let total_bytes = pass2.total_bytes;
     let tiles_written = pass2.tiles_written;
     let sink_batch = pass2.sink_batch;
