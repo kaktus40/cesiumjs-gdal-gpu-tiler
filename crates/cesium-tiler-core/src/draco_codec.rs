@@ -186,6 +186,11 @@ pub fn encode_draco_mesh(
 }
 
 /// Encode a `POINTS` point cloud into a Draco `.drc` bitstream for `KHR_draco_mesh_compression`.
+///
+/// Uses `draco_core::Mesh` (`TRIANGULAR_MESH`) with sequential dummy faces covering
+/// all `0..positions.len()` points because `KHR_draco_mesh_compression` and
+/// CesiumJS `DracoLoader.decodeBufferView` reject `POINT_CLOUD` Draco geometry;
+/// the glTF primitive omits `indices` and sets `mode: 0` (`POINTS`).
 #[cfg(feature = "draco")]
 pub fn encode_draco_pointcloud(
     positions: &[[f32; 3]],
@@ -196,16 +201,16 @@ pub fn encode_draco_pointcloud(
 ) -> Result<DracoEncodedPointCloud> {
     use anyhow::bail;
     use draco_core::{
-        DataType, EncoderBuffer, EncoderOptions, GeometryAttributeType, PointAttribute, PointCloud,
-        PointCloudEncoder,
+        DataType, EncoderBuffer, EncoderOptions, GeometryAttributeType, Mesh, MeshEncoder,
+        PointAttribute, PointIndex,
     };
 
-    if positions.is_empty() {
+    let n = positions.len();
+    if n == 0 {
         bail!("Draco point-cloud encoder requires non-empty positions");
     }
 
-    let mut pc = PointCloud::new();
-    pc.set_num_points(positions.len());
+    let mut mesh = Mesh::new();
     let mut enc_opts = EncoderOptions::new();
     enc_opts.set_compression_level(compression_level.clamp(0, 10));
 
@@ -215,29 +220,22 @@ pub fn encode_draco_pointcloud(
         3,
         DataType::Float32,
         false,
-        positions.len(),
+        n,
     );
     let pos_flat: Vec<f32> = positions.iter().flat_map(|p| *p).collect();
     pos_attr.buffer_mut().update_f32s_le(0, &pos_flat);
     pos_attr.set_identity_mapping();
-    let position_id = pc.add_attribute(pos_attr);
+    let position_id = mesh.add_attribute(pos_attr);
     enc_opts.set_attribute_quantization(position_id, position_bits.clamp(2, 30) as i32);
 
     let color_id = if let Some(cols) = colors {
-        if cols.len() == positions.len() {
+        if cols.len() == n {
             let mut col_attr = PointAttribute::new();
-            col_attr.init(
-                GeometryAttributeType::Color,
-                4,
-                DataType::Uint8,
-                true,
-                cols.len(),
-            );
+            col_attr.init(GeometryAttributeType::Color, 4, DataType::Uint8, true, n);
             let col_flat: Vec<u8> = cols.iter().flat_map(|c| *c).collect();
             col_attr.buffer_mut().write(0, &col_flat);
             col_attr.set_identity_mapping();
-            let id = pc.add_attribute(col_attr);
-            Some(id)
+            Some(mesh.add_attribute(col_attr))
         } else {
             None
         }
@@ -246,20 +244,19 @@ pub fn encode_draco_pointcloud(
     };
 
     let feature_id = if let Some(fids) = feature_ids {
-        if fids.len() == positions.len() {
+        if fids.len() == n {
             let mut fid_attr = PointAttribute::new();
             fid_attr.init(
                 GeometryAttributeType::Generic,
                 1,
                 DataType::Uint32,
                 false,
-                fids.len(),
+                n,
             );
             let fid_bytes: Vec<u8> = fids.iter().flat_map(|f| f.to_le_bytes()).collect();
             fid_attr.buffer_mut().write(0, &fid_bytes);
             fid_attr.set_identity_mapping();
-            let id = pc.add_attribute(fid_attr);
-            Some(id)
+            Some(mesh.add_attribute(fid_attr))
         } else {
             None
         }
@@ -267,8 +264,31 @@ pub fn encode_draco_pointcloud(
         None
     };
 
-    let mut encoder = PointCloudEncoder::new();
-    encoder.set_point_cloud(pc);
+    // Cover every vertex 0..n with dummy triangles so MeshEncoder retains all points.
+    if n < 3 {
+        let b = (n - 1) as u32;
+        mesh.add_face([PointIndex(0), PointIndex(b.min(1)), PointIndex(b)]);
+    } else {
+        let mut i = 0usize;
+        while i + 2 < n {
+            mesh.add_face([
+                PointIndex(i as u32),
+                PointIndex((i + 1) as u32),
+                PointIndex((i + 2) as u32),
+            ]);
+            i += 3;
+        }
+        if i < n {
+            mesh.add_face([
+                PointIndex((n - 3) as u32),
+                PointIndex((n - 2) as u32),
+                PointIndex((n - 1) as u32),
+            ]);
+        }
+    }
+
+    let mut encoder = MeshEncoder::new();
+    encoder.set_mesh(mesh);
     let mut buffer = EncoderBuffer::new();
     encoder
         .encode(&enc_opts, &mut buffer)
