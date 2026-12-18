@@ -236,7 +236,33 @@ Instead of crisp polygon walls, a **3D Gaussian Splat (3DGS)** scene reconstruct
 ./target/release/cesium-viewer ./output/terrain.sqlite --tiles3d splats=./output/splats.sqlite --port 8080
 ```
 
-> **Try it:** Run [`recipes/splats/build_splats_example.sh`](../recipes/splats/build_splats_example.sh) for a zero-download synthetic monument + PMTiles export, [`recipes/splats/build_real_splat_demo.sh`](../recipes/splats/build_real_splat_demo.sh) to auto-download a real public capture (`nike.splat`) and preview it with `--serve`, [`recipes/splats/build_real_ply_demo.sh`](../recipes/splats/build_real_ply_demo.sh) for a real `.ply` capture, [`recipes/splats/build_spz_demo.sh`](../recipes/splats/build_spz_demo.sh) / [`recipes/splats/build_spz_georef_demo.sh`](../recipes/splats/build_spz_georef_demo.sh) for `.spz` captures, or [`recipes/comparisons/compare_splats_formats.sh`](../recipes/comparisons/compare_splats_formats.sh) to compare `.ply` vs `.splat` vs `.spz` side-by-side.
+> **Try it:** Run [`recipes/splats/build_splats_example.sh`](../recipes/splats/build_splats_example.sh) for a zero-download synthetic monument + PMTiles export, [`recipes/splats/build_real_splat_demo.sh`](../recipes/splats/build_real_splat_demo.sh) to auto-download a real public capture (`nike.splat`) and preview it with `--serve`, [`recipes/splats/build_real_ply_demo.sh`](../recipes/splats/build_real_ply_demo.sh) for a real `.ply` capture, [`recipes/splats/build_spz_demo.sh`](../recipes/splats/build_spz_demo.sh) / [`recipes/splats/build_spz_georef_demo.sh`](../recipes/splats/build_spz_georef_demo.sh) for `.spz` captures, or [`recipes/comparisons/compare_splats_formats.sh`](../recipes/comparisons/compare_splats_formats.sh) to compare `.ply` vs `.splat` vs `.spz` side-by-side (and [`recipes/compare_splats_spz_only.sh`](../recipes/compare_splats_spz_only.sh) for `--spz-only` vs hybrid).
+
+### 4.11 Choosing Terrain Format (`quantized-mesh-1.0` vs. `3D Tiles 1.1` & `--implicit-tiling`)
+
+By default, `cesium-tiler build` emits **`quantized-mesh-1.0`** (`.terrain` + `layer.json`), which remains the most compact per-tile format and the standard choice when draping `ImageryLayer` / orthoimagery pyramids onto the globe.
+
+When you want a **single unified 3D Tiles 1.1 pipeline** across terrain, buildings, LiDAR, and splats (matching Cesium's migration toward `terrain-and-imagery-tiler` and enabling glTF PBR materials, 3D Tiles clipping, and styling in CesiumJS, Unreal, and Unity), pass `--terrain-format 3dtiles`. Adding `--implicit-tiling` (with `--format dir`) replaces a potentially huge explicit `tileset.json` with a constant **~700-byte `tileset.json`** backed by a compact binary `subtrees/0.0.0.subtree` availability bitstream:
+
+| Mode | Output | `tileset.json` / `layer.json` | Best for |
+|---|---|---|---|
+| **Default** (`quantized-mesh`) | `.terrain` + `layer.json` | Compact `available` ranges | Draping orthoimagery / raster overlays; smallest per-tile size |
+| `--terrain-format 3dtiles` | `.glb` + explicit `tileset.json` | Grows linearly with tile count | Unified 3D Tiles 1.1 scenes on small/medium areas or SQLite |
+| `--terrain-format 3dtiles --implicit-tiling` | `.glb` + `subtrees/0.0.0.subtree` | **Constant ~700 B** at any scale | Large regional/national 3D Tiles 1.1 terrain, point clouds, or splats |
+
+```bash
+# Build unified 3D Tiles 1.1 terrain with implicitTiling (.subtree)
+./target/release/cesium-tiler build \
+  -i ./input/dem.tif -o ./output/terrain_3dtiles_implicit \
+  --format dir --terrain-format 3dtiles --implicit-tiling \
+  --min-zoom 10 --max-zoom 14
+
+# Validate strict cesium-native (Unreal / Unity) conformance before deploying
+cargo run --manifest-path script/audit_archives/Cargo.toml -- \
+  -i ./output/terrain_3dtiles_implicit --strict-native
+```
+
+> **Try it:** Run [`recipes/compare_terrain_3dtiles.sh`](../recipes/compare_terrain_3dtiles.sh) to compare `quantized-mesh-1.0` vs `--terrain-format 3dtiles`, and [`recipes/compare_implicit_tiling.sh`](../recipes/compare_implicit_tiling.sh) to measure `tileset.json` shrinkage with `--implicit-tiling`.
 
 For the exhaustive table of every `cesium-tiler.toml` key and CLI flag (with implications), see [CLI_REFERENCE.md](CLI_REFERENCE.md#complete-parameter-reference-cesium-tilertoml--cli-flags).
 

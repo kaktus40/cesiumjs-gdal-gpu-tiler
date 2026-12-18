@@ -99,6 +99,8 @@ pub struct SplatConfig {
     /// Omit raw uncompressed `POINTS` fallback attributes from emitted `.glb`
     /// tiles and write only the compressed SPZ v3 `bufferView` (default: `false`).
     pub spz_only: bool,
+    /// Emit `3DTILES_implicit_tiling` (`.subtree`) when `output_format == OutputFormat::Dir` (default: `false`).
+    pub implicit_tiling: bool,
     /// Gzip-compress emitted `.glb` tile payloads in SQLite/directory output (default: `true`).
     pub gzip: bool,
     /// Optional Rayon worker thread count (`None` defaults to `cores - 2`).
@@ -125,6 +127,7 @@ impl Default for SplatConfig {
             min_opacity: 0.01,
             min_importance: 0.0,
             spz_only: false,
+            implicit_tiling: false,
             gzip: true,
             workers: None,
         }
@@ -342,8 +345,36 @@ pub fn build_splats_pyramid(cfg: &SplatConfig) -> Result<SplatStats> {
         sink.write_batch(sink_batch)?;
     }
 
-    let tileset_json =
-        assemble_tileset_json(cfg.refine, &bounds, min_z, leaf_z, &replace_meta, add_nodes);
+    let tileset_json = if cfg.implicit_tiling && cfg.output_format == OutputFormat::Dir {
+        let coords: Vec<TileCoord> = replace_meta.keys().copied().collect();
+        if !coords.is_empty() {
+            crate::implicit_tiling::write_implicit_quadtree_dir(
+                &cfg.output,
+                &coords,
+                bounds.min_z - 1.0,
+                bounds.max_z + 1.0,
+                1024.0,
+            )?
+        } else {
+            serde_json::to_value(assemble_tileset_json(
+                cfg.refine,
+                &bounds,
+                min_z,
+                leaf_z,
+                &replace_meta,
+                add_nodes,
+            ))?
+        }
+    } else {
+        serde_json::to_value(assemble_tileset_json(
+            cfg.refine,
+            &bounds,
+            min_z,
+            leaf_z,
+            &replace_meta,
+            add_nodes,
+        ))?
+    };
     let tileset_str = serde_json::to_string(&tileset_json)?;
 
     if let Some(mut sink) = sqlite_sink {

@@ -240,12 +240,47 @@ fn validate_tile_node(
 
     let bounds = parse_bounding_volume(node.get("boundingVolume"), loc, findings);
 
+    let is_implicit = node.get("implicitTiling").is_some();
+    if let Some(impl_obj) = node.get("implicitTiling") {
+        let scheme = impl_obj
+            .get("subdivisionScheme")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if scheme != "QUADTREE" && scheme != "OCTREE" {
+            findings.push(ValidationFinding {
+                severity: Severity::Error,
+                location: loc.to_string(),
+                message: format!("Invalid implicitTiling.subdivisionScheme '{scheme}'"),
+            });
+        }
+        if let Some(sub_tmpl) = impl_obj
+            .get("subtrees")
+            .and_then(|s| s.get("uri"))
+            .and_then(Value::as_str)
+        {
+            let root_sub = sub_tmpl
+                .replace("{level}", "0")
+                .replace("{x}", "0")
+                .replace("{y}", "0")
+                .replace("{z}", "0");
+            contents.push((root_sub, None));
+        } else {
+            findings.push(ValidationFinding {
+                severity: Severity::Error,
+                location: loc.to_string(),
+                message: "implicitTiling missing subtrees.uri".to_string(),
+            });
+        }
+    }
+
     if let Some(uri) = node
         .get("content")
         .and_then(|c| c.get("uri").or_else(|| c.get("url")))
         .and_then(Value::as_str)
     {
-        contents.push((uri.to_string(), bounds));
+        if !is_implicit && !uri.contains("{level}") {
+            contents.push((uri.to_string(), bounds));
+        }
     }
 
     if let Some(children) = node.get("children").and_then(Value::as_array) {
@@ -1062,11 +1097,26 @@ pub fn validate_directory(dir: &Path, sample_limit: usize) -> Result<ValidationR
             report.push(f.severity, f.location, f.message);
         }
 
-        let to_check: Vec<_> = if sample_limit == 0 {
+        let mut to_check: Vec<_> = if sample_limit == 0 {
             contents
         } else {
             contents.into_iter().take(sample_limit).collect()
         };
+        if doc
+            .get("root")
+            .and_then(|r| r.get("implicitTiling"))
+            .is_some()
+        {
+            let mut glb_files = Vec::new();
+            collect_files_with_ext(dir, "glb", &mut glb_files);
+            if sample_limit > 0 && glb_files.len() > sample_limit {
+                glb_files.truncate(sample_limit);
+            }
+            for p in glb_files {
+                let rel = p.strip_prefix(dir).unwrap_or(&p).display().to_string();
+                to_check.push((rel, None));
+            }
+        }
         let tile_findings: Vec<(usize, Vec<ValidationFinding>)> = to_check
             .par_iter()
             .map(|(uri, bounds)| {
@@ -1090,6 +1140,21 @@ pub fn validate_directory(dir: &Path, sample_limit: usize) -> Result<ValidationR
                         }
                     }
                     return (1, Vec::new());
+                }
+                if uri.ends_with(".subtree") {
+                    match std::fs::read(&target) {
+                        Ok(bytes) => return (1, validate_subtree_bytes(&bytes, uri)),
+                        Err(e) => {
+                            return (
+                                1,
+                                vec![ValidationFinding {
+                                    severity: Severity::Error,
+                                    location: uri.clone(),
+                                    message: format!("Cannot read .subtree: {e}"),
+                                }],
+                            );
+                        }
+                    }
                 }
                 if uri.ends_with(".glb") {
                     match std::fs::read(&target) {
@@ -1128,7 +1193,7 @@ pub fn validate_directory(dir: &Path, sample_limit: usize) -> Result<ValidationR
 
         // Collect .terrain files under z/x/y.terrain.
         let mut terrain_files = Vec::new();
-        collect_terrain_files(dir, &mut terrain_files);
+        collect_files_with_ext(dir, "terrain", &mut terrain_files);
         if sample_limit > 0 && terrain_files.len() > sample_limit {
             terrain_files.truncate(sample_limit);
         }
@@ -1161,18 +1226,52 @@ pub fn validate_directory(dir: &Path, sample_limit: usize) -> Result<ValidationR
     )
 }
 
-fn collect_terrain_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+fn collect_files_with_ext(dir: &Path, ext: &str, out: &mut Vec<std::path::PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let p = entry.path();
         if p.is_dir() {
-            collect_terrain_files(&p, out);
-        } else if p.extension().and_then(|e| e.to_str()) == Some("terrain") {
+            collect_files_with_ext(&p, ext, out);
+        } else if p.extension().and_then(|e| e.to_str()) == Some(ext) {
             out.push(p);
         }
     }
+}
+
+fn validate_subtree_bytes(data: &[u8], loc: &str) -> Vec<ValidationFinding> {
+    let mut findings = Vec::new();
+    if data.len() < 24 || &data[0..4] != b"subt" {
+        findings.push(ValidationFinding {
+            severity: Severity::Error,
+            location: loc.to_string(),
+            message: "Invalid .subtree magic header (expected 'subt')".to_string(),
+        });
+        return findings;
+    }
+    let ver = u32::from_le_bytes(data[4..8].try_into().unwrap_or([0; 4]));
+    let jlen = u64::from_le_bytes(data[8..16].try_into().unwrap_or([0; 8])) as usize;
+    let blen = u64::from_le_bytes(data[16..24].try_into().unwrap_or([0; 8])) as usize;
+    if ver != 1 || 24 + jlen + blen != data.len() {
+        findings.push(ValidationFinding {
+            severity: Severity::Error,
+            location: loc.to_string(),
+            message: format!(
+                "Invalid .subtree header (version={ver}, json={jlen}, bin={blen}, total={})",
+                data.len()
+            ),
+        });
+        return findings;
+    }
+    if let Err(e) = serde_json::from_slice::<Value>(&data[24..24 + jlen]) {
+        findings.push(ValidationFinding {
+            severity: Severity::Error,
+            location: loc.to_string(),
+            message: format!("Malformed .subtree JSON chunk: {e}"),
+        });
+    }
+    findings
 }
 
 fn validate_layer_json(doc: &Value, loc: &str, report: &mut ValidationReport) -> HashSet<String> {

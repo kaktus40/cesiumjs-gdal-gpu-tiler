@@ -59,9 +59,11 @@
         <option value="eox_s2" selected>EOX Sentinel-2 Cloudless (Global WMS)</option>
         <option value="esri">Esri World Imagery (Global)</option>
         <option value="osm">OpenStreetMap (Global)</option>
+        <option value="none">None (No Imagery)</option>
       </select>
     </div>
     <div class="row">
+      <button id="toggleGlobe" class="active">Globe</button>
       <button id="toggleWire">Wireframe</button>
       <button id="toggleLight">Lighting</button>
       <button id="flyZone">Fit Extent</button>
@@ -181,7 +183,16 @@
         if (viewer.imageryLayers.length > 0) {
           viewer.imageryLayers.remove(viewer.imageryLayers.get(0), true);
         }
-        viewer.imageryLayers.add(new Cesium.ImageryLayer(createImageryProvider(ev.target.value)), 0);
+        if (ev.target.value !== "none") {
+          viewer.imageryLayers.add(new Cesium.ImageryLayer(createImageryProvider(ev.target.value)), 0);
+        }
+      };
+
+      const globeBtn = document.getElementById("toggleGlobe");
+      globeBtn.onclick = () => {
+        const next = !viewer.scene.globe.show;
+        viewer.scene.globe.show = next;
+        globeBtn.classList.toggle("active", next);
       };
 
       document.getElementById("exagSelect").onchange = (ev) => {
@@ -313,10 +324,14 @@
           if (loadedTileset) loadedTileset.show = effective;
         };
         detailControllers.push({ apply: applyState });
-        registerLayerButton(src.name, initialWant, async (on) => {
+        const btn = registerLayerButton(src.name, initialWant, async (on) => {
           wantShow = on;
           await syncDetailLayers();
         });
+        btn.title = "Click to toggle, double-click to zoom to layer";
+        btn.ondblclick = () => {
+          if (loadedTileset) viewer.flyTo(loadedTileset, { duration: 1.0 });
+        };
         extInfo.push(`3D Tiles [${src.name}]`);
       }
 

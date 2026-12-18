@@ -41,6 +41,7 @@ pub mod gpu;
 pub mod gzip_fast;
 pub mod imagery;
 mod imagery_checkpoint;
+pub mod implicit_tiling;
 pub mod mapsforge;
 pub mod merge;
 pub mod mesh;

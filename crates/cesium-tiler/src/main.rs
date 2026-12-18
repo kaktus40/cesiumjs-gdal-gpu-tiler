@@ -241,6 +241,9 @@ enum Commands {
         /// Terrain tile representation: quantized-mesh (default) or 3dtiles (OGC 3D Tiles 1.1 GLB + tileset.json)
         #[arg(long, value_enum, default_value_t = CliTerrainFormat::QuantizedMesh)]
         terrain_format: CliTerrainFormat,
+        /// Emit OGC 3D Tiles 1.1 implicitTiling (.subtree) when outputting 3D Tiles directory
+        #[arg(long)]
+        implicit_tiling: bool,
         /// Override source CRS when input lacks an embedded SRS (e.g. "EPSG:2154")
         #[arg(long)]
         source_srs: Option<String>,
@@ -626,6 +629,9 @@ enum Commands {
         /// Force-enable KHR_mesh_quantization on point cloud `.glb` tiles (default: enabled)
         #[arg(long, conflicts_with_all = ["no_quantize", "compression", "meshopt"])]
         quantize: bool,
+        /// Emit OGC 3D Tiles 1.1 implicitTiling (.subtree) when outputting a static directory
+        #[arg(long)]
+        implicit_tiling: bool,
         /// Parallel worker threads
         #[arg(long)]
         workers: Option<usize>,
@@ -683,6 +689,9 @@ enum Commands {
         /// Omit raw uncompressed POINTS fallback attributes and keep only the SPZ v3 bufferView (~5-10x smaller GLBs)
         #[arg(long)]
         spz_only: bool,
+        /// Emit OGC 3D Tiles 1.1 implicitTiling (.subtree) when outputting a static directory
+        #[arg(long)]
+        implicit_tiling: bool,
         /// Disable gzip compression on `.glb` tiles and `tileset.json`
         #[arg(long)]
         no_gzip: bool,
@@ -975,6 +984,7 @@ fn main() -> Result<()> {
             meshopt,
             no_quantize,
             quantize: _quantize,
+            implicit_tiling,
             workers,
         } => {
             let eff_compression = resolve_mesh_compression(compression, meshopt, no_quantize);
@@ -995,6 +1005,7 @@ fn main() -> Result<()> {
                     geoid_grid,
                     gzip: !no_gzip,
                     compression: eff_compression,
+                    implicit_tiling,
                     workers,
                     ..Default::default()
                 },
@@ -1027,6 +1038,7 @@ fn main() -> Result<()> {
             min_opacity,
             min_importance,
             spz_only,
+            implicit_tiling,
             no_gzip,
             workers,
         } => {
@@ -1077,6 +1089,7 @@ fn main() -> Result<()> {
                     min_opacity,
                     min_importance,
                     spz_only,
+                    implicit_tiling,
                     gzip: !no_gzip,
                     workers,
                 },
@@ -1618,6 +1631,7 @@ fn main() -> Result<()> {
             output,
             format,
             terrain_format,
+            implicit_tiling,
             source_srs,
             no_auto_vrt,
             auto_vrt,
@@ -1727,6 +1741,7 @@ fn main() -> Result<()> {
                 output_dir: resolved_output,
                 output_format,
                 terrain_format: eff_terrain_format,
+                implicit_tiling,
                 source_srs,
                 min_zoom: min_zoom.unwrap_or(file_cfg.min_zoom),
                 max_zoom: eff_max_zoom,

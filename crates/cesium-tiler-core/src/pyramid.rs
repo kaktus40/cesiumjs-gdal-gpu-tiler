@@ -23,7 +23,8 @@ use crate::rtin_cpu::{
 };
 use crate::storage::{AvailableTracker, DirectorySink, OutputFormat, SqliteSink, TileSink};
 use crate::terrain_glb::{
-    build_terrain_tileset_json, encode_terrain_glb, TerrainTileFormat, TerrainTileNodeMeta,
+    build_terrain_tileset_json, encode_terrain_glb_with_options, TerrainTileFormat,
+    TerrainTileNodeMeta,
 };
 use crate::tiling::{
     compute_max_zoom, tiles_for_bounds, GeoBounds, TileCoord, TileRange, TILE_VERTICES_MAX,
@@ -55,6 +56,8 @@ pub struct PyramidConfig {
     pub output_format: OutputFormat,
     /// Output tile representation (`QuantizedMesh` `.terrain` or `Tiles3d11` `.glb` + `tileset.json`).
     pub terrain_format: TerrainTileFormat,
+    /// Emit `3DTILES_implicit_tiling` (`.subtree`) when `terrain_format == Tiles3d11` and `output_format == Dir` (default: `false`).
+    pub implicit_tiling: bool,
     /// Optional CRS override (e.g. `"EPSG:2154"`) for rasters without embedded SRS.
     pub source_srs: Option<String>,
     /// Coarsest TMS zoom level generated (default `0`, required for CesiumJS globe roots).
@@ -128,6 +131,7 @@ impl Default for PyramidConfig {
             output_dir: PathBuf::from("./tiles"),
             output_format: OutputFormat::Dir,
             terrain_format: TerrainTileFormat::QuantizedMesh,
+            implicit_tiling: false,
             source_srs: None,
             min_zoom: 0,
             max_zoom: None,
@@ -455,10 +459,11 @@ impl Engine {
                             cfg.gzip,
                             cfg.gzip_level,
                         )?,
-                        TerrainTileFormat::Tiles3d11 => encode_terrain_glb(
+                        TerrainTileFormat::Tiles3d11 => encode_terrain_glb_with_options(
                             &meshes[i],
                             &bounds,
                             cfg.include_normals,
+                            cfg.implicit_tiling && cfg.output_format == OutputFormat::Dir,
                             cfg.gzip,
                             cfg.gzip_level,
                         )?,
@@ -888,10 +893,11 @@ impl Engine {
                 cfg.gzip,
                 cfg.gzip_level,
             )?,
-            TerrainTileFormat::Tiles3d11 => encode_terrain_glb(
+            TerrainTileFormat::Tiles3d11 => encode_terrain_glb_with_options(
                 &mesh,
                 &parent_bounds,
                 cfg.include_normals,
+                cfg.implicit_tiling && cfg.output_format == OutputFormat::Dir,
                 cfg.gzip,
                 cfg.gzip_level,
             )?,
@@ -1492,7 +1498,34 @@ pub fn build_pyramid(cfg: &PyramidConfig) -> Result<PyramidStats> {
                         nodes_map.insert(node.coord, node.clone());
                     }
                 }
-                let ts_json = build_terrain_tileset_json(&nodes_map, z_min, &meta.bounds_4326);
+                let ts_json = if cfg.implicit_tiling && cfg.output_format == OutputFormat::Dir {
+                    let coords: Vec<TileCoord> = nodes_map.keys().copied().collect();
+                    let min_h = nodes_map
+                        .values()
+                        .map(|n| n.min_h as f64)
+                        .fold(f64::INFINITY, f64::min);
+                    let max_h = nodes_map
+                        .values()
+                        .map(|n| n.max_h as f64)
+                        .fold(f64::NEG_INFINITY, f64::max);
+                    let root_ge = nodes_map
+                        .values()
+                        .map(|n| n.geometric_error * 2.0)
+                        .fold(1000.0f64, f64::max);
+                    crate::implicit_tiling::write_implicit_quadtree_dir(
+                        &cfg.output_dir,
+                        &coords,
+                        if min_h.is_finite() { min_h - 1.0 } else { 0.0 },
+                        if max_h.is_finite() {
+                            max_h + 1.0
+                        } else {
+                            100.0
+                        },
+                        root_ge,
+                    )?
+                } else {
+                    build_terrain_tileset_json(&nodes_map, z_min, &meta.bounds_4326)
+                };
                 let json_str = serde_json::to_string_pretty(&ts_json)?;
                 sink.write_tileset_json(&json_str, &bounds_csv, z_min, z_max)?;
             }

@@ -52,6 +52,8 @@ pub struct PointCloudConfig {
     pub vertical_shift: f64,
     pub gzip: bool,
     pub compression: crate::meshopt_codec::MeshCompression,
+    /// Emit `3DTILES_implicit_tiling` (`.subtree`) when `output_format == OutputFormat::Dir` (default: `false`).
+    pub implicit_tiling: bool,
     pub workers: Option<usize>,
 }
 
@@ -70,6 +72,7 @@ impl Default for PointCloudConfig {
             vertical_shift: 0.0,
             gzip: true,
             compression: crate::meshopt_codec::MeshCompression::Quantize,
+            implicit_tiling: false,
             workers: None,
         }
     }
@@ -391,18 +394,29 @@ pub fn build_pointcloud_pyramid(cfg: &PointCloudConfig) -> Result<PointCloudStat
         .map(|c| lod::build_pc_node(c, min_z, &needed_nodes, &tile_map))
         .collect();
 
-    let root = json!({
-        "asset": { "version": "1.1", "gltfUpAxis": "Y" },
-        "geometricError": 2048.0,
-        "root": {
-            "boundingVolume": {
-                "region": math::bounds_to_region(&GeoBounds::new(g_bounds[0], g_bounds[1], g_bounds[2], g_bounds[3]), g_min_z, g_max_z)
-            },
-            "geometricError": 1024.0,
-            "refine": "ADD",
-            "children": root_children
-        }
-    });
+    let root = if cfg.implicit_tiling && cfg.output_format == OutputFormat::Dir {
+        let coords: Vec<TileCoord> = tile_map.keys().copied().collect();
+        crate::implicit_tiling::write_implicit_quadtree_dir(
+            &cfg.output,
+            &coords,
+            g_min_z - 1.0,
+            g_max_z + 1.0,
+            1024.0,
+        )?
+    } else {
+        json!({
+            "asset": { "version": "1.1", "gltfUpAxis": "Y" },
+            "geometricError": 2048.0,
+            "root": {
+                "boundingVolume": {
+                    "region": math::bounds_to_region(&GeoBounds::new(g_bounds[0], g_bounds[1], g_bounds[2], g_bounds[3]), g_min_z, g_max_z)
+                },
+                "geometricError": 1024.0,
+                "refine": "ADD",
+                "children": root_children
+            }
+        })
+    };
     let tileset_str = serde_json::to_string_pretty(&root)?;
 
     match cfg.output_format {

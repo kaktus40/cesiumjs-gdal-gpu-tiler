@@ -71,6 +71,7 @@ All core binaries (`cesium-tiler`, `cesium-export`, `cesium-viewer`) work standa
 - [`build_spz_demo.sh`](splats/build_spz_demo.sh): Download‑or‑generate a Niantic `.spz` file (default: 9.9 MB `snow‑street.spz` from SparkJS CDN, or 6.5 MB `cactus.spz` from Innerscene public domain), convert it with `cesium-tiler build-splats` using georeferencing (`--origin`, `--up‑axis`, `--vertical-datum wgs84`) and launch `cesium-viewer` to visualise the resulting 3D Tiles SQLite pyramid. Set `SPZ_URL` to override or provide a local path.
 - [`compare_splats_spz_only.sh`](compare_splats_spz_only.sh): Zero-download side-by-side comparison generating a 2,000-Gaussian `.ply` scene and running `cesium-tiler build-splats` with vs without `--spz-only`, reporting archive size, tile count, and payload bytes.
 - [`compare_terrain_3dtiles.sh`](compare_terrain_3dtiles.sh): Zero-download side-by-side comparison generating a 256×256 synthetic DEM and building `quantized-mesh-1.0` vs unified OGC 3D Tiles 1.1 (`--terrain-format 3dtiles`), reporting archive format, file size, tile count, and payload bytes.
+- [`compare_implicit_tiling.sh`](compare_implicit_tiling.sh): Zero-download side-by-side comparison building explicit `tileset.json` vs OGC 3D Tiles 1.1 `implicitTiling` (`--implicit-tiling`, `subtrees/0.0.0.subtree`), reporting `tileset.json` size, `.subtree` size, and `.glb` count.
 
 ## Required IGN Layers for Administrative/Cadastre Styling + Combined Geocoder
 

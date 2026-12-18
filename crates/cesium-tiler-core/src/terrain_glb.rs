@@ -94,6 +94,23 @@ pub fn encode_terrain_glb(
     gzip: bool,
     gzip_level: i32,
 ) -> Result<Vec<u8>> {
+    encode_terrain_glb_with_options(mesh, bounds, include_normals, false, gzip, gzip_level)
+}
+
+/// Encode an [`ExtractedTileMesh`] into a 3D Tiles 1.1 `.glb` payload.
+///
+/// When `embed_ecef_transform` is `true` (required for `implicitTiling`
+/// where `tileset.json` has no per-tile `transform`), a root glTF node carries
+/// the exact `ENU -> ECEF` transform in glTF Y-up coordinates so each `.glb`
+/// is self-georeferenced.
+pub fn encode_terrain_glb_with_options(
+    mesh: &ExtractedTileMesh,
+    bounds: &GeoBounds,
+    include_normals: bool,
+    embed_ecef_transform: bool,
+    gzip: bool,
+    gzip_level: i32,
+) -> Result<Vec<u8>> {
     let n = mesh.u.len();
     let (clon, clat) = bounds.center();
     let mean_h = 0.5 * (mesh.min_height as f64 + mesh.max_height as f64);
@@ -256,15 +273,49 @@ pub fn encode_terrain_glb(
         bin.push(0);
     }
 
+    let nodes = if embed_ecef_transform {
+        let m_yup_ecef = [
+            east[0],
+            east[2],
+            -east[1],
+            0.0,
+            up[0],
+            up[2],
+            -up[1],
+            0.0,
+            -north[0],
+            -north[2],
+            north[1],
+            0.0,
+            center_ecef[0],
+            center_ecef[2],
+            -center_ecef[1],
+            1.0,
+        ];
+        json!([
+            {
+                "matrix": m_yup_ecef,
+                "children": [1]
+            },
+            {
+                "mesh": 0,
+                "translation": [pmin[0], pmin[1], pmin[2]],
+                "scale": [max_span, max_span, max_span]
+            }
+        ])
+    } else {
+        json!([{
+            "mesh": 0,
+            "translation": [pmin[0], pmin[1], pmin[2]],
+            "scale": [max_span, max_span, max_span]
+        }])
+    };
+
     let gltf = json!({
         "asset": { "version": "2.0", "generator": "cesium-tiler build-terrain" },
         "scene": 0,
         "scenes": [{ "nodes": [0] }],
-        "nodes": [{
-            "mesh": 0,
-            "translation": [pmin[0], pmin[1], pmin[2]],
-            "scale": [max_span, max_span, max_span]
-        }],
+        "nodes": nodes,
         "materials": [{
             "pbrMetallicRoughness": {
                 "baseColorFactor": [0.85, 0.85, 0.85, 1.0],

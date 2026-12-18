@@ -415,6 +415,37 @@ fn handle_tiles3d(
         });
     }
 
+    if rel.ends_with(".subtree") && !rel.contains("..") && !rel.starts_with('/') {
+        let sub_opt = match src3d {
+            ServeSource::Dir(dir) => std::fs::read(dir.join(rel)).ok(),
+            ServeSource::Sqlite { .. } => None,
+        };
+        return Some(if let Some(bytes) = sub_opt {
+            let body = if method == "HEAD" {
+                &[][..]
+            } else {
+                &bytes[..]
+            };
+            send_response(
+                stream,
+                "200 OK",
+                "application/octet-stream",
+                "Cache-Control: no-store\r\n",
+                body,
+                keep_alive,
+            )
+        } else {
+            send_response(
+                stream,
+                "404 Not Found",
+                "text/plain",
+                "",
+                b"Subtree not found",
+                keep_alive,
+            )
+        });
+    }
+
     if rel.ends_with(".glb") && !rel.contains("..") && !rel.starts_with('/') {
         let tile_opt = if let Some((z, x, y)) = parse_tile_rel(rel, ".glb") {
             match src3d {
