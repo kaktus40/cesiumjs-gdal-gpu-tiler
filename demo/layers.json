@@ -50,6 +50,21 @@
       "name": "Eiffel Tower splats (SPZ2)",
       "kind": "splats",
       "url": "./data/tower_splats/tileset.json"
+    },
+    {
+      "name": "Champ-de-Mars Trees (EXT_mesh_gpu_instancing)",
+      "kind": "instances",
+      "url": "./data/instances/tileset.json"
+    },
+    {
+      "name": "CityGML LoD2 Pavilion (Semantic 3D Tiles 1.1)",
+      "kind": "citygml",
+      "url": "./data/citygml/tileset.json"
+    },
+    {
+      "name": "IFC STEP Pavilion (BIM 3D Tiles 1.1)",
+      "kind": "ifc",
+      "url": "./data/ifc/tileset.json"
     }
   ]
 }

@@ -13,7 +13,7 @@
 
   Configuration (precedence: query string > manifest > defaults):
     - `?manifest=<url>` (default `./layers.json`), see `layers.example.json` and `README.md`.
-    - Quick overrides: `?terrain=`, `?imagery=`, `?buildings=`, `?pointcloud=`, `?splats=`.
+    - Quick overrides: `?terrain=`, `?imagery=`, `?buildings=`, `?pointcloud=`, `?splats=`, `?instances=`, `?citygml=`, `?ifc=`, `?voxels=`.
 
   Keep this file in sync with `crates/cesium-viewer/src/viewer.html` whenever a new layer
   type or rendering capability is added (see AGENTS.md).
@@ -132,7 +132,7 @@
       if (params.get("imagery")) {
         cfg.imagery.unshift({ name: "Static imagery", url: params.get("imagery"), scheme: params.get("scheme") || "tms" });
       }
-      for (const kind of ["buildings", "pointcloud", "splats"]) {
+      for (const kind of ["buildings", "pointcloud", "splats", "instances", "citygml", "ifc", "voxels"]) {
         const u = params.get(kind);
         if (u) cfg.tilesets.push({ name: kind, kind, url: u });
       }
@@ -280,6 +280,7 @@
         const kind = src.kind || "buildings";
         try {
           const ts = await Cesium.Cesium3DTileset.fromUrl(src.url, { maximumScreenSpaceError: src.maximumScreenSpaceError || 16 });
+          ts.show = src.show !== false;
           viewer.scene.primitives.add(ts);
           loaded.push(ts);
           if (kind === "pointcloud") { pointClouds.push(ts); applyPointCloudSettings(ts); }
@@ -290,7 +291,7 @@
           row.className = "row";
           const toggle = document.createElement("button");
           toggle.textContent = `${src.name || kind} (${kind})`;
-          toggle.className = "on";
+          toggle.className = ts.show ? "on" : "";
           toggle.onclick = () => { ts.show = !ts.show; toggle.classList.toggle("on", ts.show); };
           const fly = document.createElement("button");
           fly.textContent = "⌖";

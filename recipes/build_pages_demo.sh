@@ -33,6 +33,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+V060_ONLY=0
+if [ "${1:-}" = "--v060-only" ]; then
+  V060_ONLY=1
+fi
+
 CESIUM_EXPORT="${CESIUM_EXPORT:-./target/release/cesium-export}"
 CESIUM_TILER="${CESIUM_TILER:-./target/release/cesium-tiler}"
 SRC_DIR="${SRC_DIR:-work/ign_demo/output}"
@@ -42,14 +47,16 @@ TOWER_RGB="${TOWER_RGB:-input/ign_lidar_hd/LHD_0648-6863_rgb.laz}"
 SPLAT_PY="recipes/demos/ign_full_pipeline/las_to_splat_ply.py"
 OUT_DIR="demo/data"
 
-if [ ! -x "$CESIUM_EXPORT" ]; then
-  echo "error: $CESIUM_EXPORT not found/executable. Build it first:" >&2
-  echo "  cargo build --release -p cesium-export" >&2
-  exit 1
-fi
 if [ ! -x "$CESIUM_TILER" ]; then
   echo "error: $CESIUM_TILER not found/executable. Build it first:" >&2
   echo "  cargo build --release -p cesium-tiler" >&2
+  exit 1
+fi
+
+if [ "$V060_ONLY" -eq 0 ]; then
+if [ ! -x "$CESIUM_EXPORT" ]; then
+  echo "error: $CESIUM_EXPORT not found/executable. Build it first:" >&2
+  echo "  cargo build --release -p cesium-export" >&2
   exit 1
 fi
 command -v ogr2ogr >/dev/null 2>&1 || { echo "error: ogr2ogr (GDAL CLI) is required for the BD TOPO clip." >&2; exit 1; }
@@ -178,6 +185,104 @@ for z in range(0,18):
                 (p/f"{yt}.webp").write_bytes(row[0]); cnt+=1
 print('imagery_hr tiles',cnt)
 PYEOF
+fi
+
+echo "Building v0.6.0 showcase layers (instances, citygml, ifc) on Champ-de-Mars..."
+rm -rf "$OUT_DIR/instances" "$OUT_DIR/citygml" "$OUT_DIR/ifc"
+mkdir -p "$OUT_DIR"
+
+python3 - <<'PYEOF'
+import json
+from pathlib import Path
+feats = []
+for row in range(6):
+    for col in range(6):
+        lon = 2.2940 + col * 0.00035
+        lat = 48.8556 + row * 0.00022
+        feats.append({
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [lon, lat]},
+            "properties": {"species": "Platanus", "scale": 1.15, "yaw": (row * 6 + col) * 23.0}
+        })
+Path("/tmp/pages_demo_trees.geojson").write_text(json.dumps({"type": "FeatureCollection", "features": feats}))
+PYEOF
+"$CESIUM_TILER" build-instances -i /tmp/pages_demo_trees.geojson -o "$OUT_DIR/instances" --preset tree --default-alt 78.0 --leaf-zoom 17
+
+cat > /tmp/pages_demo_citygml.gml <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<CityModel xmlns="http://www.opengis.net/citygml/2.0"
+           xmlns:bldg="http://www.opengis.net/citygml/building/2.0"
+           xmlns:gml="http://www.opengis.net/gml">
+  <cityObjectMember>
+    <bldg:Building gml:id="CHAMPDEMARS_LOD2">
+      <bldg:function>exhibition_pavilion</bldg:function>
+      <bldg:measuredHeight>20.0</bldg:measuredHeight>
+      <bldg:boundedBy><bldg:WallSurface><bldg:lod2MultiSurface><gml:MultiSurface><gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing>
+        <gml:posList>2.2952 48.8562 78.0 2.2955 48.8562 78.0 2.2955 48.8562 93.0 2.2952 48.8562 93.0</gml:posList>
+      </gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember></gml:MultiSurface></bldg:lod2MultiSurface></bldg:WallSurface></bldg:boundedBy>
+      <bldg:boundedBy><bldg:WallSurface><bldg:lod2MultiSurface><gml:MultiSurface><gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing>
+        <gml:posList>2.2955 48.8562 78.0 2.2955 48.8564 78.0 2.2955 48.8564 93.0 2.2955 48.8562 93.0</gml:posList>
+      </gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember></gml:MultiSurface></bldg:lod2MultiSurface></bldg:WallSurface></bldg:boundedBy>
+      <bldg:boundedBy><bldg:WallSurface><bldg:lod2MultiSurface><gml:MultiSurface><gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing>
+        <gml:posList>2.2955 48.8564 78.0 2.2952 48.8564 78.0 2.2952 48.8564 93.0 2.2955 48.8564 93.0</gml:posList>
+      </gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember></gml:MultiSurface></bldg:lod2MultiSurface></bldg:WallSurface></bldg:boundedBy>
+      <bldg:boundedBy><bldg:WallSurface><bldg:lod2MultiSurface><gml:MultiSurface><gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing>
+        <gml:posList>2.2952 48.8564 78.0 2.2952 48.8562 78.0 2.2952 48.8562 93.0 2.2952 48.8564 93.0</gml:posList>
+      </gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember></gml:MultiSurface></bldg:lod2MultiSurface></bldg:WallSurface></bldg:boundedBy>
+      <bldg:boundedBy><bldg:RoofSurface><bldg:lod2MultiSurface><gml:MultiSurface><gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing>
+        <gml:posList>2.2952 48.8562 93.0 2.2955 48.8562 93.0 2.2955 48.8563 98.0 2.2952 48.8563 98.0</gml:posList>
+      </gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember></gml:MultiSurface></bldg:lod2MultiSurface></bldg:RoofSurface></bldg:boundedBy>
+      <bldg:boundedBy><bldg:RoofSurface><bldg:lod2MultiSurface><gml:MultiSurface><gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing>
+        <gml:posList>2.2955 48.8564 93.0 2.2952 48.8564 93.0 2.2952 48.8563 98.0 2.2955 48.8563 98.0</gml:posList>
+      </gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember></gml:MultiSurface></bldg:lod2MultiSurface></bldg:RoofSurface></bldg:boundedBy>
+    </bldg:Building>
+  </cityObjectMember>
+</CityModel>
+XML
+"$CESIUM_TILER" build-citygml -i /tmp/pages_demo_citygml.gml -o "$OUT_DIR/citygml" --leaf-zoom 17
+
+cat > /tmp/pages_demo_ifc.ifc <<'STEP'
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');
+FILE_NAME('pavilion.ifc','2026-12-18T13:30:00',('cesium-tiler'),('cesium-gpuTiler'),'','','');
+FILE_SCHEMA(('IFC4'));
+ENDSEC;
+DATA;
+#1=IFCCARTESIANPOINT((0.,0.,0.));
+#2=IFCDIRECTION((0.,0.,1.));
+#3=IFCDIRECTION((1.,0.,0.));
+#4=IFCAXIS2PLACEMENT3D(#1,#2,#3);
+#5=IFCLOCALPLACEMENT($,#4);
+#10=IFCRECTANGLEPROFILEDEF(.AREA.,$,#4,14.,10.);
+#11=IFCEXTRUDEDAREASOLID(#10,#4,#2,0.4);
+#12=IFCSHAPEREPRESENTATION($,'Body','SweptSolid',(#11));
+#13=IFCPRODUCTDEFINITIONSHAPE($,$,(#12));
+#14=IFCSLAB('0FLR',$,'Ground Slab',$,$,#5,#13,$);
+#20=IFCCARTESIANPOINT((0.,-4.8,0.4));
+#21=IFCAXIS2PLACEMENT3D(#20,#2,#3);
+#22=IFCLOCALPLACEMENT(#5,#21);
+#23=IFCRECTANGLEPROFILEDEF(.AREA.,$,#4,14.,0.4);
+#24=IFCEXTRUDEDAREASOLID(#23,#4,#2,4.5);
+#25=IFCSHAPEREPRESENTATION($,'Body','SweptSolid',(#24));
+#26=IFCPRODUCTDEFINITIONSHAPE($,$,(#25));
+#27=IFCWALLSTANDARDCASE('0WL_S',$,'South Wall',$,$,#22,#26,$);
+#30=IFCCARTESIANPOINT((0.,4.8,0.4));
+#31=IFCAXIS2PLACEMENT3D(#30,#2,#3);
+#32=IFCLOCALPLACEMENT(#5,#31);
+#33=IFCWALLSTANDARDCASE('0WL_N',$,'North Wall',$,$,#32,#26,$);
+#60=IFCCARTESIANPOINT((0.,0.,4.9));
+#61=IFCAXIS2PLACEMENT3D(#60,#2,#3);
+#62=IFCLOCALPLACEMENT(#5,#61);
+#63=IFCRECTANGLEPROFILEDEF(.AREA.,$,#4,15.,11.);
+#64=IFCEXTRUDEDAREASOLID(#63,#4,#2,0.35);
+#65=IFCSHAPEREPRESENTATION($,'Body','SweptSolid',(#64));
+#66=IFCPRODUCTDEFINITIONSHAPE($,$,(#65));
+#67=IFCROOF('0ROOF',$,'Terracotta Roof',$,$,#62,#66,$);
+ENDSEC;
+END-ISO-10303-21;
+STEP
+"$CESIUM_TILER" build-ifc -i /tmp/pages_demo_ifc.ifc -o "$OUT_DIR/ifc" --origin "2.2960,48.8563,78.0" --leaf-zoom 17
 
 cp viewer/index.html demo/index.html
 echo "Demo ready: demo/index.html (serve demo/ with any static HTTP server)."
