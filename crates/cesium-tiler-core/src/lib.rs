@@ -56,11 +56,13 @@ pub mod quantized_mesh;
 pub mod rtin_cpu;
 pub mod splats;
 pub mod storage;
+pub mod temporal;
 pub mod terrain_glb;
 pub mod tiles3d;
 mod tiles3d_fast_io;
 pub mod tiling;
 pub mod vector_pyramid;
+pub mod voxels;
 pub mod vrt;
 pub mod watermask_vec;
 
@@ -89,12 +91,14 @@ pub mod prelude {
         export_sqlite_to_dir, repair_low_zoom_sqlite, DirectorySink, ExportConfig, ExportStats,
         OutputFormat, SqliteSink, SqliteTileReader, TileSink,
     };
+    pub use crate::temporal::{build_temporal_tileset, TemporalEpochInput, TemporalStats};
     pub use crate::terrain_glb::TerrainTileFormat;
     pub use crate::tiles3d::{build_3dtiles_pyramid, Tiles3dConfig, Tiles3dStats, VectorFieldMap};
     pub use crate::tiling::{GeoBounds, TileCoord};
     pub use crate::vector_pyramid::{
         build_vector_pyramid, VectorPyramidConfig, VectorPyramidStats, VectorTileFormat,
     };
+    pub use crate::voxels::{build_voxels_tileset, VoxelConfig, VoxelStats};
     pub use crate::vrt::{prepare_systematic_imagery_vrt, prepare_systematic_vrt, PreparedVrt};
     pub use crate::watermask_vec::SpatialWaterIndex;
 }

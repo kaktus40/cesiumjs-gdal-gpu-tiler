@@ -768,6 +768,39 @@ enum Commands {
         /// Path to a terrain .sqlite/.mbtiles archive
         path: PathBuf,
     },
+    /// Convert a multi-band GDAL raster (GeoTIFF / NetCDF / Zarr) into an OGC 3DTILES_content_voxels octree directory.
+    BuildVoxels {
+        /// Input multi-band GeoTIFF / NetCDF / Zarr file (bands = Z slices)
+        #[arg(short, long)]
+        input: PathBuf,
+        /// Output directory (tileset.json, subtrees/0.0.0.0.subtree, 0/0/0/0.glb)
+        #[arg(short, long, default_value = "./output/voxels")]
+        output: PathBuf,
+        /// Base WGS84 elevation in meters for slice z=0 (default: 0.0)
+        #[arg(long, default_value_t = 0.0)]
+        min_height: f64,
+        /// Top WGS84 elevation in meters for slice z=nz-1 (default: 500.0)
+        #[arg(long, default_value_t = 500.0)]
+        max_height: f64,
+        /// Horizontal voxel grid resolution per slice (2..=128, default: 32)
+        #[arg(long, default_value_t = 32)]
+        grid_xy: usize,
+        /// Property name inside EXT_structural_metadata (default: "value")
+        #[arg(long, default_value = "value")]
+        property_name: String,
+        /// Root geometric error in meters (default: 128.0)
+        #[arg(long, default_value_t = 128.0)]
+        geometric_error: f64,
+    },
+    /// Combine multiple dated OGC 3D Tiles 1.1 directories into one temporal root tileset.json.
+    BuildTemporal {
+        /// Dated 3D Tiles 1.1 inputs formatted as EPOCH=PATH (e.g. 2024-01-01=./epoch1)
+        #[arg(short, long, num_args = 1.., required = true)]
+        input: Vec<String>,
+        /// Output directory where the combined temporal tileset.json is written
+        #[arg(short, long, default_value = "./output/temporal")]
+        output: PathBuf,
+    },
     /// Show detected host hardware (CPU, RAM, wgpu GPUs, disk, geoids) and GDAL version.
     Info,
 }
@@ -1821,6 +1854,56 @@ fn main() -> Result<()> {
                     lvl.error_threshold
                 );
             }
+        }
+        Commands::BuildVoxels {
+            input,
+            output,
+            min_height,
+            max_height,
+            grid_xy,
+            property_name,
+            geometric_error,
+        } => {
+            let stats = cesium_tiler_core::build_voxels_tileset(&cesium_tiler_core::VoxelConfig {
+                input,
+                output: output.clone(),
+                min_height_m: min_height,
+                max_height_m: max_height,
+                grid_xy,
+                property_name,
+                geometric_error,
+            })?;
+            println!(
+                "Voxels 3DTILES_content_voxels complete: dims={}x{}x{} ({} voxels, [{:.3}, {:.3}], {} B GLB) -> '{}'",
+                stats.dimensions[0],
+                stats.dimensions[1],
+                stats.dimensions[2],
+                stats.voxel_count,
+                stats.min_value,
+                stats.max_value,
+                stats.glb_bytes,
+                output.display()
+            );
+        }
+        Commands::BuildTemporal { input, output } => {
+            let mut epochs = Vec::with_capacity(input.len());
+            for item in input {
+                let Some((epoch, path)) = item.split_once('=') else {
+                    anyhow::bail!(
+                        "Invalid --input '{item}'; expected EPOCH=PATH (e.g. 2024-01-01=./epoch1)"
+                    );
+                };
+                epochs.push(cesium_tiler_core::TemporalEpochInput {
+                    epoch: epoch.trim().to_string(),
+                    path: PathBuf::from(path.trim()),
+                });
+            }
+            let stats = cesium_tiler_core::build_temporal_tileset(&epochs, &output)?;
+            println!(
+                "Temporal 3D Tiles 1.1 complete: {} epoch(s) linked -> '{}'",
+                stats.epoch_count,
+                stats.output_tileset.display()
+            );
         }
     }
 

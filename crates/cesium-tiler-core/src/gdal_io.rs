@@ -475,6 +475,53 @@ pub struct DemMetadata {
 }
 
 impl DemMetadata {
+    /// Read every raster band of `path` resampled to `(dst_w, dst_h)` as `f32`,
+    /// returning `(bounds_4326, nodata_opt, bands)`.
+    pub(crate) fn read_multiband_f32(
+        path: &Path,
+        dst_w: usize,
+        dst_h: usize,
+    ) -> Result<(GeoBounds, Option<f64>, Vec<Vec<f32>>)> {
+        let meta = DemMetadata::open(path)?;
+        let ds = OwnedDataset::open_readonly(path)
+            .with_context(|| format!("Failed to open GDAL dataset '{}'", path.display()))?;
+        let nbands = unsafe { sys::GDALGetRasterCount(ds.0) };
+        if nbands <= 0 {
+            return Err(anyhow!("GDAL dataset '{}' has 0 bands", path.display()));
+        }
+        let src_w = meta.width as c_int;
+        let src_h = meta.height as c_int;
+        let mut bands = Vec::with_capacity(nbands as usize);
+        for b in 1..=nbands {
+            let band = unsafe { sys::GDALGetRasterBand(ds.0, b) };
+            if band.is_null() {
+                return Err(anyhow!("Missing raster band {b}"));
+            }
+            let mut buf = vec![0.0f32; dst_w * dst_h];
+            let err = unsafe {
+                sys::GDALRasterIO(
+                    band,
+                    sys::GDALRWFlag::GF_Read,
+                    0,
+                    0,
+                    src_w,
+                    src_h,
+                    buf.as_mut_ptr() as *mut std::ffi::c_void,
+                    dst_w as c_int,
+                    dst_h as c_int,
+                    sys::GDALDataType::GDT_Float32,
+                    0,
+                    0,
+                )
+            };
+            if err != sys::CPLErr::CE_None {
+                return Err(anyhow!("GDALRasterIO failed on band {b}"));
+            }
+            bands.push(buf);
+        }
+        Ok((meta.bounds_4326, meta.nodata, bands))
+    }
+
     /// Probe raster metadata from `path` using its embedded CRS (or defaulting to `EPSG:4326`).
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_with_srs(path, None)

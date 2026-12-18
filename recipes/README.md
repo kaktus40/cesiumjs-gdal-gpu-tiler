@@ -72,6 +72,8 @@ All core binaries (`cesium-tiler`, `cesium-export`, `cesium-viewer`) work standa
 - [`compare_splats_spz_only.sh`](compare_splats_spz_only.sh): Zero-download side-by-side comparison generating a 2,000-Gaussian `.ply` scene and running `cesium-tiler build-splats` with vs without `--spz-only`, reporting archive size, tile count, and payload bytes.
 - [`compare_terrain_3dtiles.sh`](compare_terrain_3dtiles.sh): Zero-download side-by-side comparison generating a 256×256 synthetic DEM and building `quantized-mesh-1.0` vs unified OGC 3D Tiles 1.1 (`--terrain-format 3dtiles`), reporting archive format, file size, tile count, and payload bytes.
 - [`compare_implicit_tiling.sh`](compare_implicit_tiling.sh): Zero-download side-by-side comparison building explicit `tileset.json` vs OGC 3D Tiles 1.1 `implicitTiling` (`--implicit-tiling`, `subtrees/0.0.0.subtree`), reporting `tileset.json` size, `.subtree` size, and `.glb` count.
+- [`build_voxels_demo.sh`](build_voxels_demo.sh): Zero-download `3DTILES_content_voxels` demo generating an 8-band 3D atmospheric plume GeoTIFF and exporting an octree voxel tileset (`tileset.json`, `.subtree`, `.glb`).
+- [`build_temporal_demo.sh`](build_temporal_demo.sh): Zero-download multi-date 3D Tiles 1.1 demo building `2024-01-01` and `2026-01-01` terrain epochs and linking them with `cesium-tiler build-temporal`.
 
 ## Required IGN Layers for Administrative/Cadastre Styling + Combined Geocoder
 
