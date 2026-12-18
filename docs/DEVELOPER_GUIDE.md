@@ -379,6 +379,7 @@ What is a **photogrammetric mesh**, and how will [`mesh/`](../crates/cesium-tile
 - **Why 3D Tiles 1.1 terrain ([`terrain_glb.rs`](../crates/cesium-tiler-core/src/terrain_glb.rs))?** Legacy `quantized-mesh-1.0` uses a separate TMS `.terrain` + `layer.json` stack, whereas 3D Tiles 1.1 unifies terrain into the same glTF 2.0 `.glb` + `tileset.json` model as buildings, LiDAR, and splats. `encode_terrain_glb()` reuses the exact GPU/CPU RTIN `ExtractedTileMesh`, projects vertices into each tile's local ENU glTF Y-up frame (`[east, up, -north]`) with normalized `u16` positions + `node.translation/scale`, emits `TEXCOORD_0` and decoded `NORMAL` vectors, and writes per-tile `ENU -> ECEF` `transform` matrices in `tileset.json`.
 - **Why `implicitTiling` ([`implicit_tiling.rs`](../crates/cesium-tiler-core/src/implicit_tiling.rs))?** On national or regional pyramids, an explicit `tileset.json` must list every tile's `boundingVolume`, `transform`, and `content.uri`, growing to tens or hundreds of megabytes of JSON that clients must download and parse up front. OGC 3D Tiles 1.1 `implicitTiling` keeps `tileset.json` under 1 KiB by deriving child bounds mathematically from a quadtree root (`common_quadtree_ancestor()`) and encoding tile/content existence as **2-bit-per-node Morton-ordered bitstreams** inside a compact binary `subtrees/0.0.0.subtree` (`subt` v1 header, 8-byte aligned JSON + binary chunks). Supported across `build --terrain-format 3dtiles`, `build-pointcloud`, and `build-splats` via `--implicit-tiling`.
 - **Strict `cesium-native` validation ([`validate.rs`](../script/audit_archives/src/validate.rs)):** Unreal Engine and Unity (`cesium-native`) enforce stricter glTF/3D Tiles invariants than browser CesiumJS. `audit-archives --strict-native` verifies `tileset.json`, `implicitTiling` `.subtree` headers, `bufferView`/`accessor` bounds, `EXT_mesh_features` ↔ `EXT_structural_metadata` consistency, `boundingVolume` containment, and `quantized-mesh-1.0` binary integrity.
+- **GPU Instancing, CityGML & IFC ([`instancing.rs`](../crates/cesium-tiler-core/src/instancing.rs), [`citygml.rs`](../crates/cesium-tiler-core/src/citygml.rs), [`ifc/`](../crates/cesium-tiler-core/src/ifc/mod.rs), `semantic_glb.rs`):** `build-instances` shares a single prototype mesh per tile using `EXT_mesh_gpu_instancing` (`TRANSLATION`, `ROTATION`, `SCALE`) + `EXT_instance_features` with optional DEM draping; `build-citygml` parses CityGML XML (`roxmltree`) with GDAL SRS reprojection and emits semantic surfaces; `build-ifc` tokenizes ISO-10303-21 STEP files in pure Rust (`ifc/step.rs`), resolves hierarchical `IFCLOCALPLACEMENT` chains, and shares `semantic_glb.rs` for `EXT_mesh_features` + `EXT_structural_metadata` `.glb` packing. KTX2 texture encoding (`imagery/ktx2.rs`) supports explicit `UASTC` / `ETC1S`, mipmap toggling, `--zcmp`, and automatic multiple-of-4 dimension alignment for WebGL `glCompressedTexImage2D`.
 
 ---
 
@@ -462,9 +463,16 @@ cesiumjs-gdal-gpu-tiler/
     │   │   │   └── tests.rs           # Unit tests (earcut, quantization, meshopt, WebP/KTX2)
     │   │   ├── imagery/               # Streaming WebP/JPEG/PNG orthoimagery & roof texture encoders
     │   │   │   ├── mod.rs             # Mosaic indexing, reader pool, pyramid loop
-    │   │   │   ├── codec.rs           # DrapeTextureFormat (JPEG/WebP/KTX2) + GDAL/libwebp encoders
+    │   │   │   ├── codec.rs           # GDAL / libwebp encoders & sub-tile decoders
+    │   │   │   ├── ktx2.rs            # DrapeTextureFormat, Ktx2Options (UASTC/ETC1S, mipmaps, mult-of-4)
     │   │   │   ├── reader.rs          # MultiZoneDirectReader LRU cache
     │   │   │   └── sink.rs            # MBTiles 1.3 ROWID / Dir writer
+    │   │   ├── semantic_glb.rs        # Shared EXT_mesh_features + EXT_structural_metadata GLB builder
+    │   │   ├── instancing.rs          # EXT_mesh_gpu_instancing + EXT_instance_features (build-instances)
+    │   │   ├── citygml.rs             # CityGML 2.0/3.0 LoD2/LoD3 parser + SRS reprojection (build-citygml)
+    │   │   ├── ifc/                   # Pure-Rust ISO-10303-21 STEP BIM ingestion (build-ifc)
+    │   │   │   ├── mod.rs             # Placement resolver, SweptSolid/Brep triangulator, 3D Tiles emitter
+    │   │   │   └── step.rs            # STEP lexical tokenizer & Mat4 helpers
     │   │   ├── nvjpeg2k.rs            # Optional runtime dlopen NVIDIA nvJPEG2000 GPU decoder
     │   │   ├── pointcloud.rs          # .las/.laz/.copc.laz/.e57 -> OGC 3D Tiles 1.1 (.glb POINTS + meshopt)
     │   │   ├── splats/                # 3D Gaussian Splatting (.ply/.splat/.spz -> KHR_gaussian_splatting)

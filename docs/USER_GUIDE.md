@@ -436,8 +436,20 @@ cesium-tiler build-mesh \
 | Option | Default | Trade-off |
 | --- | --- | --- |
 | `--qem-ratio` / `--no-qem` | `0.5` | Multi-LOD `REPLACE` adds ~7% size for smooth coarse-to-fine streaming; `--no-qem` emits leaves only |
-| `--atlas-format` | `jpeg` | `webp` is typically ~25–30% smaller on smooth photogrammetry; `jpeg` is faster on high-frequency noise; `ktx2` reduces GPU VRAM |
+| `--atlas-format` | `jpeg` | `webp` is typically ~25–30% smaller on smooth photogrammetry; `jpeg` is faster on high-frequency noise; `ktx2` reduces GPU VRAM (`--ktx2-mode uastc\|etc1s`, `--ktx2-zcmp <1..=22>`, `--no-ktx2-mipmaps`) |
 | `--compression` | `quantize` | `meshopt` adds vertex/index compression over `KHR_mesh_quantization` |
+
+### 5.4c-bis GPU Instancing (`build-instances`), CityGML (`build-citygml`), and IFC (`build-ifc`)
+```bash
+# 1) GPU-instanced trees/lamps draped onto a DEM (EXT_mesh_gpu_instancing)
+cesium-tiler build-instances -i ./trees.geojson -o ./output/instances --preset tree --dem ./dem.tif
+
+# 2) CityGML 2.0/3.0 LoD2/LoD3 semantic buildings (auto srsName or explicit --source-srs)
+cesium-tiler build-citygml -i ./buildings.gml -o ./output/citygml --source-srs EPSG:25832
+
+# 3) Pure-Rust ISO-10303-21 STEP (.ifc) BIM pavilion -> semantic 3D Tiles 1.1
+cesium-tiler build-ifc -i ./model.ifc -o ./output/ifc --origin 2.2901,48.8581,35.0
+```
 
 ### 5.4d Air-Gapped Multi-Engine Kit (`recipes/air_gapped_kit.sh`)
 Generates a complete Zero-ion bundle (Terrain `quantized-mesh-1.0`, Orthoimagery TMS/PMTiles, Draped 3D Buildings with BAN addresses in France, Textured Mesh, Point Cloud, Gaussian Splats, and Offline Geocoder) for any `--bbox W,S,E,N` (with optional `--fetch` from IGN Geoplateforme and automatic synthetic fallback), consumable by CesiumJS, Cesium for Unity, and Cesium for Unreal:
