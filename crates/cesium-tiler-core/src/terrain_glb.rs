@@ -313,6 +313,8 @@ pub fn encode_terrain_glb_with_options(
 
     let gltf = json!({
         "asset": { "version": "2.0", "generator": "cesium-tiler build-terrain" },
+        "extensionsUsed": ["KHR_mesh_quantization"],
+        "extensionsRequired": ["KHR_mesh_quantization"],
         "scene": 0,
         "scenes": [{ "nodes": [0] }],
         "nodes": nodes,
@@ -497,6 +499,8 @@ mod tests {
         assert_eq!(&glb[..4], b"glTF");
         let jlen = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         let doc: Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
+        assert_eq!(doc["extensionsUsed"], json!(["KHR_mesh_quantization"]));
+        assert_eq!(doc["extensionsRequired"], json!(["KHR_mesh_quantization"]));
         assert!(doc["meshes"][0]["primitives"][0]["attributes"]["NORMAL"].is_u64());
         assert!(doc["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"].is_u64());
 

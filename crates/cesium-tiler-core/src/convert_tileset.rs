@@ -8,6 +8,8 @@
 use crate::implicit_tiling::{level_bit_offset, morton2d, morton3d, ImplicitScheme};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 /// Options for [`convert_implicit_to_explicit`].
@@ -127,10 +129,40 @@ fn read_subtree(path: &Path) -> Result<ParsedSubtree> {
 }
 
 fn expand_template(tpl: &str, level: u32, x: u32, y: u32, z: u32) -> String {
-    tpl.replace("{level}", &level.to_string())
-        .replace("{x}", &x.to_string())
-        .replace("{y}", &y.to_string())
-        .replace("{z}", &z.to_string())
+    let mut out = String::with_capacity(tpl.len() + 16);
+    let mut rest = tpl;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        if let Some(close) = after.find('}') {
+            let key = &after[..close];
+            match key {
+                "level" => {
+                    let _ = write!(out, "{level}");
+                }
+                "x" => {
+                    let _ = write!(out, "{x}");
+                }
+                "y" => {
+                    let _ = write!(out, "{y}");
+                }
+                "z" => {
+                    let _ = write!(out, "{z}");
+                }
+                other => {
+                    out.push('{');
+                    out.push_str(other);
+                    out.push('}');
+                }
+            }
+            rest = &after[close + 1..];
+        } else {
+            out.push_str(&rest[open..]);
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn subdivide_bv(
@@ -281,6 +313,7 @@ pub fn convert_implicit_to_explicit(cfg: &ConvertTilesetConfig) -> Result<Conver
         root_ge: f64,
         refine: &'a str,
         copy_assets: bool,
+        created_dirs: HashSet<PathBuf>,
         node_count: usize,
         content_tiles: usize,
     }
@@ -329,7 +362,9 @@ pub fn convert_implicit_to_explicit(cfg: &ConvertTilesetConfig) -> Result<Conver
                 if ctx.copy_assets {
                     let dst_file = ctx.out_dir.join(&rel_uri);
                     if let Some(p) = dst_file.parent() {
-                        std::fs::create_dir_all(p)?;
+                        if ctx.created_dirs.insert(p.to_path_buf()) {
+                            std::fs::create_dir_all(p)?;
+                        }
                     }
                     std::fs::copy(&src_file, &dst_file)?;
                 }
@@ -420,6 +455,7 @@ pub fn convert_implicit_to_explicit(cfg: &ConvertTilesetConfig) -> Result<Conver
         root_ge,
         refine,
         copy_assets: cfg.copy_assets,
+        created_dirs: HashSet::new(),
         node_count: 0,
         content_tiles: 0,
     };
