@@ -52,6 +52,10 @@ pub fn encode_mesh_glb_with_texture(
         bail!("Cannot encode empty mesh GLB");
     }
 
+    if compression == MeshCompression::Draco {
+        return encode_mesh_glb_draco(mesh, texture);
+    }
+
     let quantize = compression != MeshCompression::None;
     let use_meshopt = compression == MeshCompression::Meshopt;
 
@@ -607,11 +611,15 @@ pub fn encode_mesh_glb_with_texture(
     }
 
     // Pad bin to 4.
+    pack_glb_from_json_and_bin(&json_val, bin)
+}
+
+fn pack_glb_from_json_and_bin(json_val: &serde_json::Value, mut bin: Vec<u8>) -> Result<Vec<u8>> {
     while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
 
-    let mut json_bytes = serde_json::to_vec(&json_val)?;
+    let mut json_bytes = serde_json::to_vec(json_val)?;
     while !json_bytes.len().is_multiple_of(4) {
         json_bytes.push(b' ');
     }
@@ -629,4 +637,200 @@ pub fn encode_mesh_glb_with_texture(
     glb.extend_from_slice(&bin);
 
     Ok(glb)
+}
+
+fn encode_mesh_glb_draco(mesh: &ObjMesh, texture: Option<&EmbeddedTexture>) -> Result<Vec<u8>> {
+    use crate::draco_codec::{encode_draco_mesh, DracoOptions};
+
+    let n = mesh.vertices.len();
+    let mut positions: Vec<[f32; 3]> = Vec::with_capacity(n);
+    let mut pmin = [f32::INFINITY; 3];
+    let mut pmax = [f32::NEG_INFINITY; 3];
+    for v in &mesh.vertices {
+        let p = [v.x, v.y, v.z];
+        for k in 0..3 {
+            pmin[k] = pmin[k].min(p[k]);
+            pmax[k] = pmax[k].max(p[k]);
+        }
+        positions.push(p);
+    }
+
+    let mut normals: Vec<[f32; 3]> = if mesh.normals.len() == n {
+        mesh.normals.iter().map(|nm| [nm.x, nm.y, nm.z]).collect()
+    } else {
+        let mut acc = vec![[0.0f32; 3]; n];
+        for tri in &mesh.triangles {
+            let (i0, i1, i2) = (tri.v[0] as usize, tri.v[1] as usize, tri.v[2] as usize);
+            if i0 >= n || i1 >= n || i2 >= n {
+                continue;
+            }
+            let (a, b, c) = (positions[i0], positions[i1], positions[i2]);
+            let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let nx = e1[1] * e2[2] - e1[2] * e2[1];
+            let ny = e1[2] * e2[0] - e1[0] * e2[2];
+            let nz = e1[0] * e2[1] - e1[1] * e2[0];
+            for i in [i0, i1, i2] {
+                acc[i][0] += nx;
+                acc[i][1] += ny;
+                acc[i][2] += nz;
+            }
+        }
+        for nm in &mut acc {
+            let l = (nm[0] * nm[0] + nm[1] * nm[1] + nm[2] * nm[2]).sqrt();
+            if l > 1e-12 {
+                nm[0] /= l;
+                nm[1] /= l;
+                nm[2] /= l;
+            } else {
+                *nm = [0.0, 1.0, 0.0];
+            }
+        }
+        acc
+    };
+    let _ = &mut normals;
+
+    let has_uvs = !mesh.uvs.is_empty()
+        && mesh
+            .triangles
+            .iter()
+            .any(|t| t.vt[0] >= 0 || t.vt[1] >= 0 || t.vt[2] >= 0);
+    let vertex_uvs = if has_uvs {
+        let mut uvs = vec![[0.0f32; 2]; n];
+        let mut filled = vec![false; n];
+        for tri in &mesh.triangles {
+            for k in 0..3 {
+                let vi = tri.v[k] as usize;
+                let vti = tri.vt[k];
+                if vi < n && !filled[vi] && vti >= 0 && (vti as usize) < mesh.uvs.len() {
+                    let u = mesh.uvs[vti as usize];
+                    uvs[vi] = [u.u, u.v];
+                    filled[vi] = true;
+                }
+            }
+        }
+        Some(uvs)
+    } else {
+        None
+    };
+
+    let mut indices: Vec<u32> = Vec::with_capacity(mesh.triangles.len() * 3);
+    for tri in &mesh.triangles {
+        indices.push(tri.v[0] as u32);
+        indices.push(tri.v[1] as u32);
+        indices.push(tri.v[2] as u32);
+    }
+
+    let enc = encode_draco_mesh(
+        &positions,
+        Some(&normals),
+        vertex_uvs.as_deref(),
+        &indices,
+        DracoOptions::default(),
+    )?;
+
+    let mut bin = Vec::with_capacity(enc.drc_bytes.len() + 64);
+    bin.extend_from_slice(&enc.drc_bytes);
+    let drc_len = enc.drc_bytes.len();
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+
+    let mut views = vec![json!({ "buffer": 0, "byteOffset": 0, "byteLength": drc_len })];
+    let mut img_vi: Option<usize> = None;
+    if let Some(tex) = texture {
+        let off = bin.len();
+        bin.extend_from_slice(&tex.bytes);
+        img_vi = Some(views.len());
+        views.push(json!({ "buffer": 0, "byteOffset": off, "byteLength": tex.bytes.len() }));
+    }
+
+    let mut accessors = vec![
+        json!({ "componentType": 5126, "count": n, "type": "VEC3", "min": pmin, "max": pmax }),
+        json!({ "componentType": 5126, "count": n, "type": "VEC3" }),
+    ];
+    let mut prim_attrs = json!({ "POSITION": 0, "NORMAL": 1 });
+    let mut draco_attrs = json!({ "POSITION": enc.position_id });
+    if let Some(nid) = enc.normal_id {
+        draco_attrs["NORMAL"] = json!(nid);
+    }
+    if has_uvs {
+        let uv_acc = accessors.len();
+        accessors.push(json!({ "componentType": 5126, "count": n, "type": "VEC2" }));
+        prim_attrs["TEXCOORD_0"] = json!(uv_acc);
+        if let Some(tid) = enc.texcoord_id {
+            draco_attrs["TEXCOORD_0"] = json!(tid);
+        }
+    }
+    let idx_acc = accessors.len();
+    let idx_comp = if n <= 65_535 { 5123 } else { 5125 };
+    accessors.push(json!({ "componentType": idx_comp, "count": indices.len(), "type": "SCALAR" }));
+
+    let primitive = json!({
+        "attributes": prim_attrs,
+        "indices": idx_acc,
+        "mode": 4,
+        "material": 0,
+        "extensions": {
+            "KHR_draco_mesh_compression": {
+                "bufferView": 0,
+                "attributes": draco_attrs
+            }
+        }
+    });
+
+    let mut pbr = json!({
+        "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+        "metallicFactor": 0.1,
+        "roughnessFactor": 0.8
+    });
+    if texture.is_some() {
+        pbr["baseColorTexture"] = json!({ "index": 0 });
+    }
+    let mut extensions_used = vec!["KHR_draco_mesh_compression"];
+    let mut extensions_required = vec!["KHR_draco_mesh_compression"];
+    if let Some(tex) = texture {
+        match tex.format {
+            DrapeTextureFormat::Jpeg => {}
+            DrapeTextureFormat::Webp => {
+                extensions_used.push("EXT_texture_webp");
+                extensions_required.push("EXT_texture_webp");
+            }
+            DrapeTextureFormat::Ktx2 => {
+                extensions_used.push("KHR_texture_basisu");
+                extensions_required.push("KHR_texture_basisu");
+            }
+        }
+    }
+
+    let mut json_val = json!({
+        "asset": { "version": "2.0", "generator": "cesium-tiler build-mesh" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": [primitive] }],
+        "materials": [{ "pbrMetallicRoughness": pbr, "doubleSided": false }],
+        "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": views,
+        "accessors": accessors,
+        "extensionsUsed": extensions_used,
+        "extensionsRequired": extensions_required
+    });
+    if let (Some(tex), Some(ivi)) = (texture, img_vi) {
+        json_val["images"] = json!([{ "bufferView": ivi, "mimeType": tex.format.mime_type() }]);
+        json_val["samplers"] =
+            json!([{ "magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071 }]);
+        let tex_obj = match tex.format {
+            DrapeTextureFormat::Jpeg => json!({ "sampler": 0, "source": 0 }),
+            DrapeTextureFormat::Webp => {
+                json!({ "sampler": 0, "extensions": { "EXT_texture_webp": { "source": 0 } } })
+            }
+            DrapeTextureFormat::Ktx2 => {
+                json!({ "sampler": 0, "extensions": { "KHR_texture_basisu": { "source": 0 } } })
+            }
+        };
+        json_val["textures"] = json!([tex_obj]);
+    }
+
+    pack_glb_from_json_and_bin(&json_val, bin)
 }

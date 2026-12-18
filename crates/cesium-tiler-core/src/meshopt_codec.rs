@@ -14,6 +14,8 @@ pub enum MeshCompression {
     Quantize,
     /// `KHR_mesh_quantization` + `EXT_meshopt_compression` (`ATTRIBUTES` v0 / `TRIANGLES` v1).
     Meshopt,
+    /// `KHR_draco_mesh_compression` pure-Rust Draco geometry compression (requires `--features draco`).
+    Draco,
 }
 
 /// One-time initializer configuring `meshopt`'s thread-global index codec version to v1.

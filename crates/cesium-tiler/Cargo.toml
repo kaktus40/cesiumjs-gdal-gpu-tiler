@@ -12,6 +12,7 @@ categories = ["command-line-utilities", "science::geo"]
 [features]
 default = ["libdeflate"]
 libdeflate = ["cesium-tiler-core/libdeflate"]
+draco = ["cesium-tiler-core/draco"]
 
 [dependencies]
 anyhow.workspace = true

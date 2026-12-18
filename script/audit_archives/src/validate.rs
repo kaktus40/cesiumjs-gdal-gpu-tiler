@@ -506,9 +506,10 @@ pub fn validate_glb_bytes(
         .and_then(Value::as_array)
         .unwrap_or(&empty_arr);
     for (idx, bv) in bvs.iter().enumerate() {
+        let buf_idx = bv.get("buffer").and_then(Value::as_u64).unwrap_or(0);
         let byte_off = bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
         let byte_len = bv.get("byteLength").and_then(Value::as_u64).unwrap_or(0) as usize;
-        if byte_off.saturating_add(byte_len) > bin.len() {
+        if buf_idx == 0 && byte_off.saturating_add(byte_len) > bin.len() {
             findings.push(ValidationFinding {
                 severity: Severity::Error,
                 location: loc.to_string(),

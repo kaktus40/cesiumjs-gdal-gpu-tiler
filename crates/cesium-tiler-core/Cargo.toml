@@ -13,12 +13,14 @@ categories = ["science::geo", "graphics"]
 default = ["libdeflate"]
 libdeflate = ["cesium-osm/libdeflate"]
 flate2-fallback = ["cesium-osm/flate2-fallback"]
+draco = ["dep:draco-core"]
 
 [dependencies]
 cesium-osm = { version = "0.6.0", path = "../cesium-osm", default-features = false }
 anyhow.workspace = true
 arrow.workspace = true
 bytemuck.workspace = true
+draco-core = { workspace = true, optional = true }
 e57 = "0.11"
 flate2.workspace = true
 flatgeobuf.workspace = true

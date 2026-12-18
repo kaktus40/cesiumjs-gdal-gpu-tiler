@@ -139,6 +139,8 @@ enum CliMeshCompression {
     Quantize,
     /// KHR_mesh_quantization + EXT_meshopt_compression (ATTRIBUTES v0 / TRIANGLES v1)
     Meshopt,
+    /// KHR_draco_mesh_compression (pure-Rust draco-core, requires `--features draco`)
+    Draco,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -231,6 +233,7 @@ fn resolve_mesh_compression(
         Some(CliMeshCompression::None) => cesium_tiler_core::MeshCompression::None,
         Some(CliMeshCompression::Quantize) => cesium_tiler_core::MeshCompression::Quantize,
         Some(CliMeshCompression::Meshopt) => cesium_tiler_core::MeshCompression::Meshopt,
+        Some(CliMeshCompression::Draco) => cesium_tiler_core::MeshCompression::Draco,
         None if meshopt => cesium_tiler_core::MeshCompression::Meshopt,
         None if no_quantize => cesium_tiler_core::MeshCompression::None,
         None => cesium_tiler_core::MeshCompression::Quantize,
@@ -1339,6 +1342,7 @@ fn main() -> Result<()> {
                 CliMeshCompression::None => cesium_tiler_core::MeshCompression::None,
                 CliMeshCompression::Quantize => cesium_tiler_core::MeshCompression::Quantize,
                 CliMeshCompression::Meshopt => cesium_tiler_core::MeshCompression::Meshopt,
+                CliMeshCompression::Draco => cesium_tiler_core::MeshCompression::Draco,
             };
             let eff_atlas_format = match atlas_format {
                 CliDrapeFormat::Jpeg => cesium_tiler_core::DrapeTextureFormat::Jpeg,

@@ -24,6 +24,7 @@ arrow = { version = "60", default-features = false }
 bytemuck = { version = "1.25", features = ["derive"] }
 clap = { version = "4.6", features = ["derive"] }
 ctrlc = "3.5"
+draco-core = "2.6"
 env_logger = "0.11"
 flate2 = "1.1"
 flatgeobuf = { version = "7", default-features = false }

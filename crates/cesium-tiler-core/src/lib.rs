@@ -35,6 +35,7 @@
 pub mod checkpoint;
 pub mod citygml;
 pub mod combine;
+pub mod draco_codec;
 pub mod ellipsoid;
 pub mod flatten_poly;
 pub mod gdal_io;

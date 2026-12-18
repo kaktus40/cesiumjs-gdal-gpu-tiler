@@ -526,6 +526,7 @@ dependencies = [
  "arrow",
  "bytemuck",
  "cesium-osm",
+ "draco-core",
  "e57",
  "flate2",
  "flatgeobuf",
@@ -770,6 +771,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
+]
+
+[[package]]
+name = "draco-core"
+version = "2.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9e72b31bd28988cf679d8327143002dfa27d8884877fd5779a20a4b59dddbf7"
+dependencies = [
+ "bytemuck",
 ]
 
 [[package]]
