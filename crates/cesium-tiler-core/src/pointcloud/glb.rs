@@ -453,9 +453,10 @@ fn finalize_pointcloud_glb(
     let mut table_props = Map::new();
 
     if has_meta {
-        let mut push_col = |name: &str, comp_type: &str, bytes: &[u8]| {
+        let mut push_col = |name: &str, comp_type: &str, write_fn: &dyn Fn(&mut Vec<u8>)| {
             let off = bin.len();
-            bin.extend_from_slice(bytes);
+            write_fn(&mut bin);
+            let byte_len = bin.len() - off;
             while !bin.len().is_multiple_of(4) {
                 bin.push(0);
             }
@@ -463,7 +464,7 @@ fn finalize_pointcloud_glb(
             buffer_views.push(json!({
                 "buffer": 0,
                 "byteOffset": off,
-                "byteLength": bytes.len()
+                "byteLength": byte_len
             }));
             schema_props.insert(
                 name.into(),
@@ -473,41 +474,45 @@ fn finalize_pointcloud_glb(
         };
 
         if attr_sel.classification {
-            let col: Vec<u8> = pairs.iter().map(|r| r.classification).collect();
-            push_col("classification", "UINT8", &col);
+            push_col("classification", "UINT8", &|b| {
+                b.extend(pairs.iter().map(|r| r.classification));
+            });
         }
         if attr_sel.intensity {
-            let mut col = Vec::with_capacity(pairs.len() * 2);
-            for r in pairs {
-                col.extend_from_slice(&r.intensity.to_le_bytes());
-            }
-            push_col("intensity", "UINT16", &col);
+            push_col("intensity", "UINT16", &|b| {
+                for r in pairs {
+                    b.extend_from_slice(&r.intensity.to_le_bytes());
+                }
+            });
         }
         if attr_sel.return_number {
-            let col: Vec<u8> = pairs.iter().map(|r| r.return_number).collect();
-            push_col("return_number", "UINT8", &col);
+            push_col("return_number", "UINT8", &|b| {
+                b.extend(pairs.iter().map(|r| r.return_number));
+            });
         }
         if attr_sel.number_of_returns {
-            let col: Vec<u8> = pairs.iter().map(|r| r.number_of_returns).collect();
-            push_col("number_of_returns", "UINT8", &col);
+            push_col("number_of_returns", "UINT8", &|b| {
+                b.extend(pairs.iter().map(|r| r.number_of_returns));
+            });
         }
         if attr_sel.point_source_id {
-            let mut col = Vec::with_capacity(pairs.len() * 2);
-            for r in pairs {
-                col.extend_from_slice(&r.point_source_id.to_le_bytes());
-            }
-            push_col("point_source_id", "UINT16", &col);
+            push_col("point_source_id", "UINT16", &|b| {
+                for r in pairs {
+                    b.extend_from_slice(&r.point_source_id.to_le_bytes());
+                }
+            });
         }
         if attr_sel.user_data {
-            let col: Vec<u8> = pairs.iter().map(|r| r.user_data).collect();
-            push_col("user_data", "UINT8", &col);
+            push_col("user_data", "UINT8", &|b| {
+                b.extend(pairs.iter().map(|r| r.user_data));
+            });
         }
         if attr_sel.gps_time {
-            let mut col = Vec::with_capacity(pairs.len() * 8);
-            for r in pairs {
-                col.extend_from_slice(&r.gps_time_bits.to_le_bytes());
-            }
-            push_col("gps_time", "FLOAT64", &col);
+            push_col("gps_time", "FLOAT64", &|b| {
+                for r in pairs {
+                    b.extend_from_slice(&r.gps_time_bits.to_le_bytes());
+                }
+            });
         }
     }
 

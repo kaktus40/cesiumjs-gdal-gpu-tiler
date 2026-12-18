@@ -286,6 +286,16 @@ cargo run --release --features draco --bin cesium-tiler -- build-mesh \
 # 4. Ingest a specific layer from a multi-layer GeoPackage (.gpkg)
 cesium-tiler build3dtiles \
   -i ./city.gpkg --layer buildings -o ./output/buildings_3dtiles --format dir
+
+# 5. Draco point-cloud compression + full LAS attribute retention (v0.8.0)
+cargo run --release --features draco --bin cesium-tiler -- build-pointcloud \
+  -i ./scan.laz -o ./output/pc_draco --format dir \
+  --compression draco --draco-precision-meters 0.005 --extra-attributes
+
+# 6. Guard SPZ 24-bit fixed-point precision + zero-config static serving (v0.8.0)
+cesium-tiler build-splats \
+  -i ./scene.spz -o ./output/splats_precise --format dir --max-tile-span-m 250 --spz-only
+cesium-export -i ./output/terrain.sqlite -o ./output/static_terrain --web-config --serve --port 8085
 ```
 
 > **Try it:** Run [`recipes/build_combine_demo.sh`](../recipes/build_combine_demo.sh), [`recipes/build_convert_tileset_demo.sh`](../recipes/build_convert_tileset_demo.sh), [`recipes/build_gpkg_demo.sh`](../recipes/build_gpkg_demo.sh), and [`recipes/comparisons/compare_mesh_draco.sh`](../recipes/comparisons/compare_mesh_draco.sh).
