@@ -34,6 +34,7 @@
 
 pub mod checkpoint;
 pub mod citygml;
+pub mod combine;
 pub mod ellipsoid;
 pub mod flatten_poly;
 pub mod gdal_io;
@@ -75,6 +76,10 @@ pub mod watermask_vec;
 pub mod prelude {
     pub use crate::citygml::{
         build_citygml_tileset, CityGmlBuilding, CityGmlConfig, CityGmlStats, SurfaceKind,
+    };
+    pub use crate::combine::{
+        combine_tilesets, parse_combine_spec, ChildPlacement, CombineRefine, CombineStats,
+        CombineTilesetInput,
     };
     pub use crate::gdal_io::{
         create_synthetic_dem_geotiff, gdal_version_summary, VerticalDatumMode,

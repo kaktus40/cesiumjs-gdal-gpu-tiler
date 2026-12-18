@@ -854,6 +854,21 @@ enum Commands {
         #[arg(short, long, default_value = "./output/temporal")]
         output: PathBuf,
     },
+    /// Compose multiple heterogeneous 3D Tiles 1.1 tilesets into one master tileset.json.
+    CombineTilesets {
+        /// Child tileset specs: `[NAME=]PATH[@lon,lat,height[,yaw,pitch,roll[,scale]]]`
+        #[arg(short, long, num_args = 1.., required = true)]
+        input: Vec<String>,
+        /// Output directory where the master tileset.json (and optional copied assets) is written
+        #[arg(short, long, default_value = "./output/combined")]
+        output: PathBuf,
+        /// Refinement strategy on root and child nodes (add or replace)
+        #[arg(long, value_enum, default_value_t = CliSplatRefine::Add)]
+        refine: CliSplatRefine,
+        /// Copy child tileset directories into output/subtiles/ for self-contained deployment
+        #[arg(long)]
+        copy_assets: bool,
+    },
     /// Convert GeoJSON Point/MultiPoint features into an EXT_mesh_gpu_instancing 3D Tiles 1.1 directory.
     BuildInstances {
         /// Input GeoJSON point file
@@ -2028,6 +2043,32 @@ fn main() -> Result<()> {
             println!(
                 "Temporal 3D Tiles 1.1 complete: {} epoch(s) linked -> '{}'",
                 stats.epoch_count,
+                stats.output_tileset.display()
+            );
+        }
+        Commands::CombineTilesets {
+            input,
+            output,
+            refine,
+            copy_assets,
+        } => {
+            let mut specs = Vec::with_capacity(input.len());
+            for (idx, item) in input.iter().enumerate() {
+                specs.push(cesium_tiler_core::combine::parse_combine_spec(item, idx)?);
+            }
+            let ref_mode = match refine {
+                CliSplatRefine::Add => cesium_tiler_core::combine::CombineRefine::Add,
+                CliSplatRefine::Replace => cesium_tiler_core::combine::CombineRefine::Replace,
+            };
+            let stats = cesium_tiler_core::combine::combine_tilesets(
+                &specs,
+                &output,
+                ref_mode,
+                copy_assets,
+            )?;
+            println!(
+                "Combined 3D Tiles 1.1 complete: {} tileset(s) -> '{}'",
+                stats.tileset_count,
                 stats.output_tileset.display()
             );
         }
