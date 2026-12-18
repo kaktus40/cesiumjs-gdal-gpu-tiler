@@ -101,6 +101,40 @@
       </div>
     </div>
 
+    <details id="georefBox" style="margin-top:8px; border-top:1px solid #334155; padding-top:6px;">
+      <summary style="cursor:pointer; font-size:12px; color:#93c5fd; font-weight:600;">Georeference Assistant (CLI / TOML)</summary>
+      <div class="row" style="margin-top:6px;">
+        <select id="grCmd" title="Target cesium-tiler command">
+          <option value="build-mesh">build-mesh</option>
+          <option value="build-ifc">build-ifc</option>
+          <option value="build-splats">build-splats</option>
+          <option value="build-pointcloud">build-pointcloud</option>
+          <option value="combine-tilesets">combine-tilesets</option>
+        </select>
+        <button id="grPickBtn" title="Click on terrain to place model">Pick on Terrain</button>
+        <label style="cursor:pointer; background:#1e293b; border:1px solid #475569; border-radius:4px; padding:4px 7px; font-size:11px;">
+          Preview .glb
+          <input id="grFile" type="file" accept=".glb,.gltf" style="display:none;" />
+        </label>
+      </div>
+      <div class="row" style="gap:4px; font-size:11px;">
+        <label>Lon <input id="grLon" type="number" step="0.00001" value="2.29450" style="width:74px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:3px;padding:2px;" /></label>
+        <label>Lat <input id="grLat" type="number" step="0.00001" value="48.85840" style="width:74px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:3px;padding:2px;" /></label>
+        <label>Alt <input id="grAlt" type="number" step="0.5" value="35.0" style="width:54px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:3px;padding:2px;" /></label>
+      </div>
+      <div class="row" style="gap:4px; font-size:11px;">
+        <label>Yaw° <input id="grYaw" type="number" step="1" value="0" style="width:48px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:3px;padding:2px;" /></label>
+        <label>Pitch° <input id="grPitch" type="number" step="1" value="0" style="width:48px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:3px;padding:2px;" /></label>
+        <label>Roll° <input id="grRoll" type="number" step="1" value="0" style="width:48px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:3px;padding:2px;" /></label>
+        <label>Scale <input id="grScale" type="number" step="0.1" min="0.01" value="1" style="width:48px;background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:3px;padding:2px;" /></label>
+      </div>
+      <pre id="grOut" style="margin:6px 0; padding:6px; background:#020617; border:1px solid #334155; border-radius:4px; font-size:10px; white-space:pre-wrap; word-break:break-all; color:#a5f3fc; max-height:95px; overflow:auto;"></pre>
+      <div class="row">
+        <button id="grCopyCli">Copy CLI</button>
+        <button id="grCopyToml">Copy TOML</button>
+        <button id="grClear">Clear Preview</button>
+      </div>
+    </details>
     <div id="cursorInfo">Hover the globe for lon / lat / WGS84 ellipsoidal height…</div>
   </div>
   <div id="featureCard"><strong id="fcTitle">Feature</strong><table id="fcBody"></table></div>
@@ -381,6 +415,143 @@
         const c = Cesium.Cartographic.fromCartesian(pos);
         cursorEl.textContent = `Lon ${Cesium.Math.toDegrees(c.longitude).toFixed(5)}° | Lat ${Cesium.Math.toDegrees(c.latitude).toFixed(5)}° | h = ${c.height.toFixed(1)} m (WGS84)`;
       }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+      // Visual Georeferencing Assistant (CLI + TOML generator + live 3D preview)
+      (() => {
+        const grCmd = document.getElementById("grCmd");
+        const grPickBtn = document.getElementById("grPickBtn");
+        const grFile = document.getElementById("grFile");
+        const grLon = document.getElementById("grLon");
+        const grLat = document.getElementById("grLat");
+        const grAlt = document.getElementById("grAlt");
+        const grYaw = document.getElementById("grYaw");
+        const grPitch = document.getElementById("grPitch");
+        const grRoll = document.getElementById("grRoll");
+        const grScale = document.getElementById("grScale");
+        const grOut = document.getElementById("grOut");
+        if (!grCmd || !grOut) return;
+
+        let pickActive = false;
+        let previewEntity = null;
+        let previewUrl = null;
+        let previewFileName = "model.glb";
+
+        function buildCliText() {
+          const cmd = grCmd.value;
+          const lon = Number(grLon.value).toFixed(6);
+          const lat = Number(grLat.value).toFixed(6);
+          const alt = Number(grAlt.value).toFixed(2);
+          const yaw = Number(grYaw.value).toFixed(1);
+          const pitch = Number(grPitch.value).toFixed(1);
+          const roll = Number(grRoll.value).toFixed(1);
+          const scale = Number(grScale.value).toFixed(2);
+          if (cmd === "combine-tilesets") {
+            return `cesium-tiler combine-tilesets -i "asset=./tileset@${lon},${lat},${alt},${yaw},${pitch},${roll},${scale}" -o ./output/combined --copy-assets`;
+          }
+          if (cmd === "build-ifc" || cmd === "build-splats") {
+            return `cesium-tiler ${cmd} -i ./${previewFileName} -o ./output/${cmd} --origin ${lon},${lat},${alt}`;
+          }
+          return `cesium-tiler ${cmd} -i ./${previewFileName} -o ./output/${cmd} --origin ${lon},${lat},${alt} --yaw ${yaw} --pitch ${pitch} --roll ${roll} --scale ${scale}`;
+        }
+
+        function buildTomlText() {
+          const lon = Number(grLon.value).toFixed(6);
+          const lat = Number(grLat.value).toFixed(6);
+          const alt = Number(grAlt.value).toFixed(2);
+          return `[georef]\norigin = "${lon},${lat},${alt}"\nyaw_deg = ${Number(grYaw.value).toFixed(1)}\npitch_deg = ${Number(grPitch.value).toFixed(1)}\nroll_deg = ${Number(grRoll.value).toFixed(1)}\nscale = ${Number(grScale.value).toFixed(2)}`;
+        }
+
+        function updatePreview() {
+          grOut.textContent = buildCliText();
+          const lon = parseFloat(grLon.value);
+          const lat = parseFloat(grLat.value);
+          const alt = parseFloat(grAlt.value);
+          if (!Number.isFinite(lon) || !Number.isFinite(lat) || !Number.isFinite(alt)) return;
+          const pos = Cesium.Cartesian3.fromDegrees(lon, lat, alt);
+          const hpr = new Cesium.HeadingPitchRoll(
+            Cesium.Math.toRadians(parseFloat(grYaw.value) || 0),
+            Cesium.Math.toRadians(parseFloat(grPitch.value) || 0),
+            Cesium.Math.toRadians(parseFloat(grRoll.value) || 0)
+          );
+          const orientation = Cesium.Transforms.headingPitchRollQuaternion(pos, hpr);
+          const scale = Math.max(0.01, parseFloat(grScale.value) || 1.0);
+          if (previewEntity) {
+            previewEntity.position = pos;
+            previewEntity.orientation = orientation;
+            if (previewEntity.model) previewEntity.model.scale = scale;
+          } else if (document.getElementById("georefBox")?.open) {
+            previewEntity = viewer.entities.add({
+              position: pos,
+              orientation,
+              box: {
+                dimensions: new Cesium.Cartesian3(12 * scale, 12 * scale, 12 * scale),
+                material: Cesium.Color.CYAN.withAlpha(0.45),
+                outline: true,
+                outlineColor: Cesium.Color.WHITE,
+              },
+            });
+          }
+        }
+
+        [grCmd, grLon, grLat, grAlt, grYaw, grPitch, grRoll, grScale].forEach((el) =>
+          el.addEventListener("input", updatePreview)
+        );
+        grCmd.addEventListener("change", updatePreview);
+
+        grPickBtn.addEventListener("click", () => {
+          pickActive = !pickActive;
+          grPickBtn.classList.toggle("on", pickActive);
+        });
+
+        const grHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+        grHandler.setInputAction((click) => {
+          if (!pickActive) return;
+          let cartesian = viewer.scene.pickPosition(click.position);
+          if (!Cesium.defined(cartesian)) {
+            cartesian = viewer.camera.pickEllipsoid(click.position, viewer.scene.globe.ellipsoid);
+          }
+          if (!Cesium.defined(cartesian)) return;
+          const c = Cesium.Cartographic.fromCartesian(cartesian);
+          grLon.value = Cesium.Math.toDegrees(c.longitude).toFixed(6);
+          grLat.value = Cesium.Math.toDegrees(c.latitude).toFixed(6);
+          grAlt.value = (c.height || 0).toFixed(2);
+          pickActive = false;
+          grPickBtn.classList.remove("on");
+          updatePreview();
+        }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+
+        grFile.addEventListener("change", (ev) => {
+          const f = ev.target.files && ev.target.files[0];
+          if (!f) return;
+          previewFileName = f.name;
+          if (previewUrl) URL.revokeObjectURL(previewUrl);
+          previewUrl = URL.createObjectURL(f);
+          if (previewEntity) {
+            viewer.entities.remove(previewEntity);
+            previewEntity = null;
+          }
+          const pos = Cesium.Cartesian3.fromDegrees(
+            parseFloat(grLon.value) || 0,
+            parseFloat(grLat.value) || 0,
+            parseFloat(grAlt.value) || 0
+          );
+          previewEntity = viewer.entities.add({
+            position: pos,
+            model: { uri: previewUrl, scale: Math.max(0.01, parseFloat(grScale.value) || 1.0) },
+          });
+          updatePreview();
+        });
+
+        document.getElementById("grCopyCli").addEventListener("click", async (e) => {
+          try { await navigator.clipboard.writeText(buildCliText()); e.target.textContent = "Copied!"; setTimeout(() => (e.target.textContent = "Copy CLI"), 1200); } catch (_) {}
+        });
+        document.getElementById("grCopyToml").addEventListener("click", async (e) => {
+          try { await navigator.clipboard.writeText(buildTomlText()); e.target.textContent = "Copied!"; setTimeout(() => (e.target.textContent = "Copy TOML"), 1200); } catch (_) {}
+        });
+        document.getElementById("grClear").addEventListener("click", () => {
+          if (previewEntity) { viewer.entities.remove(previewEntity); previewEntity = null; }
+        });
+        grOut.textContent = buildCliText();
+      })();
     })();
   </script>
 </body>
