@@ -247,7 +247,7 @@ where
         let mut xs = Vec::with_capacity(8192);
         let mut ys = Vec::with_capacity(8192);
         let mut zs = Vec::with_capacity(8192);
-        let mut metas: Vec<([u8; 3], u8, u16)> = Vec::with_capacity(8192);
+        let mut metas: Vec<LasPoint> = Vec::with_capacity(8192);
 
         for _ in 0..hdr.point_count {
             if let Some(ref mut decomp) = laz_decomp {
@@ -259,12 +259,36 @@ where
             let y = read_i32_le(&rec[4..8]) as f64 * hdr.scale[1] + hdr.offset[1];
             let z = read_i32_le(&rec[8..12]) as f64 * hdr.scale[2] + hdr.offset[2];
             let intensity = read_u16_le(&rec[12..14]);
+            let (return_number, number_of_returns) = if rlen > 14 {
+                if is_extended {
+                    (rec[14] & 0x0F, (rec[14] >> 4) & 0x0F)
+                } else {
+                    (rec[14] & 0x07, (rec[14] >> 3) & 0x07)
+                }
+            } else {
+                (0, 0)
+            };
             let classification = if is_extended && rlen > 16 {
                 rec[16]
             } else if rlen > 15 {
                 rec[15] & 0x1F
             } else {
                 0
+            };
+            let user_data = if rlen > 17 { rec[17] } else { 0 };
+            let point_source_id = if is_extended && rlen >= 22 {
+                read_u16_le(&rec[20..22])
+            } else if !is_extended && rlen >= 20 {
+                read_u16_le(&rec[18..20])
+            } else {
+                0
+            };
+            let gps_time = if is_extended && rlen >= 30 {
+                read_f64_le(&rec[22..30])
+            } else if !is_extended && matches!(fmt, 1 | 3 | 4 | 5) && rlen >= 28 {
+                read_f64_le(&rec[20..28])
+            } else {
+                0.0
             };
             let rgb = if let Some(off) = has_rgb_at {
                 if off + 6 <= rlen {
@@ -282,7 +306,19 @@ where
             xs.push(x);
             ys.push(y);
             zs.push(z);
-            metas.push((rgb, classification, intensity));
+            metas.push(LasPoint {
+                lon: 0.0,
+                lat: 0.0,
+                z_m: 0.0,
+                rgb,
+                classification,
+                intensity,
+                return_number,
+                number_of_returns,
+                user_data,
+                point_source_id,
+                gps_time,
+            });
 
             if xs.len() >= 8192 {
                 flush_point_chunk(
@@ -420,7 +456,7 @@ where
             let mut xs = Vec::with_capacity(8192);
             let mut ys = Vec::with_capacity(8192);
             let mut zs = Vec::with_capacity(8192);
-            let mut metas: Vec<([u8; 3], u8, u16)> = Vec::with_capacity(8192);
+            let mut metas: Vec<LasPoint> = Vec::with_capacity(8192);
 
             for pt_res in simple {
                 let pt = pt_res.map_err(|e| anyhow::anyhow!("E57 point read error: {}", e))?;
@@ -448,7 +484,11 @@ where
                 xs.push(x);
                 ys.push(y);
                 zs.push(z);
-                metas.push((rgb, 0u8, intensity_u16));
+                metas.push(LasPoint {
+                    rgb,
+                    intensity: intensity_u16,
+                    ..Default::default()
+                });
 
                 if xs.len() >= 8192 {
                     flush_point_chunk(
@@ -496,7 +536,7 @@ fn flush_point_chunk(
     xs: &mut Vec<f64>,
     ys: &mut Vec<f64>,
     zs: &mut Vec<f64>,
-    metas: &mut Vec<([u8; 3], u8, u16)>,
+    metas: &mut Vec<LasPoint>,
     ct: sys::OGRCoordinateTransformationH,
     geoid: Option<&GeoidModel>,
     vertical_shift: f64,
@@ -525,15 +565,11 @@ fn flush_point_chunk(
             continue;
         }
         let z_m = zs[i] + undulations[i] + vertical_shift;
-        let (rgb, classification, intensity) = metas[i];
-        out.push(LasPoint {
-            lon,
-            lat,
-            z_m,
-            rgb,
-            classification,
-            intensity,
-        });
+        let mut pt = metas[i];
+        pt.lon = lon;
+        pt.lat = lat;
+        pt.z_m = z_m;
+        out.push(pt);
     }
     xs.clear();
     ys.clear();

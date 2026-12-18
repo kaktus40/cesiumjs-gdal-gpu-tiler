@@ -35,7 +35,117 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
-const SPILL_REC_BYTES: usize = 44;
+const SPILL_REC_BYTES: usize = 64;
+
+/// Selected per-point attributes stored in `EXT_structural_metadata`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointCloudAttributes {
+    pub classification: bool,
+    pub intensity: bool,
+    pub return_number: bool,
+    pub number_of_returns: bool,
+    pub point_source_id: bool,
+    pub user_data: bool,
+    pub gps_time: bool,
+}
+
+impl Default for PointCloudAttributes {
+    fn default() -> Self {
+        Self {
+            classification: true,
+            intensity: true,
+            return_number: false,
+            number_of_returns: false,
+            point_source_id: false,
+            user_data: false,
+            gps_time: false,
+        }
+    }
+}
+
+fn glob_match(pat: &str, text: &str) -> bool {
+    if pat == "*" || pat == "all" {
+        return true;
+    }
+    let parts: Vec<&str> = pat.split('*').collect();
+    if parts.len() == 1 {
+        return pat == text;
+    }
+    let mut pos = 0usize;
+    for (i, part) in parts.iter().enumerate() {
+        if part.is_empty() {
+            continue;
+        }
+        if i == 0 {
+            if !text.starts_with(part) {
+                return false;
+            }
+            pos = part.len();
+        } else if i == parts.len() - 1 {
+            return text[pos..].ends_with(part);
+        } else if let Some(found) = text[pos..].find(part) {
+            pos += found + part.len();
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+impl PointCloudAttributes {
+    /// Parse a comma-separated attribute list supporting `all` and `*` wildcards
+    /// (e.g. `"*"`, `"all"`, `"classification,return_*,gps_time"`).
+    pub fn from_spec(spec: &str) -> Self {
+        let mut out = Self {
+            classification: false,
+            intensity: false,
+            return_number: false,
+            number_of_returns: false,
+            point_source_id: false,
+            user_data: false,
+            gps_time: false,
+        };
+        for raw in spec.split(',') {
+            let p = raw.trim().to_ascii_lowercase();
+            if p.is_empty() {
+                continue;
+            }
+            if glob_match(&p, "classification") {
+                out.classification = true;
+            }
+            if glob_match(&p, "intensity") {
+                out.intensity = true;
+            }
+            if glob_match(&p, "return_number") {
+                out.return_number = true;
+            }
+            if glob_match(&p, "number_of_returns") {
+                out.number_of_returns = true;
+            }
+            if glob_match(&p, "point_source_id") {
+                out.point_source_id = true;
+            }
+            if glob_match(&p, "user_data") {
+                out.user_data = true;
+            }
+            if glob_match(&p, "gps_time") {
+                out.gps_time = true;
+            }
+        }
+        out
+    }
+
+    /// Return `true` if at least one attribute is enabled.
+    pub fn any_enabled(&self) -> bool {
+        self.classification
+            || self.intensity
+            || self.return_number
+            || self.number_of_returns
+            || self.point_source_id
+            || self.user_data
+            || self.gps_time
+    }
+}
 
 /// Configuration for [`build_pointcloud_pyramid`].
 #[derive(Debug, Clone)]
@@ -52,6 +162,16 @@ pub struct PointCloudConfig {
     pub vertical_shift: f64,
     pub gzip: bool,
     pub compression: crate::meshopt_codec::MeshCompression,
+    /// Desired metric precision (meters) when `--compression draco` is active (default: `0.005`).
+    pub draco_precision_meters: f32,
+    /// Drop ASPRS `classification` from `EXT_structural_metadata` (default: `false`).
+    pub discard_classification: bool,
+    /// Drop `intensity` from `EXT_structural_metadata` (default: `false`).
+    pub discard_intensity: bool,
+    /// Drop vertex `COLOR_0` attribute (default: `false`).
+    pub discard_rgb: bool,
+    /// Optional attribute selection spec (`"*"`, `"all"`, or comma-separated wildcards like `"return_*,gps_time"`).
+    pub attributes_spec: Option<String>,
     /// Emit `3DTILES_implicit_tiling` (`.subtree`) when `output_format == OutputFormat::Dir` (default: `false`).
     pub implicit_tiling: bool,
     pub workers: Option<usize>,
@@ -72,6 +192,11 @@ impl Default for PointCloudConfig {
             vertical_shift: 0.0,
             gzip: true,
             compression: crate::meshopt_codec::MeshCompression::Quantize,
+            draco_precision_meters: 0.005,
+            discard_classification: false,
+            discard_intensity: false,
+            discard_rgb: false,
+            attributes_spec: None,
             implicit_tiling: false,
             workers: None,
         }
@@ -89,7 +214,7 @@ pub struct PointCloudStats {
     pub elapsed_secs: f64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct LasPoint {
     pub lon: f64,
     pub lat: f64,
@@ -97,6 +222,11 @@ pub(crate) struct LasPoint {
     pub rgb: [u8; 3],
     pub classification: u8,
     pub intensity: u16,
+    pub return_number: u8,
+    pub number_of_returns: u8,
+    pub user_data: u8,
+    pub point_source_id: u16,
+    pub gps_time: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -331,7 +461,27 @@ pub fn build_pointcloud_pyramid(cfg: &PointCloudConfig) -> Result<PointCloudStat
                         t_max_z = t_max_z.max(p.z_m);
                     }
                     let center = geodetic_to_ecef(clon, clat, 0.5 * (t_min_z + t_max_z));
-                    let glb = glb::encode_pointcloud_glb(pts, center, cfg.compression)?;
+                    let mut attrs = cfg
+                        .attributes_spec
+                        .as_deref()
+                        .map(PointCloudAttributes::from_spec)
+                        .unwrap_or_default();
+                    if cfg.discard_classification {
+                        attrs.classification = false;
+                    }
+                    if cfg.discard_intensity {
+                        attrs.intensity = false;
+                    }
+                    let glb = glb::encode_pointcloud_glb_with_options(
+                        pts,
+                        center,
+                        &glb::PointCloudGlbOptions {
+                            compression: cfg.compression,
+                            draco_precision_meters: cfg.draco_precision_meters,
+                            attributes: attrs,
+                            discard_rgb: cfg.discard_rgb,
+                        },
+                    )?;
                     let payload = if cfg.gzip {
                         gzip_compress_if_beneficial(&glb, 9, GZIP_MIN_SIZE)?
                     } else {

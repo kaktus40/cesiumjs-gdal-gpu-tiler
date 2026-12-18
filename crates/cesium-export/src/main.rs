@@ -123,6 +123,14 @@ pub(crate) struct Cli {
     /// instead of unpacking millions of individual files on disk
     #[arg(long, value_name = "FILE.tar[.gz]")]
     pub(crate) archive: Option<PathBuf>,
+
+    /// Serve the exported static directory over HTTP/1.1 with CORS, `.terrain` MIME, and automatic `Content-Encoding: gzip`
+    #[arg(long, default_value_t = false)]
+    pub(crate) serve: bool,
+
+    /// TCP port used by `--serve` (default: 8085)
+    #[arg(long, default_value_t = 8085)]
+    pub(crate) port: u16,
 }
 
 /// Imagery tile addressing and manifest format emitted by `cesium-export`.
@@ -867,6 +875,94 @@ fn main() -> Result<()> {
                 println!("  MySQL/MariaDB SQL dump: '{}'", path.display());
             }
         }
+        if cli.serve {
+            serve_static_dir(&cli.output, cli.port)?;
+        }
+    }
+    Ok(())
+}
+
+/// Build an HTTP/1.1 response for a static asset inside `root` with CORS,
+/// `.terrain`/`.glb` MIME types, and automatic `Content-Encoding: gzip`.
+pub(crate) fn build_static_http_response(root: &Path, req_path: &str) -> Vec<u8> {
+    let clean = req_path
+        .split('?')
+        .next()
+        .unwrap_or("/")
+        .trim_start_matches('/');
+    let rel = if clean.is_empty() {
+        "index.html"
+    } else {
+        clean
+    };
+    if rel.contains("..") {
+        return b"HTTP/1.1 403 Forbidden\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 9\r\nConnection: close\r\n\r\nForbidden".to_vec();
+    }
+    let full = root.join(rel);
+    let Ok(bytes) = std::fs::read(&full) else {
+        return b"HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found".to_vec();
+    };
+    let mime = match full.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "terrain" => "application/vnd.quantized-mesh",
+        "glb" => "model/gltf-binary",
+        "gltf" => "model/gltf+json",
+        "json" | "subtree" => "application/json",
+        "webp" => "image/webp",
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "xml" => "application/xml",
+        "html" => "text/html; charset=utf-8",
+        _ => "application/octet-stream",
+    };
+    let is_gz = bytes.len() >= 2
+        && bytes[0] == 0x1f
+        && bytes[1] == 0x8b
+        && matches!(
+            full.extension().and_then(|e| e.to_str()),
+            Some("terrain" | "glb" | "json")
+        );
+    let gz_hdr = if is_gz {
+        "Content-Encoding: gzip\r\n"
+    } else {
+        ""
+    };
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\n{gz_hdr}Content-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Accept, Origin, Content-Type, Range\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    );
+    let mut out = Vec::with_capacity(header.len() + bytes.len());
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(&bytes);
+    out
+}
+
+fn serve_static_dir(root: &Path, port: u16) -> Result<()> {
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+
+    let addr = format!("127.0.0.1:{port}");
+    let listener = TcpListener::bind(&addr)?;
+    println!(
+        "Serving '{}' on http://{}/ (CORS + MIME + gzip enabled; Ctrl-C to stop)",
+        root.display(),
+        addr
+    );
+    for stream in listener.incoming().flatten() {
+        let mut reader = BufReader::new(&stream);
+        let mut first_line = String::new();
+        if reader.read_line(&mut first_line).is_err() {
+            continue;
+        }
+        let mut parts = first_line.split_whitespace();
+        let method = parts.next().unwrap_or("");
+        let path = parts.next().unwrap_or("/");
+        let resp = if method == "OPTIONS" {
+            b"HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Accept, Origin, Content-Type, Range\r\nConnection: close\r\n\r\n".to_vec()
+        } else {
+            build_static_http_response(root, path)
+        };
+        let mut writer = stream;
+        let _ = writer.write_all(&resp);
     }
     Ok(())
 }

@@ -723,3 +723,14 @@ fn ngsp_spz_v3_and_v2_gzip_inputs_stream_with_sh_and_rotations() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn span_guard_raises_leaf_zoom_for_spz_precision() {
+    let z = super::resolve_leaf_zoom_with_span_guard(12, Some(250.0), 48.85);
+    assert!(
+        z >= 16,
+        "expected zoom >= 16 for <= 250 m tile span, got {z}"
+    );
+    let z_keep = super::resolve_leaf_zoom_with_span_guard(18, Some(500.0), 48.85);
+    assert_eq!(z_keep, 18);
+}

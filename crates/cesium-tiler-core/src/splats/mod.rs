@@ -101,6 +101,9 @@ pub struct SplatConfig {
     pub spz_only: bool,
     /// Emit `3DTILES_implicit_tiling` (`.subtree`) when `output_format == OutputFormat::Dir` (default: `false`).
     pub implicit_tiling: bool,
+    /// Optional maximum tile span in meters for SPZ 24-bit fixed-point precision;
+    /// when set, raises `leaf_zoom` automatically so each leaf tile stays within this span.
+    pub max_tile_span_m: Option<f64>,
     /// Gzip-compress emitted `.glb` tile payloads in SQLite/directory output (default: `true`).
     pub gzip: bool,
     /// Optional Rayon worker thread count (`None` defaults to `cores - 2`).
@@ -128,6 +131,7 @@ impl Default for SplatConfig {
             min_importance: 0.0,
             spz_only: false,
             implicit_tiling: false,
+            max_tile_span_m: None,
             gzip: true,
             workers: None,
         }
@@ -165,14 +169,47 @@ pub(super) struct Pass1Bounds {
     pub(super) splats_total: u64,
 }
 
+/// Resolve effective `leaf_zoom`, automatically subdividing when `max_tile_span_m`
+/// is set and warning if coarse zoom tiles exceed 500 m (SPZ 24-bit precision guard).
+pub(crate) fn resolve_leaf_zoom_with_span_guard(
+    leaf_zoom: u8,
+    max_tile_span_m: Option<f64>,
+    ref_lat_deg: f64,
+) -> u8 {
+    let mut z = leaf_zoom.clamp(4, 22);
+    let cos_lat = ref_lat_deg.to_radians().cos().abs().max(0.2);
+    let span_at = |zoom: u8| -> f64 { (180.0 / (1u64 << zoom) as f64) * 111_320.0 * cos_lat };
+    if let Some(cap) = max_tile_span_m.filter(|c| *c > 0.0) {
+        while z < 22 && span_at(z) > cap {
+            z += 1;
+        }
+        if z != leaf_zoom.clamp(4, 22) {
+            log::info!(
+                "Raised splats leaf_zoom {} -> {} to satisfy --max-tile-span-m {:.1} m (span {:.1} m)",
+                leaf_zoom,
+                z,
+                cap,
+                span_at(z)
+            );
+        }
+    } else if span_at(z) > 500.0 {
+        log::warn!(
+            "Splats leaf_zoom={} has tile span ~{:.0} m (> 500 m), which may reduce SPZ 24-bit fixed-point precision; consider higher --leaf-zoom or --max-tile-span-m 500",
+            z,
+            span_at(z)
+        );
+    }
+    z
+}
+
 /// Stream all input files into 64 ancestor-aligned spill shards on disk and return global bounds.
 fn spill_splats_to_shards(
     files: &[PathBuf],
     cfg: &SplatConfig,
     mapper: &GeoMapper,
     shard_paths: &[PathBuf],
+    leaf_z: u8,
 ) -> Result<Pass1Bounds> {
-    let leaf_z = cfg.leaf_zoom.max(4);
     let lods = cfg.lod_levels.clamp(1, 6);
     let min_z = leaf_z.saturating_sub(lods - 1);
     let sh_rest_len = sh_coeffs_per_channel(cfg.sh_degree);
@@ -298,7 +335,8 @@ pub fn build_splats_pyramid(cfg: &SplatConfig) -> Result<SplatStats> {
         .build()
         .context("Failed to create Rayon thread pool")?;
 
-    let leaf_z = cfg.leaf_zoom.max(4);
+    let ref_lat = cfg.origin.map_or(45.0, |o| o[1]);
+    let leaf_z = resolve_leaf_zoom_with_span_guard(cfg.leaf_zoom, cfg.max_tile_span_m, ref_lat);
     let lods = cfg.lod_levels.clamp(1, 6);
     let min_z = leaf_z.saturating_sub(lods - 1);
 
@@ -319,7 +357,7 @@ pub fn build_splats_pyramid(cfg: &SplatConfig) -> Result<SplatStats> {
         .map(|s| spill_dir.join(format!("shard_{s:02}.bin")))
         .collect();
 
-    let bounds = spill_splats_to_shards(&files, cfg, &mapper, &shard_paths)?;
+    let bounds = spill_splats_to_shards(&files, cfg, &mapper, &shard_paths, leaf_z)?;
     if bounds.splats_total == 0 {
         bail!("No valid Gaussian splats remained after filtering");
     }

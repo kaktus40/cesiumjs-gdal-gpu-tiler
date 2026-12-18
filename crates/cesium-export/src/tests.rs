@@ -55,6 +55,8 @@ fn standalone_export_unpacks_terrain_sqlite_and_web_configs() {
         no_db_copy: false,
         unpack_meta_json: false,
         archive: None,
+        serve: false,
+        port: 8085,
         to_pmtiles: None,
         shards: None,
         max_shard_size: None,
@@ -64,6 +66,7 @@ fn standalone_export_unpacks_terrain_sqlite_and_web_configs() {
     assert!(out_dir.join("layer.json").exists());
     assert!(out_dir.join(".htaccess").exists());
     assert!(out_dir.join("nginx_terrain.conf").exists());
+    assert!(out_dir.join("Caddyfile").exists());
     assert_eq!(
         std::fs::read(out_dir.join("10/512/384.terrain")).unwrap(),
         b"synthetic-terrain-payload"
@@ -121,6 +124,8 @@ fn standalone_export_unpacks_imagery_mbtiles_and_web_configs() {
         no_db_copy: false,
         unpack_meta_json: false,
         archive: None,
+        serve: false,
+        port: 8085,
         to_pmtiles: None,
         shards: None,
         max_shard_size: None,
@@ -197,6 +202,8 @@ fn standalone_export_geocoder_keeps_sqlite_and_writes_postgis_sql() {
         no_db_copy: false,
         unpack_meta_json: false,
         archive: None,
+        serve: false,
+        port: 8085,
         to_pmtiles: None,
         shards: None,
         max_shard_size: None,
@@ -280,6 +287,8 @@ fn standalone_export_writes_tar_archive() {
         no_db_copy: false,
         unpack_meta_json: false,
         archive: None,
+        serve: false,
+        port: 8085,
         to_pmtiles: None,
         shards: None,
         max_shard_size: None,
@@ -340,6 +349,8 @@ fn standalone_export_writes_pyramid_mysql_sql_dump() {
         no_db_copy: true,
         unpack_meta_json: false,
         archive: None,
+        serve: false,
+        port: 8085,
         to_pmtiles: None,
         shards: None,
         max_shard_size: None,
@@ -389,6 +400,8 @@ fn standalone_tar_export_writes_pyramid_mysql_sql_dump() {
         no_db_copy: true,
         unpack_meta_json: false,
         archive: None,
+        serve: false,
+        port: 8085,
         to_pmtiles: None,
         shards: None,
         max_shard_size: None,
@@ -509,6 +522,8 @@ fn standalone_tar_export_sharded_mysql_and_shards_json() {
         no_db_copy: true,
         unpack_meta_json: false,
         archive: None,
+        serve: false,
+        port: 8085,
         to_pmtiles: None,
         shards: Some(2),
         max_shard_size: None,
@@ -566,6 +581,8 @@ fn standalone_tar_export_sharded_pmtiles_v3() {
         no_db_copy: true,
         unpack_meta_json: false,
         archive: None,
+        serve: false,
+        port: 8085,
         to_pmtiles: Some(pm_base),
         shards: Some(2),
         max_shard_size: None,
@@ -635,6 +652,8 @@ fn standalone_sql_gz_export_sharded_pmtiles_v3() {
         no_db_copy: true,
         unpack_meta_json: false,
         archive: None,
+        serve: false,
+        port: 8085,
         to_pmtiles: Some(pm_base),
         shards: Some(2),
         max_shard_size: None,
@@ -691,6 +710,8 @@ fn standalone_tar_export_3dtiles_pmtiles_writes_meta_sqlite() {
         no_db_copy: true,
         unpack_meta_json: false,
         archive: None,
+        serve: false,
+        port: 8085,
         to_pmtiles: Some(pm_path.clone()),
         shards: None,
         max_shard_size: None,
@@ -765,6 +786,8 @@ fn standalone_tar_export_max_shard_size_auto_splits() {
         no_db_copy: true,
         unpack_meta_json: false,
         archive: None,
+        serve: false,
+        port: 8085,
         to_pmtiles: Some(pm_base),
         shards: None,
         max_shard_size: Some("2K".to_string()),
@@ -843,6 +866,8 @@ fn export_3dtiles_pmtiles_unpack_meta_json_writes_plain_files_and_manifest_keys(
         unpack_meta_json: true,
         no_db_copy: true,
         archive: None,
+        serve: false,
+        port: 8085,
         to_pmtiles: Some(pm_base),
         shards: Some(2),
         max_shard_size: None,
@@ -911,6 +936,8 @@ fn standalone_export_unpacks_build_mesh_octree_sqlite() {
         unpack_meta_json: false,
         no_db_copy: false,
         archive: None,
+        serve: false,
+        port: 8085,
         to_pmtiles: None,
         shards: None,
         max_shard_size: None,
@@ -920,5 +947,20 @@ fn standalone_export_unpacks_build_mesh_octree_sqlite() {
     assert!(out_dir.join("tileset.json").exists());
     assert!(out_dir.join("root.glb").exists());
     assert!(out_dir.join("root/0.glb").exists());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn static_http_response_sets_terrain_mime_gzip_and_cors() {
+    let tmp = std::env::temp_dir().join("cesium_export_http_test");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    std::fs::write(tmp.join("0.terrain"), [0x1f, 0x8b, 0x08, 0x00, 0x01]).unwrap();
+    let resp = String::from_utf8_lossy(&crate::build_static_http_response(&tmp, "/0.terrain"))
+        .into_owned();
+    assert!(resp.contains("HTTP/1.1 200 OK"));
+    assert!(resp.contains("Content-Type: application/vnd.quantized-mesh"));
+    assert!(resp.contains("Content-Encoding: gzip"));
+    assert!(resp.contains("Access-Control-Allow-Origin: *"));
     let _ = std::fs::remove_dir_all(&tmp);
 }

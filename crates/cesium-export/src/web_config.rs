@@ -112,16 +112,25 @@ location /tiles3d/ {
 }
 "#;
 
-/// Return `(.htaccess, nginx_3dtiles.conf)` snippets for an OGC 3D Tiles 1.1 export.
-pub(crate) fn render_3dtiles_web_configs(gunzip: bool) -> [(&'static str, String); 2] {
+/// Return `(.htaccess, nginx_3dtiles.conf, Caddyfile)` snippets for an OGC 3D Tiles 1.1 export.
+pub(crate) fn render_3dtiles_web_configs(gunzip: bool) -> [(&'static str, String); 3] {
     let ht = if gunzip {
         APACHE_HTACCESS_3DTILES_GZIP.replace("        Header set Content-Encoding gzip\n", "")
     } else {
         APACHE_HTACCESS_3DTILES_GZIP.to_string()
     };
+    let gzip_hdr = if gunzip {
+        ""
+    } else {
+        "\n\t\theader Content-Encoding gzip"
+    };
+    let caddy = format!(
+        ":8085 {{\n\troot * .\n\theader Access-Control-Allow-Origin \"*\"\n\theader Access-Control-Allow-Headers \"Accept, Origin, Content-Type, Range\"\n\t@glb path *.glb *.b3dm *.i3dm *.pnts *.cmpt\n\thandle @glb {{\n\t\theader Content-Type model/gltf-binary{gzip_hdr}\n\t}}\n\tfile_server\n}}\n"
+    );
     [
         (".htaccess", ht),
         ("nginx_3dtiles.conf", NGINX_SNIPPET_3DTILES_GZIP.to_string()),
+        ("Caddyfile", caddy),
     ]
 }
 
@@ -137,13 +146,13 @@ pub(crate) fn write_3dtiles_web_configs(output_dir: &Path, gunzip: bool) -> Resu
     Ok(())
 }
 
-/// Return `(.htaccess, nginx_imagery.conf)` snippets for a TMS/WMTS/XYZ imagery export.
+/// Return `(.htaccess, nginx_imagery.conf, Caddyfile)` snippets for a TMS/WMTS/XYZ imagery export.
 pub(crate) fn render_imagery_web_configs(
     service_label: &str,
     tile_ext: &str,
     imagery_mime: &str,
     manifest_name: &str,
-) -> [(&'static str, String); 2] {
+) -> [(&'static str, String); 3] {
     let manifest_mime = if manifest_name.ends_with(".json") {
         "application/json"
     } else {
@@ -187,7 +196,14 @@ pub(crate) fn render_imagery_web_configs(
              }}\n\
          }}\n"
     );
-    [(".htaccess", ht), ("nginx_imagery.conf", nginx)]
+    let caddy = format!(
+        ":8085 {{\n\troot * .\n\theader Access-Control-Allow-Origin \"*\"\n\t@img path *.{tile_ext}\n\thandle @img {{\n\t\theader Content-Type {imagery_mime}\n\t}}\n\tfile_server\n}}\n"
+    );
+    [
+        (".htaccess", ht),
+        ("nginx_imagery.conf", nginx),
+        ("Caddyfile", caddy),
+    ]
 }
 
 /// Write `.htaccess` and `nginx_imagery.conf` into `output_dir` for a TMS/WMTS/XYZ imagery export.
@@ -214,16 +230,25 @@ pub(crate) fn write_imagery_web_configs(
     Ok(())
 }
 
-/// Return `(.htaccess, nginx_terrain.conf)` snippets for a quantized-mesh terrain export.
-pub(crate) fn render_terrain_web_configs(gunzip: bool) -> [(&'static str, String); 2] {
+/// Return `(.htaccess, nginx_terrain.conf, Caddyfile)` snippets for a quantized-mesh terrain export.
+pub(crate) fn render_terrain_web_configs(gunzip: bool) -> [(&'static str, String); 3] {
     let htaccess = if gunzip {
         APACHE_HTACCESS_RAW
     } else {
         APACHE_HTACCESS_GZIP
     };
+    let gzip_hdr = if gunzip {
+        ""
+    } else {
+        "\n\t\theader Content-Encoding gzip"
+    };
+    let caddy = format!(
+        ":8085 {{\n\troot * .\n\theader Access-Control-Allow-Origin \"*\"\n\theader Access-Control-Allow-Headers \"Accept, Origin, Content-Type, Range\"\n\t@terrain path *.terrain\n\thandle @terrain {{\n\t\theader Content-Type application/vnd.quantized-mesh{gzip_hdr}\n\t}}\n\tfile_server\n}}\n"
+    );
     [
         (".htaccess", htaccess.to_string()),
         ("nginx_terrain.conf", NGINX_SNIPPET_GZIP.to_string()),
+        ("Caddyfile", caddy),
     ]
 }
 
@@ -278,5 +303,8 @@ location /geocoder/ {
 }
 "#;
     std::fs::write(output_dir.join("nginx_geocoder.conf"), nginx)?;
+    let caddy =
+        ":8085 {\n\troot * .\n\theader Access-Control-Allow-Origin \"*\"\n\tfile_server\n}\n";
+    std::fs::write(output_dir.join("Caddyfile"), caddy)?;
     Ok(())
 }

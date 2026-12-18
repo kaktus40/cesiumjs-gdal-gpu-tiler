@@ -840,6 +840,60 @@ fn check_splat_spz_extensions(
             }
         }
     }
+
+    // Warn on large node.translation (> 100 km) that can cause float32 precision jitter.
+    if let Some(nodes) = g.get("nodes").and_then(Value::as_array) {
+        for (ni, node) in nodes.iter().enumerate() {
+            if let Some(arr) = node.get("translation").and_then(Value::as_array) {
+                if let (Some(tx), Some(ty), Some(tz)) = (
+                    arr.first().and_then(Value::as_f64),
+                    arr.get(1).and_then(Value::as_f64),
+                    arr.get(2).and_then(Value::as_f64),
+                ) {
+                    let mag = (tx * tx + ty * ty + tz * tz).sqrt();
+                    if mag > 100_000.0 {
+                        findings.push(ValidationFinding {
+                            severity: Severity::Warn,
+                            location: loc.to_string(),
+                            message: format!(
+                                "node[{ni}].translation magnitude is {mag:.0} m (> 100 km); push large translations to tileset.json transform to prevent float32 precision jitter"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // Warn on KTX2 textures with levelCount == 1 (missing mipmaps -> WebGL shimmering).
+    const KTX2_MAGIC: [u8; 12] = [
+        0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A,
+    ];
+    if let Some(images) = g.get("images").and_then(Value::as_array) {
+        for (ii, img) in images.iter().enumerate() {
+            if let Some(bv_idx) = img.get("bufferView").and_then(Value::as_u64) {
+                if let Some(bv) = bvs.get(bv_idx as usize) {
+                    let off = bv.get("byteOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    let len = bv.get("byteLength").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    if off.saturating_add(len) <= bin.len() && len >= 44 {
+                        let slice = &bin[off..off + len];
+                        if slice.starts_with(&KTX2_MAGIC) {
+                            let level_count = u32::from_le_bytes(slice[40..44].try_into().unwrap());
+                            if level_count == 1 {
+                                findings.push(ValidationFinding {
+                                    severity: Severity::Warn,
+                                    location: loc.to_string(),
+                                    message: format!(
+                                        "images[{ii}] KTX2 texture has levelCount == 1 (no mipmaps), which can cause texture shimmering in WebGL — remove --no-ktx2-mipmaps"
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn check_glb_bounds(
@@ -1421,11 +1475,21 @@ fn validate_layer_json(doc: &Value, loc: &str, report: &mut ValidationReport) ->
             "layer.json missing 4-element bounds array",
         );
     }
-    if doc
-        .get("available")
-        .and_then(Value::as_array)
-        .is_none_or(|a| a.is_empty())
-    {
+    if let Some(avail) = doc.get("available").and_then(Value::as_array) {
+        if avail.is_empty() {
+            report.push(
+                Severity::Error,
+                loc,
+                "layer.json missing non-empty 'available' pyramid array",
+            );
+        } else if avail[0].as_array().is_some_and(Vec::is_empty) {
+            report.push(
+                Severity::Warn,
+                loc,
+                "layer.json available[0] is empty (minzoom > 0): CesiumJS Globe may render blank at Fit Extent — rebuild terrain with --min-zoom 0",
+            );
+        }
+    } else {
         report.push(
             Severity::Error,
             loc,
@@ -1625,5 +1689,55 @@ mod tests {
         let trunc = validate_terrain_bytes(&raw[..40], "bad.terrain", &exts);
         assert_eq!(trunc.len(), 1);
         assert_eq!(trunc[0].severity, Severity::Error);
+    }
+
+    #[test]
+    fn warns_on_silent_failure_pitfalls() {
+        // 1. layer.json with empty available[0]
+        let mut rep = ValidationReport::default();
+        let layer = json!({
+            "format": "quantized-mesh-1.0",
+            "bounds": [0.0, 0.0, 1.0, 1.0],
+            "available": [[], [{"startX": 0, "startY": 0, "endX": 0, "endY": 0}]]
+        });
+        validate_layer_json(&layer, "layer.json", &mut rep);
+        assert_eq!(rep.errors, 0);
+        assert_eq!(rep.warnings, 1);
+        assert!(rep.findings[0].message.contains("available[0]"));
+
+        // 2. GLB with large node.translation + 1-mip KTX2
+        let mut bin = Vec::new();
+        for _ in 0..3 {
+            bin.extend_from_slice(&0.0f32.to_le_bytes());
+            bin.extend_from_slice(&0.0f32.to_le_bytes());
+            bin.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+        let ktx_off = bin.len();
+        let mut ktx = vec![0u8; 48];
+        ktx[0..12].copy_from_slice(&[
+            0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A,
+        ]);
+        ktx[40..44].copy_from_slice(&1u32.to_le_bytes());
+        bin.extend_from_slice(&ktx);
+
+        let doc = json!({
+            "asset": {"version": "2.0"},
+            "nodes": [{"mesh": 0, "translation": [4200000.0, 170000.0, 4700000.0]}],
+            "images": [{"bufferView": 1, "mimeType": "image/ktx2"}],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+                {"buffer": 0, "byteOffset": ktx_off, "byteLength": 48}
+            ],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}]
+        });
+        let glb = make_glb(&doc, &bin);
+        let findings = validate_glb_bytes(&glb, "warn.glb", None);
+        assert!(findings
+            .iter()
+            .any(|f| f.severity == Severity::Warn && f.message.contains("100 km")));
+        assert!(findings
+            .iter()
+            .any(|f| f.severity == Severity::Warn && f.message.contains("levelCount == 1")));
     }
 }

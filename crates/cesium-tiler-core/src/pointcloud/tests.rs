@@ -157,6 +157,7 @@ fn pointcloud_glb_supports_meshopt_compression() {
             rgb: [120, 140, (i % 255) as u8],
             classification: 6,
             intensity: 1000,
+            ..Default::default()
         })
         .collect();
     let center = geodetic_to_ecef(2.3506, 48.85005, 50.0);
@@ -354,4 +355,159 @@ fn pointcloud_tileset_matrix_chain_matches_true_ecef() {
 
     drop(conn);
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn pointcloud_glb_supports_attribute_pruning() {
+    let pts = vec![
+        LasPoint {
+            lon: 2.2945,
+            lat: 48.8584,
+            z_m: 35.0,
+            rgb: [255, 0, 0],
+            classification: 2,
+            intensity: 100,
+            ..Default::default()
+        },
+        LasPoint {
+            lon: 2.2946,
+            lat: 48.8585,
+            z_m: 40.0,
+            rgb: [0, 255, 0],
+            classification: 6,
+            intensity: 200,
+            ..Default::default()
+        },
+    ];
+    let center = crate::ellipsoid::geodetic_to_ecef(2.29455, 48.85845, 37.5);
+    let glb = super::glb::encode_pointcloud_glb_with_options(
+        &pts,
+        center,
+        &super::glb::PointCloudGlbOptions {
+            compression: crate::meshopt_codec::MeshCompression::Quantize,
+            draco_precision_meters: 0.005,
+            attributes: super::PointCloudAttributes {
+                classification: false,
+                intensity: false,
+                ..Default::default()
+            },
+            discard_rgb: true,
+        },
+    )
+    .unwrap();
+    let jlen = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
+    let attrs = doc["meshes"][0]["primitives"][0]["attributes"]
+        .as_object()
+        .unwrap();
+    assert!(attrs.contains_key("POSITION"));
+    assert!(!attrs.contains_key("COLOR_0"));
+    assert!(!attrs.contains_key("_FEATURE_ID_0"));
+    assert!(doc.get("extensions").is_none());
+}
+
+#[test]
+fn pointcloud_glb_retains_extended_las_attributes_with_wildcard() {
+    let attrs_all = super::PointCloudAttributes::from_spec("*");
+    assert!(attrs_all.return_number && attrs_all.gps_time && attrs_all.point_source_id);
+    let attrs_glob = super::PointCloudAttributes::from_spec("return_*,point_source_id");
+    assert!(attrs_glob.return_number && attrs_glob.point_source_id && !attrs_glob.gps_time);
+
+    let pts = vec![LasPoint {
+        lon: 2.2945,
+        lat: 48.8584,
+        z_m: 35.0,
+        rgb: [255, 0, 0],
+        classification: 2,
+        intensity: 100,
+        return_number: 1,
+        number_of_returns: 2,
+        user_data: 42,
+        point_source_id: 7,
+        gps_time: 123456.75,
+    }];
+    let center = crate::ellipsoid::geodetic_to_ecef(2.2945, 48.8584, 35.0);
+    let glb = super::glb::encode_pointcloud_glb_with_options(
+        &pts,
+        center,
+        &super::glb::PointCloudGlbOptions {
+            compression: crate::meshopt_codec::MeshCompression::Quantize,
+            draco_precision_meters: 0.005,
+            attributes: attrs_all,
+            discard_rgb: false,
+        },
+    )
+    .unwrap();
+    let jlen = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
+    let props = doc["extensions"]["EXT_structural_metadata"]["schema"]["classes"]["point"]
+        ["properties"]
+        .as_object()
+        .unwrap();
+    for key in [
+        "classification",
+        "intensity",
+        "return_number",
+        "number_of_returns",
+        "point_source_id",
+        "user_data",
+        "gps_time",
+    ] {
+        assert!(props.contains_key(key), "missing property {key}");
+    }
+}
+
+#[cfg(feature = "draco")]
+#[test]
+fn pointcloud_glb_supports_draco_compression() {
+    let pts = vec![
+        LasPoint {
+            lon: 2.2945,
+            lat: 48.8584,
+            z_m: 35.0,
+            rgb: [255, 128, 0],
+            classification: 2,
+            intensity: 100,
+            ..Default::default()
+        },
+        LasPoint {
+            lon: 2.2946,
+            lat: 48.8585,
+            z_m: 40.0,
+            rgb: [0, 255, 128],
+            classification: 6,
+            intensity: 200,
+            ..Default::default()
+        },
+        LasPoint {
+            lon: 2.2947,
+            lat: 48.8586,
+            z_m: 45.0,
+            rgb: [64, 64, 255],
+            classification: 5,
+            intensity: 300,
+            ..Default::default()
+        },
+    ];
+    let center = crate::ellipsoid::geodetic_to_ecef(2.2946, 48.8585, 40.0);
+    let glb = super::glb::encode_pointcloud_glb_with_options(
+        &pts,
+        center,
+        &super::glb::PointCloudGlbOptions {
+            compression: crate::meshopt_codec::MeshCompression::Draco,
+            draco_precision_meters: 0.005,
+            attributes: super::PointCloudAttributes::default(),
+            discard_rgb: false,
+        },
+    )
+    .unwrap();
+    let jlen = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+    let doc: serde_json::Value = serde_json::from_slice(&glb[20..20 + jlen]).unwrap();
+    let req = doc["extensionsRequired"].as_array().unwrap();
+    assert!(req.iter().any(|v| v == "KHR_draco_mesh_compression"));
+    let prim = &doc["meshes"][0]["primitives"][0];
+    assert!(prim["extensions"]["KHR_draco_mesh_compression"]["attributes"]["POSITION"].is_number());
+    assert!(doc["accessors"][0].get("bufferView").is_none());
+    let bin_off = 20 + jlen + 8;
+    assert_eq!(&glb[bin_off..bin_off + 5], b"DRACO");
 }

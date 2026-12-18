@@ -683,6 +683,24 @@ enum Commands {
         /// Force-enable KHR_mesh_quantization on point cloud `.glb` tiles (default: enabled)
         #[arg(long, conflicts_with_all = ["no_quantize", "compression", "meshopt"])]
         quantize: bool,
+        /// Target metric precision (meters) when `--compression draco` is active
+        #[arg(long, default_value_t = 0.005)]
+        draco_precision_meters: f32,
+        /// Omit ASPRS `classification` from `EXT_structural_metadata`
+        #[arg(long)]
+        discard_classification: bool,
+        /// Omit `intensity` from `EXT_structural_metadata`
+        #[arg(long)]
+        discard_intensity: bool,
+        /// Omit `COLOR_0` vertex attribute
+        #[arg(long)]
+        discard_rgb: bool,
+        /// Per-point attributes to retain in EXT_structural_metadata (supports `*` / `all` wildcards, e.g. `"*"` or `"return_*,gps_time"`)
+        #[arg(long, value_name = "SPEC")]
+        attributes: Option<String>,
+        /// Shorthand for `--attributes "*"` (retains return_number, number_of_returns, point_source_id, user_data, gps_time)
+        #[arg(long)]
+        extra_attributes: bool,
         /// Emit OGC 3D Tiles 1.1 implicitTiling (.subtree) when outputting a static directory
         #[arg(long)]
         implicit_tiling: bool,
@@ -746,6 +764,9 @@ enum Commands {
         /// Emit OGC 3D Tiles 1.1 implicitTiling (.subtree) when outputting a static directory
         #[arg(long)]
         implicit_tiling: bool,
+        /// Optional maximum leaf tile span in meters (raises --leaf-zoom automatically to preserve SPZ 24-bit precision)
+        #[arg(long, value_name = "METERS")]
+        max_tile_span_m: Option<f64>,
         /// Disable gzip compression on `.glb` tiles and `tileset.json`
         #[arg(long)]
         no_gzip: bool,
@@ -1170,6 +1191,12 @@ fn main() -> Result<()> {
             meshopt,
             no_quantize,
             quantize: _quantize,
+            draco_precision_meters,
+            discard_classification,
+            discard_intensity,
+            discard_rgb,
+            attributes,
+            extra_attributes,
             implicit_tiling,
             workers,
         } => {
@@ -1178,6 +1205,11 @@ fn main() -> Result<()> {
             let vdatum = match vertical_datum.to_ascii_lowercase().as_str() {
                 "preserve" | "raw" => VerticalDatumMode::Preserve,
                 _ => VerticalDatumMode::Wgs84,
+            };
+            let resolved_attrs = if extra_attributes && attributes.is_none() {
+                Some("*".to_string())
+            } else {
+                attributes
             };
             let stats = cesium_tiler_core::pointcloud::build_pointcloud_pyramid(
                 &cesium_tiler_core::pointcloud::PointCloudConfig {
@@ -1191,6 +1223,11 @@ fn main() -> Result<()> {
                     geoid_grid,
                     gzip: !no_gzip,
                     compression: eff_compression,
+                    draco_precision_meters,
+                    discard_classification,
+                    discard_intensity,
+                    discard_rgb,
+                    attributes_spec: resolved_attrs,
                     implicit_tiling,
                     workers,
                     ..Default::default()
@@ -1225,6 +1262,7 @@ fn main() -> Result<()> {
             min_importance,
             spz_only,
             implicit_tiling,
+            max_tile_span_m,
             no_gzip,
             workers,
         } => {
@@ -1276,6 +1314,7 @@ fn main() -> Result<()> {
                     min_importance,
                     spz_only,
                     implicit_tiling,
+                    max_tile_span_m,
                     gzip: !no_gzip,
                     workers,
                 },

@@ -35,7 +35,13 @@ pub(crate) fn encode_spill_record(buf: &mut Vec<u8>, coord: TileCoord, p: &LasPo
     buf.extend_from_slice(&p.rgb);
     buf.push(p.classification);
     buf.extend_from_slice(&p.intensity.to_le_bytes());
-    buf.extend_from_slice(&[0u8; 2]);
+    buf.push(p.return_number);
+    buf.push(p.number_of_returns);
+    buf.push(p.user_data);
+    buf.extend_from_slice(&[0u8; 1]);
+    buf.extend_from_slice(&p.point_source_id.to_le_bytes());
+    buf.extend_from_slice(&[0u8; 8]);
+    buf.extend_from_slice(&p.gps_time.to_le_bytes());
 }
 
 #[inline]
@@ -49,6 +55,11 @@ pub(crate) fn decode_spill_record(b: &[u8]) -> (TileCoord, LasPoint) {
     let rgb = [b[36], b[37], b[38]];
     let classification = b[39];
     let intensity = read_u16_le(&b[40..42]);
+    let return_number = b[42];
+    let number_of_returns = b[43];
+    let user_data = b[44];
+    let point_source_id = read_u16_le(&b[46..48]);
+    let gps_time = read_f64_le(&b[56..64]);
     (
         TileCoord::new(z, tx, ty),
         LasPoint {
@@ -58,6 +69,11 @@ pub(crate) fn decode_spill_record(b: &[u8]) -> (TileCoord, LasPoint) {
             rgb,
             classification,
             intensity,
+            return_number,
+            number_of_returns,
+            user_data,
+            point_source_id,
+            gps_time,
         },
     )
 }

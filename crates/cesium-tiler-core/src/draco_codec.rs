@@ -44,6 +44,26 @@ pub struct DracoEncodedMesh {
     pub texcoord_id: Option<i32>,
 }
 
+/// Encoded `.drc` payload and glTF `KHR_draco_mesh_compression` attribute IDs
+/// for a `POINTS` point cloud.
+#[derive(Debug, Clone)]
+pub struct DracoEncodedPointCloud {
+    /// Raw Draco `.drc` bitstream bytes.
+    pub drc_bytes: Vec<u8>,
+    /// Draco attribute ID for `POSITION`.
+    pub position_id: i32,
+    /// Optional Draco attribute ID for `COLOR_0` (`VEC4` `u8` normalized).
+    pub color_id: Option<i32>,
+    /// Optional Draco attribute ID for `_FEATURE_ID_0` (`SCALAR` `u32`).
+    pub feature_id: Option<i32>,
+}
+
+/// Compute Draco `POSITION` quantization bits (`8..=22`) for a desired metric precision.
+pub fn quantization_bits_for_precision(span_m: f32, precision_m: f32) -> u32 {
+    let steps = (span_m.max(1e-3) / precision_m.max(1e-6)).ceil().max(2.0);
+    (steps.log2().ceil() as u32).clamp(8, 22)
+}
+
 /// Return `true` when the `draco` Cargo feature is compiled in.
 pub const fn is_draco_available() -> bool {
     cfg!(feature = "draco")
@@ -160,6 +180,117 @@ pub fn encode_draco_mesh(
     _indices: &[u32],
     _opts: DracoOptions,
 ) -> Result<DracoEncodedMesh> {
+    anyhow::bail!(
+        "KHR_draco_mesh_compression requested, but this binary was built without `--features draco` (rebuild with `cargo build --release --features draco`)"
+    )
+}
+
+/// Encode a `POINTS` point cloud into a Draco `.drc` bitstream for `KHR_draco_mesh_compression`.
+#[cfg(feature = "draco")]
+pub fn encode_draco_pointcloud(
+    positions: &[[f32; 3]],
+    colors: Option<&[[u8; 4]]>,
+    feature_ids: Option<&[u32]>,
+    position_bits: u32,
+    compression_level: i32,
+) -> Result<DracoEncodedPointCloud> {
+    use anyhow::bail;
+    use draco_core::{
+        DataType, EncoderBuffer, EncoderOptions, GeometryAttributeType, PointAttribute, PointCloud,
+        PointCloudEncoder,
+    };
+
+    if positions.is_empty() {
+        bail!("Draco point-cloud encoder requires non-empty positions");
+    }
+
+    let mut pc = PointCloud::new();
+    pc.set_num_points(positions.len());
+    let mut enc_opts = EncoderOptions::new();
+    enc_opts.set_compression_level(compression_level.clamp(0, 10));
+
+    let mut pos_attr = PointAttribute::new();
+    pos_attr.init(
+        GeometryAttributeType::Position,
+        3,
+        DataType::Float32,
+        false,
+        positions.len(),
+    );
+    let pos_flat: Vec<f32> = positions.iter().flat_map(|p| *p).collect();
+    pos_attr.buffer_mut().update_f32s_le(0, &pos_flat);
+    pos_attr.set_identity_mapping();
+    let position_id = pc.add_attribute(pos_attr);
+    enc_opts.set_attribute_quantization(position_id, position_bits.clamp(2, 30) as i32);
+
+    let color_id = if let Some(cols) = colors {
+        if cols.len() == positions.len() {
+            let mut col_attr = PointAttribute::new();
+            col_attr.init(
+                GeometryAttributeType::Color,
+                4,
+                DataType::Uint8,
+                true,
+                cols.len(),
+            );
+            let col_flat: Vec<u8> = cols.iter().flat_map(|c| *c).collect();
+            col_attr.buffer_mut().write(0, &col_flat);
+            col_attr.set_identity_mapping();
+            let id = pc.add_attribute(col_attr);
+            Some(id)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let feature_id = if let Some(fids) = feature_ids {
+        if fids.len() == positions.len() {
+            let mut fid_attr = PointAttribute::new();
+            fid_attr.init(
+                GeometryAttributeType::Generic,
+                1,
+                DataType::Uint32,
+                false,
+                fids.len(),
+            );
+            let fid_bytes: Vec<u8> = fids.iter().flat_map(|f| f.to_le_bytes()).collect();
+            fid_attr.buffer_mut().write(0, &fid_bytes);
+            fid_attr.set_identity_mapping();
+            let id = pc.add_attribute(fid_attr);
+            Some(id)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let mut encoder = PointCloudEncoder::new();
+    encoder.set_point_cloud(pc);
+    let mut buffer = EncoderBuffer::new();
+    encoder
+        .encode(&enc_opts, &mut buffer)
+        .map_err(|e| anyhow::anyhow!("Draco point-cloud encode failed: {e}"))?;
+
+    Ok(DracoEncodedPointCloud {
+        drc_bytes: buffer.data().to_vec(),
+        position_id,
+        color_id,
+        feature_id,
+    })
+}
+
+/// Stub when compiled without `--features draco`.
+#[cfg(not(feature = "draco"))]
+pub fn encode_draco_pointcloud(
+    _positions: &[[f32; 3]],
+    _colors: Option<&[[u8; 4]]>,
+    _feature_ids: Option<&[u32]>,
+    _position_bits: u32,
+    _compression_level: i32,
+) -> Result<DracoEncodedPointCloud> {
     anyhow::bail!(
         "KHR_draco_mesh_compression requested, but this binary was built without `--features draco` (rebuild with `cargo build --release --features draco`)"
     )
