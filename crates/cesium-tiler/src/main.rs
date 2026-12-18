@@ -836,6 +836,24 @@ enum Commands {
         #[arg(long, default_value = "wgs84")]
         vertical_datum: String,
     },
+    /// Convert CityGML 2.0/3.0 (.gml/.citygml) LoD2/LoD3 buildings into semantic 3D Tiles 1.1.
+    BuildCitygml {
+        /// Input .gml or .citygml file (WGS84 lon/lat/alt coordinates)
+        #[arg(short, long)]
+        input: PathBuf,
+        /// Output directory (tileset.json + {z}/{x}/{y}.glb)
+        #[arg(short, long, default_value = "./output/citygml")]
+        output: PathBuf,
+        /// Quadtree tile zoom level (10..=20, default: 17)
+        #[arg(long, default_value_t = 17)]
+        leaf_zoom: u8,
+        /// Optional source CRS override (e.g. "EPSG:2154"); auto-detected from XML srsName if omitted
+        #[arg(long)]
+        source_srs: Option<String>,
+        /// Optional vertical offset in meters (default: 0.0)
+        #[arg(long, default_value_t = 0.0)]
+        vertical_shift: f64,
+    },
     /// Show detected host hardware (CPU, RAM, wgpu GPUs, disk, geoids) and GDAL version.
     Info,
 }
@@ -1972,6 +1990,30 @@ fn main() -> Result<()> {
             println!(
                 "Instanced 3D Tiles 1.1 complete: {} instances -> {} .glb tiles ({} B) -> '{}'",
                 stats.instance_count,
+                stats.tiles_written,
+                stats.total_glb_bytes,
+                output.display()
+            );
+        }
+        Commands::BuildCitygml {
+            input,
+            output,
+            leaf_zoom,
+            source_srs,
+            vertical_shift,
+        } => {
+            let stats =
+                cesium_tiler_core::build_citygml_tileset(&cesium_tiler_core::CityGmlConfig {
+                    input,
+                    output: output.clone(),
+                    leaf_zoom,
+                    source_srs,
+                    vertical_shift,
+                })?;
+            println!(
+                "CityGML 3D Tiles 1.1 complete: {} buildings, {} surfaces -> {} .glb tiles ({} B) -> '{}'",
+                stats.buildings,
+                stats.polygons,
                 stats.tiles_written,
                 stats.total_glb_bytes,
                 output.display()

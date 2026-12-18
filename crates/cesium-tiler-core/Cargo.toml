@@ -24,6 +24,7 @@ flate2.workspace = true
 flatgeobuf.workspace = true
 gdal-sys.workspace = true
 geozero = { version = "0.15", default-features = false }
+roxmltree = "0.21"
 laz.workspace = true
 libc.workspace = true
 log.workspace = true

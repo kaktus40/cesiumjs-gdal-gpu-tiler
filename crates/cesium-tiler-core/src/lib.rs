@@ -33,6 +33,7 @@
 //! - **I/O & Storage**: [`vrt`], [`gdal_io`], [`storage`], [`checkpoint`], [`gzip_fast`], [`progress`].
 
 pub mod checkpoint;
+pub mod citygml;
 pub mod ellipsoid;
 pub mod flatten_poly;
 pub mod gdal_io;
@@ -69,6 +70,9 @@ pub mod watermask_vec;
 
 /// Curated top-level imports for library users (`use cesium_tiler_core::prelude::*;`).
 pub mod prelude {
+    pub use crate::citygml::{
+        build_citygml_tileset, CityGmlBuilding, CityGmlConfig, CityGmlStats, SurfaceKind,
+    };
     pub use crate::gdal_io::{
         create_synthetic_dem_geotiff, gdal_version_summary, VerticalDatumMode,
     };

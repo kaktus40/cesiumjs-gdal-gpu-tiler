@@ -522,6 +522,29 @@ impl DemMetadata {
         Ok((meta.bounds_4326, meta.nodata, bands))
     }
 
+    /// Transform `[x, y, z]` slices from `src_srs` to `EPSG:4326` in-place.
+    pub(crate) fn reproject_xyz_to_4326(src_srs: &str, pts: &mut [[f64; 3]]) -> Result<()> {
+        if pts.is_empty() {
+            return Ok(());
+        }
+        let src = OwnedSrs::from_user_input(src_srs)?;
+        let dst = OwnedSrs::from_epsg(4326)?;
+        if unsafe { sys::OSRIsSame(src.0, dst.0) } != 0 {
+            return Ok(());
+        }
+        let ct = OwnedTransform::new(&src, &dst)?;
+        let mut xs: Vec<f64> = pts.iter().map(|p| p[0]).collect();
+        let mut ys: Vec<f64> = pts.iter().map(|p| p[1]).collect();
+        let mut zs: Vec<f64> = pts.iter().map(|p| p[2]).collect();
+        ct.transform(&mut xs, &mut ys, &mut zs)?;
+        for (i, p) in pts.iter_mut().enumerate() {
+            p[0] = xs[i];
+            p[1] = ys[i];
+            p[2] = zs[i];
+        }
+        Ok(())
+    }
+
     /// Probe raster metadata from `path` using its embedded CRS (or defaulting to `EPSG:4326`).
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_with_srs(path, None)

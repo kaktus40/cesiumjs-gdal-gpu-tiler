@@ -538,6 +538,7 @@ dependencies = [
  "parquet",
  "pollster",
  "rayon",
+ "roxmltree",
  "rusqlite",
  "serde",
  "serde_json",
