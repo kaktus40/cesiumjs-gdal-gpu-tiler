@@ -76,6 +76,7 @@ All core binaries (`cesium-tiler`, `cesium-export`, `cesium-viewer`) work standa
 - [`build_voxels_demo.sh`](build_voxels_demo.sh): Zero-download `3DTILES_content_voxels` demo generating an 8-band 3D atmospheric plume GeoTIFF and exporting an octree voxel tileset (`tileset.json`, `.subtree`, `.glb`).
 - [`build_temporal_demo.sh`](build_temporal_demo.sh): Zero-download multi-date 3D Tiles 1.1 demo building `2024-01-01` and `2026-01-01` terrain epochs and linking them with `cesium-tiler build-temporal`.
 - [`build_instances_demo.sh`](build_instances_demo.sh): Zero-download `EXT_mesh_gpu_instancing` demo placing 500 instanced 3D trees around Champ-de-Mars (Paris) into compact OGC 3D Tiles 1.1 `.glb` tiles.
+- [`build_gpkg_demo.sh`](build_gpkg_demo.sh): Zero-download multi-layer `EPSG:2154` GeoPackage (`.gpkg`) demo creating `batiment`, `vegetation`, and an ignored layer, tiling selected layers via `cesium-tiler build3dtiles --layer batiment,vegetation`, and validating with `audit-archives --strict-native`.
 - [`build_citygml_demo.sh`](build_citygml_demo.sh): Zero-download CityGML 2.0 LoD2 demo converting semantic `WallSurface` / `RoofSurface` polygons into OGC 3D Tiles 1.1 with `EXT_structural_metadata`.
 - [`build_ifc_demo.sh`](build_ifc_demo.sh): Zero-download ISO-10303-21 STEP `.ifc` BIM pavilion demo (slabs, walls, roof) exported to semantic OGC 3D Tiles 1.1 (`EXT_mesh_features` + `EXT_structural_metadata`).
 

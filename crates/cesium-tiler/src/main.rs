@@ -480,6 +480,9 @@ enum Commands {
         /// the target is reached (capped at zoom 18). Default: leaf zoom unchanged.
         #[arg(long)]
         min_root_children: Option<usize>,
+        /// Optional layer name filter for multi-layer inputs such as GeoPackage (.gpkg)
+        #[arg(long = "layer", value_delimiter = ',')]
+        layer: Vec<String>,
     },
     /// Build a Mapbox-style vector tile pyramid (MVT .pbf or styled RGBA .png) from vector datasets or a Mapbox GL style JSON.
     BuildVector {
@@ -1400,6 +1403,7 @@ fn main() -> Result<()> {
             quantize: _quantize,
             workers,
             min_root_children,
+            layer,
         } => {
             let eff_compression = resolve_mesh_compression(compression, meshopt, no_quantize);
             let eff_drape_format = match drape_format {
@@ -1457,6 +1461,7 @@ fn main() -> Result<()> {
                 compression: eff_compression,
                 include_extra: !eff_buildings_only,
                 field_map: Default::default(),
+                layers: layer,
                 workers: workers.or(file_cfg.workers),
                 min_root_children,
             };

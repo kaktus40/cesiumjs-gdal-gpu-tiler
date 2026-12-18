@@ -160,6 +160,9 @@ pub struct Tiles3dConfig {
     pub include_extra: bool,
     /// Configurable OGR attribute name aliases (defaults to OSM / Overture / generic / European schemas).
     pub field_map: VectorFieldMap,
+    /// Optional layer name filter for multi-layer inputs such as GeoPackage (`.gpkg`).
+    /// Empty means all geometry layers are ingested.
+    pub layers: Vec<String>,
     pub workers: Option<usize>,
     /// Minimum number of root tileset children required for stable orthophoto draping
     /// (recommended: `>= 200`, default: `None`).
@@ -194,6 +197,7 @@ impl Default for Tiles3dConfig {
             compression: crate::meshopt_codec::MeshCompression::Quantize,
             include_extra: true,
             field_map: VectorFieldMap::default(),
+            layers: Vec::new(),
             workers: None,
             min_root_children: None,
         }
@@ -774,8 +778,31 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
         }
     }
 
+    let mut gpkg_guards: Vec<crate::gpkg::TempDirGuard> = Vec::new();
     let mut opened_files: Vec<VectorSource> = Vec::with_capacity(files.len());
     for f in &files {
+        if crate::gpkg::is_gpkg(f) {
+            let (guard, extracted) = crate::gpkg::extract_gpkg_layers_to_fgb(f, true, |lname| {
+                cfg.layers.is_empty() || cfg.layers.iter().any(|w| w.eq_ignore_ascii_case(lname))
+            })?;
+            for (lname, tmp_fgb) in extracted {
+                if let Some(of) = VectorSource::open(&tmp_fgb)? {
+                    log::info!(
+                        "Opened GPKG '{}' layer '{}' [{}] (extent=[{:.3}, {:.3}, {:.3}, {:.3}])",
+                        f.display(),
+                        lname,
+                        of.backend_name(),
+                        of.bounds_4326().west,
+                        of.bounds_4326().south,
+                        of.bounds_4326().east,
+                        of.bounds_4326().north
+                    );
+                    opened_files.push(of);
+                }
+            }
+            gpkg_guards.push(guard);
+            continue;
+        }
         if let Some(of) = VectorSource::open(f)? {
             log::info!(
                 "Opened '{}' [{}] (extent=[{:.3}, {:.3}, {:.3}, {:.3}])",

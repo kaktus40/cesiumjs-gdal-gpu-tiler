@@ -78,6 +78,10 @@ impl RawGeoms {
 }
 
 impl GeomProcessor for RawGeoms {
+    fn dimensions(&self) -> geozero::CoordDimensions {
+        geozero::CoordDimensions::xyz()
+    }
+
     fn xy(&mut self, x: f64, y: f64, _idx: usize) -> geozero::error::Result<()> {
         self.coordinate(x, y, None, None, None, None, 0)
     }
@@ -133,23 +137,17 @@ impl GeomProcessor for RawGeoms {
         _size: usize,
         _idx: usize,
     ) -> geozero::error::Result<()> {
-        if tagged {
+        if self.in_polygon {
+            self.cur_ring.clear();
+        } else if tagged {
             self.in_line = true;
             self.cur_line.clear();
-        } else if self.in_polygon {
-            self.cur_ring.clear();
         }
         Ok(())
     }
 
     fn linestring_end(&mut self, tagged: bool, _idx: usize) -> geozero::error::Result<()> {
-        if tagged {
-            if self.cur_line.len() >= 2 {
-                self.lines_z.push(std::mem::take(&mut self.cur_line));
-            }
-            self.cur_line.clear();
-            self.in_line = false;
-        } else if self.in_polygon {
+        if self.in_polygon {
             if self.cur_ring.len() >= 2 {
                 let first = self.cur_ring[0];
                 let last = *self.cur_ring.last().unwrap();
@@ -161,6 +159,12 @@ impl GeomProcessor for RawGeoms {
                 self.cur_poly.push(std::mem::take(&mut self.cur_ring));
             }
             self.cur_ring.clear();
+        } else if tagged {
+            if self.cur_line.len() >= 2 {
+                self.lines_z.push(std::mem::take(&mut self.cur_line));
+            }
+            self.cur_line.clear();
+            self.in_line = false;
         }
         Ok(())
     }

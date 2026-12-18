@@ -38,6 +38,7 @@ pub mod ellipsoid;
 pub mod flatten_poly;
 pub mod gdal_io;
 pub mod geoid;
+pub mod gpkg;
 pub mod gpu;
 pub mod gzip_fast;
 pub mod ifc;
