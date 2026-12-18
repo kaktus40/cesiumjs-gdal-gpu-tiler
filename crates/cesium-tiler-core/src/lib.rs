@@ -35,6 +35,7 @@
 pub mod checkpoint;
 pub mod citygml;
 pub mod combine;
+pub mod convert_tileset;
 pub mod draco_codec;
 pub mod ellipsoid;
 pub mod flatten_poly;
@@ -81,6 +82,9 @@ pub mod prelude {
     pub use crate::combine::{
         combine_tilesets, parse_combine_spec, ChildPlacement, CombineRefine, CombineStats,
         CombineTilesetInput,
+    };
+    pub use crate::convert_tileset::{
+        convert_implicit_to_explicit, ConvertTilesetConfig, ConvertTilesetStats,
     };
     pub use crate::gdal_io::{
         create_synthetic_dem_geotiff, gdal_version_summary, VerticalDatumMode,

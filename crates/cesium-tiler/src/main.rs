@@ -872,6 +872,21 @@ enum Commands {
         #[arg(long)]
         copy_assets: bool,
     },
+    /// Convert an implicit 3D Tiles 1.1 tileset (.subtree) into an explicit tileset.json hierarchy.
+    ConvertTileset {
+        /// Input directory containing an implicit tileset.json + subtrees/
+        #[arg(short, long)]
+        input: PathBuf,
+        /// Output directory for the explicit tileset.json
+        #[arg(short, long, default_value = "./output/explicit")]
+        output: PathBuf,
+        /// Optional maximum relative subdivision depth
+        #[arg(long)]
+        max_depth: Option<u8>,
+        /// Copy referenced .glb payloads into the output directory
+        #[arg(long)]
+        copy_assets: bool,
+    },
     /// Convert GeoJSON Point/MultiPoint features into an EXT_mesh_gpu_instancing 3D Tiles 1.1 directory.
     BuildInstances {
         /// Input GeoJSON point file
@@ -2073,6 +2088,27 @@ fn main() -> Result<()> {
             println!(
                 "Combined 3D Tiles 1.1 complete: {} tileset(s) -> '{}'",
                 stats.tileset_count,
+                stats.output_tileset.display()
+            );
+        }
+        Commands::ConvertTileset {
+            input,
+            output,
+            max_depth,
+            copy_assets,
+        } => {
+            let stats = cesium_tiler_core::convert_implicit_to_explicit(
+                &cesium_tiler_core::ConvertTilesetConfig {
+                    input,
+                    output,
+                    max_depth,
+                    copy_assets,
+                },
+            )?;
+            println!(
+                "Explicit 3D Tiles 1.1 complete: {} node(s), {} content tile(s) -> '{}'",
+                stats.node_count,
+                stats.content_tiles,
                 stats.output_tileset.display()
             );
         }

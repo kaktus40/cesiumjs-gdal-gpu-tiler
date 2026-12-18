@@ -85,6 +85,118 @@ fn detect_profile(meta: &HashMap<String, String>, tables: &[String]) -> &'static
     "unknown"
 }
 
+fn inspect_glb_json(raw: &[u8]) -> Option<Value> {
+    let data = gunzip_if(raw);
+    if data.len() < 20 || &data[..4] != b"glTF" {
+        return None;
+    }
+    let total = u32::from_le_bytes(data[8..12].try_into().ok()?) as usize;
+    let mut off = 12usize;
+    while off + 8 <= total.min(data.len()) {
+        let clen = u32::from_le_bytes(data[off..off + 4].try_into().ok()?) as usize;
+        let ctype = &data[off + 4..off + 8];
+        let body = &data[off + 8..(off + 8 + clen).min(data.len())];
+        if ctype == b"JSON" {
+            return serde_json::from_slice(body).ok();
+        }
+        off += 8 + clen;
+    }
+    None
+}
+
+fn collect_glb_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if p.is_dir() {
+            collect_glb_files(&p, out);
+        } else if p
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+        {
+            out.push(p);
+        }
+    }
+}
+
+fn print_dir_glb_metadata_summary(dir: &Path, sample_glb: usize) {
+    let mut glbs = Vec::new();
+    collect_glb_files(dir, &mut glbs);
+    glbs.sort();
+    if sample_glb > 0 && glbs.len() > sample_glb {
+        glbs.truncate(sample_glb);
+    }
+    if glbs.is_empty() {
+        return;
+    }
+    let mut ext_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut meta_classes: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut total_features = 0usize;
+    for p in &glbs {
+        let Ok(bytes) = std::fs::read(p) else {
+            continue;
+        };
+        let Some(g) = inspect_glb_json(&bytes) else {
+            continue;
+        };
+        if let Some(exts) = g.get("extensionsUsed").and_then(Value::as_array) {
+            for e in exts.iter().filter_map(Value::as_str) {
+                *ext_counts.entry(e.to_string()).or_default() += 1;
+            }
+        }
+        if let Some(sm) = g
+            .get("extensions")
+            .and_then(|e| e.get("EXT_structural_metadata"))
+        {
+            if let Some(tables) = sm.get("propertyTables").and_then(Value::as_array) {
+                for t in tables {
+                    total_features += t.get("count").and_then(Value::as_u64).unwrap_or(0) as usize;
+                }
+            }
+            if let Some(classes) = sm
+                .get("schema")
+                .and_then(|s| s.get("classes"))
+                .and_then(Value::as_object)
+            {
+                for (cname, cobj) in classes {
+                    let entry = meta_classes.entry(cname.clone()).or_default();
+                    if let Some(props) = cobj.get("properties").and_then(Value::as_object) {
+                        for (pname, pobj) in props {
+                            let ty = pobj
+                                .get("type")
+                                .and_then(Value::as_str)
+                                .unwrap_or("UNKNOWN")
+                                .to_string();
+                            entry.insert(pname.clone(), ty);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !ext_counts.is_empty() {
+        let summary: Vec<String> = ext_counts
+            .into_iter()
+            .map(|(k, v)| format!("{k} ({v}/{})", glbs.len()))
+            .collect();
+        println!("  glTF extensions      : {}", summary.join(", "));
+    }
+    if !meta_classes.is_empty() {
+        println!(
+            "  Structural metadata  : {total_features} features across {} class(es)",
+            meta_classes.len()
+        );
+        for (cname, props) in meta_classes {
+            let prop_list: Vec<String> =
+                props.into_iter().map(|(k, v)| format!("{k}:{v}")).collect();
+            println!("    class '{cname}' -> {}", prop_list.join(", "));
+        }
+    }
+}
+
 fn inspect_glb_props(raw: &[u8]) -> Option<(usize, Vec<String>)> {
     let data = gunzip_if(raw);
     if data.len() < 12 || &data[..4] != b"glTF" {
@@ -169,6 +281,7 @@ fn audit_one(
                 println!("============================================================");
                 println!("Directory : {}", path.display());
                 report.print_human();
+                print_dir_glb_metadata_summary(path, sample_glb);
             }
             return Ok(Some(report));
         }
