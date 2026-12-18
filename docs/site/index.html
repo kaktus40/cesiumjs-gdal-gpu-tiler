@@ -246,11 +246,11 @@
         </div>
         <div class="card">
           <h3>3D Gaussian Splats (SPZ2)</h3>
-          <p><code>build-splats</code> tiles <code>.ply</code>/<code>.splat</code> scenes into <code>KHR_gaussian_splatting</code> pyramids with an embedded SPZ v3 blob (<code>bufferView</code> 0) and voxel-merged REPLACE LODs.</p>
+          <p><code>build-splats</code> tiles <code>.ply</code>/<code>.splat</code>/<code>.spz</code> scenes into <code>KHR_gaussian_splatting</code> pyramids with an embedded SPZ v3 blob (<code>bufferView</code> 0), <code>--spz-only</code> mode, and voxel-merged REPLACE LODs.</p>
         </div>
         <div class="card">
-          <h3>BIM, CityGML &amp; GPU Instancing</h3>
-          <p><code>build-citygml</code>, <code>build-ifc</code>, and <code>build-instances</code> convert CityGML LoD2/3, ISO-10303-21 STEP BIM, and instanced points into semantic 3D Tiles 1.1 with KTX2 UASTC/ETC1S textures.</p>
+          <h3>BIM, CityGML, Composition &amp; Draco</h3>
+          <p><code>build-citygml</code>, <code>build-ifc</code>, <code>build-instances</code>, <code>combine-tilesets</code>, and <code>convert-tileset</code> handle semantic 3D Tiles 1.1, implicit-to-explicit conversion, KTX2 textures, and optional pure-Rust <code>KHR_draco_mesh_compression</code>.</p>
         </div>
         <div class="card">
           <h3>Pure-Rust LAZ Point Clouds</h3>
@@ -262,7 +262,7 @@
         </div>
         <div class="card">
           <h3>Zero-Dependency Server &amp; Export</h3>
-          <p><code>cesium-viewer</code> and <code>cesium-export</code> require no GDAL or external SQLite and support sharded PMTiles v3 &amp; MariaDB.</p>
+          <p><code>cesium-viewer</code> (with interactive Georeference Assistant) and <code>cesium-export</code> require no GDAL or external SQLite and support sharded PMTiles v3 &amp; MariaDB.</p>
         </div>
         <div class="card">
           <h3>Autonomous Recipes</h3>

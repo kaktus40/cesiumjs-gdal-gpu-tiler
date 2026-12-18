@@ -271,9 +271,9 @@ flowchart LR
         P_VEC["cesium-tiler build-vector<br/>Mapbox Style -> WebP / PNG / MVT"]
         P_3D["cesium-tiler build3dtiles<br/>OGC 3D Tiles 1.1 (Quantize/Meshopt + WebP/KTX2)"]
         P_PC["cesium-tiler build-pointcloud<br/>OGC 3D Tiles 1.1 POINTS"]
-        P_MESH["cesium-tiler build-mesh<br/>Octree + QEM + Per-Tile Sub-Atlas"]
-        P_3DGS["cesium-tiler build-splats<br/>KHR_gaussian_splatting + SPZ2"]
-        P_BIM["cesium-tiler build-instances / build-citygml / build-ifc<br/>GPU Instancing, CityGML LoD2/3 &amp; STEP BIM"]
+        P_MESH["cesium-tiler build-mesh<br/>Octree + QEM + Sub-Atlas + Draco"]
+        P_3DGS["cesium-tiler build-splats<br/>KHR_gaussian_splatting + SPZ2 (.ply/.splat/.spz)"]
+        P_BIM["cesium-tiler build-instances / build-citygml / build-ifc / combine-tilesets / convert-tileset<br/>GPU Instancing, CityGML, STEP BIM, Composition &amp; Implicit-to-Explicit"]
         P_GEO["build-geocoder<br/>FTS5 + Trigram + R*Tree Index"]
     end
 
