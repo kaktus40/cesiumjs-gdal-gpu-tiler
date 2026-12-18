@@ -225,8 +225,10 @@
               tileFormat: "terrain",
               yScheme: "tms",
             });
-            viewer.terrainProvider = new PMTilesTerrainProvider({ source: terrainSource, cesium: Cesium });
-            info.push("Terrain (cesium-pmtiles)");
+            const tp = new PMTilesTerrainProvider({ source: terrainSource, cesium: Cesium });
+            await tp.readyPromise;
+            viewer.terrainProvider = tp;
+            info.push(`Terrain (cesium-pmtiles z0..${tp.maximumLevel ?? "?"})`);
           } else {
             const base = cfg.terrain.replace(/\/$/, "");
             const layer = await (await fetch(`${base}/layer.json`, { cache: "no-store" })).json();

@@ -123,6 +123,7 @@ dst.execute("CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT)")
 dst.execute("CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB, PRIMARY KEY (zoom_level, tile_column, tile_row))")
 W, S, E, N = 2.2775, 48.8500, 2.2990, 48.8670
 max_z = 17
+avail = []
 for z in range(0, max_z + 1):
     deg = 180.0 / (1 << z)
     nx, ny = 2 << z, 1 << z
@@ -135,12 +136,14 @@ for z in range(0, max_z + 1):
         (z, x0, x1, y0, y1),
     ).fetchall()
     dst.executemany("INSERT INTO tiles VALUES (?, ?, ?, ?)", rows)
+    avail.append([{"startX": x0, "startY": y0, "endX": x1, "endY": y1}])
 for k, v in src.execute("SELECT name, value FROM metadata").fetchall():
     if k == "maxzoom": v = str(max_z)
     if k == "layer.json":
         lj = json.loads(v)
         lj["maxzoom"] = max_z
         lj["bounds"] = [W, S, E, N]
+        lj["available"] = avail
         v = json.dumps(lj)
     dst.execute("INSERT INTO metadata VALUES (?, ?)", (k, v))
 dst.commit()
