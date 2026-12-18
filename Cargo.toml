@@ -39,7 +39,7 @@ rusqlite = "0.44"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-wgpu = "31"
+wgpu = { version = "31", default-features = false, features = ["std", "metal", "gles", "vulkan", "wgsl"] }
 
 [profile.release]
 lto = "thin"
