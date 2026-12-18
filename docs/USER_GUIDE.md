@@ -451,6 +451,8 @@ cesium-tiler build-citygml -i ./buildings.gml -o ./output/citygml --source-srs E
 cesium-tiler build-ifc -i ./model.ifc -o ./output/ifc --origin 2.2901,48.8581,35.0
 ```
 
+![Live GitHub Pages Paris demo with cesium-pmtiles terrain, IGN BD TOPO buildings, LiDAR RGB, SPZ2 Eiffel Tower splats, GPU-instanced trees, CityGML LoD2 and IFC STEP BIM](images/demo_pages_v060_paris.png)
+
 ### 5.4d Air-Gapped Multi-Engine Kit (`recipes/air_gapped_kit.sh`)
 Generates a complete Zero-ion bundle (Terrain `quantized-mesh-1.0`, Orthoimagery TMS/PMTiles, Draped 3D Buildings with BAN addresses in France, Textured Mesh, Point Cloud, Gaussian Splats, and Offline Geocoder) for any `--bbox W,S,E,N` (with optional `--fetch` from IGN Geoplateforme and automatic synthetic fallback), consumable by CesiumJS, Cesium for Unity, and Cesium for Unreal:
 

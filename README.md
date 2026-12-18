@@ -46,13 +46,17 @@ A complete, provider-agnostic **Rust + GDAL + WebGPU (`wgpu`)** geospatial tilin
 | **Air-Gapped Cesium for Unity — IGN Terrain + Ortho + 3D Buildings** | **Air-Gapped Cesium for Unreal 5.8 — IGN Terrain + Ortho + 3D Buildings** |
 | ![Zero-ion air-gapped Paris scene in Unity 6 with Cesium for Unity: quantized-mesh terrain, IGN orthoimagery, and draped 3D buildings](docs/images/unity_air_gapped_paris.png) | ![Zero-ion air-gapped Paris scene in Unreal Engine 5.8 with Cesium for Unreal: quantized-mesh terrain, IGN orthoimagery, and draped 3D buildings](docs/images/unreal_air_gapped_paris.png) |
 
+**Live GitHub Pages Demo (`cesium-pmtiles` Terrain + BD TOPO + LiDAR + SPZ2 Splats + Instancing + CityGML + IFC)**
+
+![Live GitHub Pages Paris demo with cesium-pmtiles terrain, IGN BD TOPO buildings, LiDAR RGB, SPZ2 Eiffel Tower splats, GPU-instanced trees, CityGML LoD2 and IFC STEP BIM](docs/images/demo_pages_v060_paris.png)
+
 ---
 
 > **Try it live:** [GitHub Pages site](https://kaktus40.github.io/cesiumjs-gdal-gpu-tiler/) ·
 > [interactive demo](https://kaktus40.github.io/cesiumjs-gdal-gpu-tiler/demo/) ([`demo/`](demo/) —
-> quantized-mesh terrain + IGN ORTHO HR imagery + IGN BD TOPO buildings + LiDAR HD RGB point cloud +
-> SPZ2 Gaussian splats (incl. a dedicated dense Eiffel Tower SPZ2 splat from the adjacent IGN LiDAR tile)
-> over Paris Trocadéro, zero backend; regenerate with
+> `cesium-pmtiles` quantized-mesh terrain + IGN ORTHO HR imagery + IGN BD TOPO buildings + LiDAR HD RGB point cloud +
+> SPZ2 Gaussian splats (incl. a dedicated dense Eiffel Tower SPZ2 splat from the adjacent IGN LiDAR tile) +
+> GPU-instanced trees, CityGML LoD2, and IFC STEP BIM over Paris Trocadéro & Champ-de-Mars, zero backend; regenerate with
 > [`recipes/build_pages_demo.sh`](recipes/build_pages_demo.sh)).
 > Social preview banner: [`docs/images/social-preview.png`](docs/images/social-preview.png)
 > (upload it in *Settings → Social preview* on GitHub).
