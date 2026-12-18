@@ -143,7 +143,9 @@ for k, v in src.execute("SELECT name, value FROM metadata").fetchall():
         lj = json.loads(v)
         lj["maxzoom"] = max_z
         lj["bounds"] = [W, S, E, N]
-        lj["available"] = avail
+        # PMTilesTerrainProvider@0.4.1 passes available ranges directly to Cesium.TileAvailability
+        # without flipping TMS->XYZ; omitting available avoids rejecting Northern Hemisphere tiles.
+        lj.pop("available", None)
         v = json.dumps(lj)
     dst.execute("INSERT INTO metadata VALUES (?, ?)", (k, v))
 dst.commit()
