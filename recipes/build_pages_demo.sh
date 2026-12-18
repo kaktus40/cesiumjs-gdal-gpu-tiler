@@ -173,15 +173,20 @@ rm -f /tmp/pages_demo_bati.sqlite*
 "$CESIUM_TILER" build3dtiles -i /tmp/pages_demo_batiment_filtered.fgb -o /tmp/pages_demo_bati.sqlite --format sqlite --dem "$TERRAIN_SRC" --compression meshopt --leaf-zoom 17 --bbox 2.2810,48.8525,2.2970,48.8660
 "$CESIUM_EXPORT" -i /tmp/pages_demo_bati.sqlite -o "$OUT_DIR/buildings" --gunzip
 
-echo "Exporting full LiDAR/splat pyramids (all leaves, z<=16)..."
-# Full pyramids are committed now (no z<=15 pruning): the earlier prune removed
-# the dense z16 leaf tiles that carry most of the LiDAR detail at demo zoom.
-rm -rf /tmp/pages_demo_pc_full /tmp/pages_demo_splats_full
-"$CESIUM_EXPORT" -i "$SRC_DIR/pointcloud.sqlite" -o /tmp/pages_demo_pc_full --gunzip --resume
-"$CESIUM_EXPORT" -i "$SRC_DIR/splats.sqlite"  -o /tmp/pages_demo_splats_full --gunzip --resume
-mkdir -p "$OUT_DIR/lidar" "$OUT_DIR/splats"
-cp -a /tmp/pages_demo_pc_full/. "$OUT_DIR/lidar/"
-cp -a /tmp/pages_demo_splats_full/. "$OUT_DIR/splats/"
+echo "Building WGS84-aligned LiDAR/splat pyramids (all leaves, z<=16)..."
+rm -rf /tmp/pages_demo_pc_full /tmp/pages_demo_splats_full /tmp/pages_demo_pc.sqlite* /tmp/pages_demo_splats.sqlite*
+if [ -f "$SRC_DIR/lidar_sampled.laz" ]; then
+  "$CESIUM_TILER" build-pointcloud -i "$SRC_DIR/lidar_sampled.laz" -o /tmp/pages_demo_pc.sqlite --format sqlite --source-srs EPSG:2154 --vertical-datum wgs84 --leaf-zoom 16 --no-gzip
+  "$CESIUM_EXPORT" -i /tmp/pages_demo_pc.sqlite -o "$OUT_DIR/lidar" --gunzip
+else
+  "$CESIUM_EXPORT" -i "$SRC_DIR/pointcloud.sqlite" -o "$OUT_DIR/lidar" --gunzip --resume
+fi
+if [ -f "$SRC_DIR/lidar_splats.ply" ]; then
+  "$CESIUM_TILER" build-splats -i "$SRC_DIR/lidar_splats.ply" -o /tmp/pages_demo_splats.sqlite --format sqlite --source-srs EPSG:2154 --vertical-datum wgs84 --leaf-zoom 16 --lod-levels 3 --no-gzip
+  "$CESIUM_EXPORT" -i /tmp/pages_demo_splats.sqlite -o "$OUT_DIR/splats" --gunzip
+else
+  "$CESIUM_EXPORT" -i "$SRC_DIR/splats.sqlite" -o "$OUT_DIR/splats" --gunzip --resume
+fi
 
 echo "Building dedicated Eiffel Tower SPZ2 splats from the adjacent tile..."
 # Tower footprint in Lambert-93 (BD TOPO base volume bbox 648152..648323 E,
@@ -207,7 +212,7 @@ pdal pipeline /tmp/pages_demo_tower/crop.json
 pdal pipeline /tmp/pages_demo_tower/splats.json
 python3 "$SPLAT_PY" /tmp/pages_demo_tower/lidar_tower.csv /tmp/pages_demo_tower/lidar_tower.ply
 rm -f /tmp/pages_demo_tower_splats.sqlite*
-"$CESIUM_TILER" build-splats -i /tmp/pages_demo_tower/lidar_tower.ply -o /tmp/pages_demo_tower_splats.sqlite --format sqlite --source-srs EPSG:2154 --vertical-datum preserve --leaf-zoom 17 --lod-levels 3 --no-gzip
+"$CESIUM_TILER" build-splats -i /tmp/pages_demo_tower/lidar_tower.ply -o /tmp/pages_demo_tower_splats.sqlite --format sqlite --source-srs EPSG:2154 --vertical-datum wgs84 --leaf-zoom 17 --lod-levels 3 --no-gzip
 "$CESIUM_EXPORT" -i /tmp/pages_demo_tower_splats.sqlite -o "$OUT_DIR/tower_splats" --gunzip
 
 python3 - <<'PYEOF'
