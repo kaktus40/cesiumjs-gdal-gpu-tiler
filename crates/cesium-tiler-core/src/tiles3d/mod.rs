@@ -1117,12 +1117,16 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                                 } else {
                                     1.0
                                 };
-                                let tex_w =
+                                let mut tex_w =
                                     (raw_w * scale).round().clamp(16.0, drape_max_size as f64)
                                         as usize;
-                                let tex_h =
+                                let mut tex_h =
                                     (raw_h * scale).round().clamp(16.0, drape_max_size as f64)
                                         as usize;
+                                if cfg.drape_format == crate::imagery::DrapeTextureFormat::Ktx2 {
+                                    tex_w = ((tex_w + 3) & !3).min(drape_max_size.max(4) & !3);
+                                    tex_h = ((tex_h + 3) & !3).min(drape_max_size.max(4) & !3);
+                                }
                                 rdr.read_geodetic_bbox_rgba(w, s, e, n, tex_w, tex_h)
                                     .ok()
                                     .flatten()

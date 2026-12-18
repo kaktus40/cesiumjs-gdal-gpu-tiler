@@ -680,6 +680,56 @@ fn build_ktx2_tool_args(
     args
 }
 
+fn align_up_4(n: usize) -> usize {
+    let clamped = n.max(4);
+    (clamped + 3) & !3
+}
+
+/// Resample an RGBA buffer to multiples of 4 so WebGL S3TC/RGTC/BPTC KTX2 transcoding succeeds.
+fn resize_rgba_bilinear(
+    rgba: &[u8],
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+) -> Vec<u8> {
+    if src_w == dst_w && src_h == dst_h {
+        return rgba.to_vec();
+    }
+    let mut out = vec![0u8; dst_w * dst_h * 4];
+    for y in 0..dst_h {
+        let sy = if dst_h > 1 {
+            (y as f64) * ((src_h - 1) as f64) / ((dst_h - 1) as f64)
+        } else {
+            0.0
+        };
+        let y0 = (sy.floor() as usize).min(src_h - 1);
+        let y1 = (y0 + 1).min(src_h - 1);
+        let fy = sy - (y0 as f64);
+        for x in 0..dst_w {
+            let sx = if dst_w > 1 {
+                (x as f64) * ((src_w - 1) as f64) / ((dst_w - 1) as f64)
+            } else {
+                0.0
+            };
+            let x0 = (sx.floor() as usize).min(src_w - 1);
+            let x1 = (x0 + 1).min(src_w - 1);
+            let fx = sx - (x0 as f64);
+            let dst_idx = (y * dst_w + x) * 4;
+            for c in 0..4 {
+                let p00 = rgba[(y0 * src_w + x0) * 4 + c] as f64;
+                let p10 = rgba[(y0 * src_w + x1) * 4 + c] as f64;
+                let p01 = rgba[(y1 * src_w + x0) * 4 + c] as f64;
+                let p11 = rgba[(y1 * src_w + x1) * 4 + c] as f64;
+                let top = p00 + (p10 - p00) * fx;
+                let bot = p01 + (p11 - p01) * fx;
+                out[dst_idx + c] = (top + (bot - top) * fy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
+}
+
 /// Encode a draped roof RGBA texture into JPEG, WebP, or KTX2 (`toktx`/`basisu`) using default KTX2 options.
 pub fn encode_drape_texture(
     rgba: &[u8],
@@ -713,7 +763,9 @@ pub fn encode_drape_texture_with_options(
                     "KTX2 encoding requested (--drape-format ktx2 / --atlas-format ktx2) but neither 'toktx' (Khronos KTX-Software) nor 'basisu' was found on PATH. Install KTX-Software or use webp / jpeg."
                 )
             })?;
-            let png_bytes = encode_rgba_rect(rgba, width, height, ImageryTileFormat::Png, 100)?;
+            let (kw, kh) = (align_up_4(width), align_up_4(height));
+            let ktx2_rgba = resize_rgba_bilinear(rgba, width, height, kw, kh);
+            let png_bytes = encode_rgba_rect(&ktx2_rgba, kw, kh, ImageryTileFormat::Png, 100)?;
             let seq = VSIMEM_SEQ.fetch_add(1, Ordering::Relaxed);
             let pid = std::process::id();
             let tmp_dir = std::env::temp_dir();
@@ -790,6 +842,16 @@ mod ktx2_tests {
         );
         assert!(basisu_uastc.contains(&"-uastc".to_string()));
         assert!(!basisu_uastc.contains(&"-mipmap".to_string()));
+    }
+
+    #[test]
+    fn ktx2_align_up_4_resizes_odd_dimensions() {
+        let src = vec![128u8; 13 * 10 * 4];
+        let (kw, kh) = (align_up_4(13), align_up_4(10));
+        assert_eq!((kw, kh), (16, 12));
+        let resized = resize_rgba_bilinear(&src, 13, 10, kw, kh);
+        assert_eq!(resized.len(), 16 * 12 * 4);
+        assert!(resized.iter().all(|&b| b == 128));
     }
 }
 
