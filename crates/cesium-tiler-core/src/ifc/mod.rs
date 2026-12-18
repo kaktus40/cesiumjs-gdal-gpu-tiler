@@ -1,17 +1,26 @@
 //! Native ISO-10303-21 STEP / IFC (`IFC2X3` / `IFC4`) BIM ingestion prototype
 //! into OGC 3D Tiles 1.1 `.glb` with `EXT_mesh_features` and `EXT_structural_metadata`.
 //!
-//! Role in the pipeline: parses STEP entities directly in pure Rust without
-//! requiring `IfcOpenShell`, resolves hierarchical `IFCLOCALPLACEMENT` chains,
-//! triangulates `IFCEXTRUDEDAREASOLID` and `IFCFACETEDBREP` representations,
-//! assigns semantic BIM class colors, and emits georeferenced 3D Tiles 1.1.
+//! Role in the pipeline: delegates STEP tokenization to `step`, resolves
+//! hierarchical `IFCLOCALPLACEMENT` chains, triangulates `IFCEXTRUDEDAREASOLID`
+//! and `IFCFACETEDBREP` representations, assigns semantic BIM colors, and emits
+//! `.glb` payloads via `crate::semantic_glb::encode_semantic_glb`.
+
+mod step;
 
 use crate::ellipsoid::geodetic_to_ecef;
+use crate::semantic_glb::{
+    encode_semantic_glb, enu_to_ecef_transform, MetadataColumn, SemanticGlbInput,
+};
 use crate::tiling::TileCoord;
 use anyhow::{bail, Context, Result};
 use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
+use step::{
+    as_list, as_num, as_ref, as_str, cross3, mat4_identity, mat4_mul, mat4_transform_pt,
+    mat4_transform_vec, normalize3, parse_step_entities, Mat4, StepEntity,
+};
 
 /// Configuration for [`build_ifc_tileset`].
 #[derive(Debug, Clone)]
@@ -49,282 +58,6 @@ pub struct IfcStats {
     pub triangles: usize,
     /// Total `.glb` bytes written.
     pub total_glb_bytes: usize,
-}
-
-#[derive(Debug, Clone)]
-enum StepVal {
-    Null,
-    Ref(u64),
-    Num(f64),
-    Str(String),
-    Enum,
-    List(Vec<StepVal>),
-}
-
-#[derive(Debug, Clone)]
-struct StepEntity {
-    kind: String,
-    args: Vec<StepVal>,
-}
-
-type Mat4 = [[f64; 4]; 4];
-
-fn mat4_identity() -> Mat4 {
-    [
-        [1.0, 0.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0, 0.0],
-        [0.0, 0.0, 1.0, 0.0],
-        [0.0, 0.0, 0.0, 1.0],
-    ]
-}
-
-fn mat4_mul(a: &Mat4, b: &Mat4) -> Mat4 {
-    let mut out = [[0.0; 4]; 4];
-    for r in 0..4 {
-        for c in 0..4 {
-            out[r][c] = (0..4).map(|k| a[r][k] * b[k][c]).sum();
-        }
-    }
-    out
-}
-
-fn mat4_transform_pt(m: &Mat4, p: [f64; 3]) -> [f64; 3] {
-    [
-        m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2] + m[0][3],
-        m[1][0] * p[0] + m[1][1] * p[1] + m[1][2] * p[2] + m[1][3],
-        m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2] + m[2][3],
-    ]
-}
-
-fn mat4_transform_vec(m: &Mat4, v: [f64; 3]) -> [f64; 3] {
-    normalize3([
-        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
-        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
-        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
-    ])
-}
-
-fn normalize3(v: [f64; 3]) -> [f64; 3] {
-    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if l > 1e-12 {
-        [v[0] / l, v[1] / l, v[2] / l]
-    } else {
-        [0.0, 0.0, 1.0]
-    }
-}
-
-fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn strip_step_comments(src: &str) -> String {
-    let mut out = String::with_capacity(src.len());
-    let bytes = src.as_bytes();
-    let mut i = 0;
-    let mut in_str = false;
-    while i < bytes.len() {
-        if bytes[i] == b'\'' {
-            in_str = !in_str;
-            out.push('\'');
-            i += 1;
-        } else if !in_str && i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
-            i += 2;
-            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
-            }
-            i = (i + 2).min(bytes.len());
-        } else {
-            out.push(bytes[i] as char);
-            i += 1;
-        }
-    }
-    out
-}
-
-fn parse_step_args(s: &str) -> Vec<StepVal> {
-    let bytes = s.as_bytes();
-    let mut i = 0usize;
-
-    fn skip_ws(b: &[u8], i: &mut usize) {
-        while *i < b.len() && b[*i].is_ascii_whitespace() {
-            *i += 1;
-        }
-    }
-
-    fn parse_val(b: &[u8], i: &mut usize) -> StepVal {
-        skip_ws(b, i);
-        if *i >= b.len() {
-            return StepVal::Null;
-        }
-        match b[*i] {
-            b'$' | b'*' => {
-                *i += 1;
-                StepVal::Null
-            }
-            b'(' => {
-                *i += 1;
-                let mut items = Vec::new();
-                loop {
-                    skip_ws(b, i);
-                    if *i >= b.len() {
-                        break;
-                    }
-                    if b[*i] == b')' {
-                        *i += 1;
-                        break;
-                    }
-                    items.push(parse_val(b, i));
-                    skip_ws(b, i);
-                    if *i < b.len() && b[*i] == b',' {
-                        *i += 1;
-                    }
-                }
-                StepVal::List(items)
-            }
-            b'\'' => {
-                *i += 1;
-                let mut text = String::new();
-                while *i < b.len() {
-                    if b[*i] == b'\'' {
-                        if *i + 1 < b.len() && b[*i + 1] == b'\'' {
-                            text.push('\'');
-                            *i += 2;
-                            continue;
-                        }
-                        *i += 1;
-                        break;
-                    }
-                    text.push(b[*i] as char);
-                    *i += 1;
-                }
-                StepVal::Str(text)
-            }
-            b'.' => {
-                *i += 1;
-                while *i < b.len() && b[*i] != b'.' {
-                    *i += 1;
-                }
-                if *i < b.len() {
-                    *i += 1;
-                }
-                StepVal::Enum
-            }
-            b'#' => {
-                *i += 1;
-                let start = *i;
-                while *i < b.len() && b[*i].is_ascii_digit() {
-                    *i += 1;
-                }
-                let id = std::str::from_utf8(&b[start..*i])
-                    .ok()
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .unwrap_or(0);
-                StepVal::Ref(id)
-            }
-            _ => {
-                let start = *i;
-                let mut depth = 0i32;
-                while *i < b.len() {
-                    match b[*i] {
-                        b'(' => depth += 1,
-                        b')' if depth == 0 => break,
-                        b')' => depth -= 1,
-                        b',' if depth == 0 => break,
-                        _ => {}
-                    }
-                    *i += 1;
-                }
-                let tok = String::from_utf8_lossy(&b[start..*i]).trim().to_string();
-                if let Ok(num) = tok.parse::<f64>() {
-                    StepVal::Num(num)
-                } else {
-                    StepVal::Enum
-                }
-            }
-        }
-    }
-
-    let mut out = Vec::new();
-    while i < bytes.len() {
-        skip_ws(bytes, &mut i);
-        if i >= bytes.len() {
-            break;
-        }
-        out.push(parse_val(bytes, &mut i));
-        skip_ws(bytes, &mut i);
-        if i < bytes.len() && bytes[i] == b',' {
-            i += 1;
-        } else {
-            break;
-        }
-    }
-    out
-}
-
-fn parse_step_entities(src: &str) -> BTreeMap<u64, StepEntity> {
-    let clean = strip_step_comments(src);
-    let mut map = BTreeMap::new();
-    let mut cur = String::new();
-    let mut in_str = false;
-
-    for ch in clean.chars() {
-        if ch == '\'' {
-            in_str = !in_str;
-            cur.push(ch);
-        } else if ch == ';' && !in_str {
-            let stmt = cur.trim();
-            if let Some(rest) = stmt.strip_prefix('#') {
-                if let Some((id_str, rhs)) = rest.split_once('=') {
-                    if let Ok(id) = id_str.trim().parse::<u64>() {
-                        let rhs = rhs.trim();
-                        if let Some(open) = rhs.find('(') {
-                            if let Some(close) = rhs.rfind(')') {
-                                let kind = rhs[..open].trim().to_ascii_uppercase();
-                                let args = parse_step_args(&rhs[open + 1..close]);
-                                map.insert(id, StepEntity { kind, args });
-                            }
-                        }
-                    }
-                }
-            }
-            cur.clear();
-        } else {
-            cur.push(ch);
-        }
-    }
-    map
-}
-
-fn as_ref(v: Option<&StepVal>) -> Option<u64> {
-    match v {
-        Some(StepVal::Ref(id)) => Some(*id),
-        _ => None,
-    }
-}
-
-fn as_num(v: Option<&StepVal>) -> Option<f64> {
-    match v {
-        Some(StepVal::Num(x)) => Some(*x),
-        _ => None,
-    }
-}
-
-fn as_str(v: Option<&StepVal>) -> String {
-    match v {
-        Some(StepVal::Str(s)) => s.clone(),
-        _ => String::new(),
-    }
-}
-
-fn as_list(v: Option<&StepVal>) -> &[StepVal] {
-    match v {
-        Some(StepVal::List(items)) => items,
-        _ => &[],
-    }
 }
 
 fn ifc_class_color(kind: &str) -> [u8; 4] {
@@ -510,9 +243,14 @@ impl<'a> IfcResolver<'a> {
         };
         match ent.kind.as_str() {
             "IFCEXTRUDEDAREASOLID" => {
-                let Some(prof_id) = as_ref(ent.args.first()) else {
+                let (Some(prof_id), Some(depth)) =
+                    (as_ref(ent.args.first()), as_num(ent.args.get(3)))
+                else {
                     return;
                 };
+                if depth.abs() < 1e-6 {
+                    return;
+                }
                 let Some(ring2d) = self.eval_profile_2d(prof_id) else {
                     return;
                 };
@@ -522,19 +260,14 @@ impl<'a> IfcResolver<'a> {
                 let dir = as_ref(ent.args.get(2))
                     .and_then(|did| self.eval_dir3(did))
                     .unwrap_or([0.0, 0.0, 1.0]);
-                let depth = as_num(ent.args.get(3)).unwrap_or(0.0);
-                if depth.abs() < 1e-6 {
-                    return;
-                }
                 let xf = mat4_mul(placement, &solid_m);
                 let ext = [dir[0] * depth, dir[1] * depth, dir[2] * depth];
-                let ring_2d_tuples: Vec<(f64, f64)> = ring2d.iter().map(|&[x, y]| (x, y)).collect();
+                let ring_tuples: Vec<(f64, f64)> = ring2d.iter().map(|&[x, y]| (x, y)).collect();
                 let (merged_pts, tris) =
-                    crate::tiles3d::triangulate_polygon_with_holes(&[ring_2d_tuples]);
+                    crate::tiles3d::triangulate_polygon_with_holes(&[ring_tuples]);
                 if tris.is_empty() {
                     return;
                 }
-                let n_ring = ring2d.len();
                 let bot_cap: Vec<[f64; 3]> = merged_pts
                     .iter()
                     .map(|&(x, y)| mat4_transform_pt(&xf, [x, y, 0.0]))
@@ -545,7 +278,6 @@ impl<'a> IfcResolver<'a> {
                     .collect();
                 let n_top = mat4_transform_vec(&xf, dir);
                 let n_bot = [-n_top[0], -n_top[1], -n_top[2]];
-                // Bottom & top caps
                 for (pts, nrm, flip) in [(&bot_cap, n_bot, true), (&top_cap, n_top, false)] {
                     let base = positions.len() as u32;
                     for &p in pts {
@@ -568,7 +300,7 @@ impl<'a> IfcResolver<'a> {
                         }
                     }
                 }
-                // Side walls along original ring
+                let n_ring = ring2d.len();
                 let bot: Vec<[f64; 3]> = ring2d
                     .iter()
                     .map(|&[x, y]| mat4_transform_pt(&xf, [x, y, 0.0]))
@@ -577,13 +309,9 @@ impl<'a> IfcResolver<'a> {
                     .iter()
                     .map(|&[x, y]| mat4_transform_pt(&xf, [x + ext[0], y + ext[1], ext[2]]))
                     .collect();
-                // Side walls
                 for i in 0..n_ring {
                     let j = (i + 1) % n_ring;
-                    let a = bot[i];
-                    let b = bot[j];
-                    let c = top[j];
-                    let d = top[i];
+                    let (a, b, c, d) = (bot[i], bot[j], top[j], top[i]);
                     let n = normalize3(cross3(
                         [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
                         [d[0] - a[0], d[1] - a[1], d[2] - a[2]],
@@ -604,30 +332,21 @@ impl<'a> IfcResolver<'a> {
                 }
             }
             "IFCFACETEDBREP" => {
-                let Some(shell_id) = as_ref(ent.args.first()) else {
-                    return;
-                };
-                let Some(shell) = self.entities.get(&shell_id) else {
+                let Some(shell) = as_ref(ent.args.first()).and_then(|id| self.entities.get(&id))
+                else {
                     return;
                 };
                 for face_val in as_list(shell.args.first()) {
-                    let Some(face_id) = as_ref(Some(face_val)) else {
-                        continue;
-                    };
-                    let Some(face) = self.entities.get(&face_id) else {
+                    let Some(face) = as_ref(Some(face_val)).and_then(|id| self.entities.get(&id))
+                    else {
                         continue;
                     };
                     for bound_val in as_list(face.args.first()) {
-                        let Some(bound_id) = as_ref(Some(bound_val)) else {
-                            continue;
-                        };
-                        let Some(bound) = self.entities.get(&bound_id) else {
-                            continue;
-                        };
-                        let Some(loop_id) = as_ref(bound.args.first()) else {
-                            continue;
-                        };
-                        let Some(ploop) = self.entities.get(&loop_id) else {
+                        let Some(ploop) = as_ref(Some(bound_val))
+                            .and_then(|id| self.entities.get(&id))
+                            .and_then(|b| as_ref(b.args.first()))
+                            .and_then(|lid| self.entities.get(&lid))
+                        else {
                             continue;
                         };
                         let pts: Vec<[f64; 3]> = as_list(ploop.args.first())
@@ -684,203 +403,6 @@ impl<'a> IfcResolver<'a> {
     }
 }
 
-fn enu_to_ecef_transform(lon_deg: f64, lat_deg: f64, alt_m: f64) -> [f64; 16] {
-    let lam = lon_deg.to_radians();
-    let phi = lat_deg.to_radians();
-    let (sl, cl) = lam.sin_cos();
-    let (sp, cp) = phi.sin_cos();
-    let east = [-sl, cl, 0.0];
-    let north = [-sp * cl, -sp * sl, cp];
-    let up = [cp * cl, cp * sl, sp];
-    let c = geodetic_to_ecef(lon_deg, lat_deg, alt_m);
-    [
-        east[0], east[1], east[2], 0.0, north[0], north[1], north[2], 0.0, up[0], up[1], up[2],
-        0.0, c[0], c[1], c[2], 1.0,
-    ]
-}
-
-struct IfcMeshData {
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    colors: Vec<[u8; 4]>,
-    feature_ids: Vec<u16>,
-    indices: Vec<u32>,
-    row_gid: Vec<String>,
-    row_cls: Vec<String>,
-    row_nam: Vec<String>,
-}
-
-fn write_ifc_glb(m: &IfcMeshData) -> Result<Vec<u8>> {
-    let n_verts = m.positions.len();
-    let n_rows = m.row_gid.len();
-    let mut pmin = [f32::INFINITY; 3];
-    let mut pmax = [f32::NEG_INFINITY; 3];
-    let mut bin = Vec::with_capacity(n_verts * 32 + m.indices.len() * 4);
-
-    // glTF Y-up: X=east, Y=up (Z_enu), Z=-north (-Y_enu)
-    let off_pos = bin.len();
-    for &p in &m.positions {
-        let gp = [p[0], p[2], -p[1]];
-        for k in 0..3 {
-            pmin[k] = pmin[k].min(gp[k]);
-            pmax[k] = pmax[k].max(gp[k]);
-            bin.extend_from_slice(&gp[k].to_le_bytes());
-        }
-    }
-    let len_pos = bin.len() - off_pos;
-
-    let off_nrm = bin.len();
-    for &n in &m.normals {
-        for v in [n[0], n[2], -n[1]] {
-            bin.extend_from_slice(&v.to_le_bytes());
-        }
-    }
-    let len_nrm = bin.len() - off_nrm;
-
-    let off_col = bin.len();
-    for &c in &m.colors {
-        bin.extend_from_slice(&c);
-    }
-    let len_col = bin.len() - off_col;
-
-    let off_fid = bin.len();
-    for &fid in &m.feature_ids {
-        bin.extend_from_slice(&fid.to_le_bytes());
-    }
-    while !bin.len().is_multiple_of(4) {
-        bin.push(0);
-    }
-    let len_fid = n_verts * 2;
-
-    let off_idx = bin.len();
-    for &idx in &m.indices {
-        bin.extend_from_slice(&idx.to_le_bytes());
-    }
-    let len_idx = bin.len() - off_idx;
-
-    let mut pack_strings = |vals: &[String]| -> (usize, usize, usize, usize) {
-        let off_str = bin.len();
-        let mut offsets = Vec::with_capacity(vals.len() + 1);
-        offsets.push(0u32);
-        for s in vals {
-            bin.extend_from_slice(s.as_bytes());
-            offsets.push((bin.len() - off_str) as u32);
-        }
-        let len_str = bin.len() - off_str;
-        while !bin.len().is_multiple_of(4) {
-            bin.push(0);
-        }
-        let off_offsets = bin.len();
-        for o in &offsets {
-            bin.extend_from_slice(&o.to_le_bytes());
-        }
-        let len_offsets = bin.len() - off_offsets;
-        (off_str, len_str, off_offsets, len_offsets)
-    };
-
-    let (gid_off, gid_len, gid_o_off, gid_o_len) = pack_strings(&m.row_gid);
-    let (cls_off, cls_len, cls_o_off, cls_o_len) = pack_strings(&m.row_cls);
-    let (nam_off, nam_len, nam_o_off, nam_o_len) = pack_strings(&m.row_nam);
-
-    let gltf = json!({
-        "asset": { "version": "2.0", "generator": "cesium-tiler build-ifc" },
-        "extensionsUsed": ["EXT_mesh_features", "EXT_structural_metadata"],
-        "extensions": {
-            "EXT_structural_metadata": {
-                "schema": {
-                    "id": "ifc_schema",
-                    "classes": {
-                        "ifc_element": {
-                            "properties": {
-                                "global_id": { "type": "STRING" },
-                                "ifc_class": { "type": "STRING" },
-                                "name": { "type": "STRING" }
-                            }
-                        }
-                    }
-                },
-                "propertyTables": [{
-                    "name": "ifc_elements",
-                    "class": "ifc_element",
-                    "count": n_rows,
-                    "properties": {
-                        "global_id": { "values": 5, "stringOffsets": 6 },
-                        "ifc_class": { "values": 7, "stringOffsets": 8 },
-                        "name": { "values": 9, "stringOffsets": 10 }
-                    }
-                }]
-            }
-        },
-        "scene": 0,
-        "scenes": [{ "nodes": [0] }],
-        "nodes": [{ "mesh": 0 }],
-        "materials": [{
-            "pbrMetallicRoughness": { "metallicFactor": 0.05, "roughnessFactor": 0.8 },
-            "doubleSided": true
-        }],
-        "meshes": [{
-            "primitives": [{
-                "mode": 4,
-                "attributes": {
-                    "POSITION": 0,
-                    "NORMAL": 1,
-                    "COLOR_0": 2,
-                    "_FEATURE_ID_0": 3
-                },
-                "indices": 4,
-                "material": 0,
-                "extensions": {
-                    "EXT_mesh_features": {
-                        "featureIds": [{
-                            "featureCount": n_rows,
-                            "attribute": 0,
-                            "propertyTable": 0
-                        }]
-                    }
-                }
-            }]
-        }],
-        "buffers": [{ "byteLength": bin.len() }],
-        "bufferViews": [
-            { "buffer": 0, "byteOffset": off_pos, "byteLength": len_pos, "target": 34962 },
-            { "buffer": 0, "byteOffset": off_nrm, "byteLength": len_nrm, "target": 34962 },
-            { "buffer": 0, "byteOffset": off_col, "byteLength": len_col, "target": 34962 },
-            { "buffer": 0, "byteOffset": off_fid, "byteLength": len_fid, "target": 34962 },
-            { "buffer": 0, "byteOffset": off_idx, "byteLength": len_idx, "target": 34963 },
-            { "buffer": 0, "byteOffset": gid_off, "byteLength": gid_len },
-            { "buffer": 0, "byteOffset": gid_o_off, "byteLength": gid_o_len },
-            { "buffer": 0, "byteOffset": cls_off, "byteLength": cls_len },
-            { "buffer": 0, "byteOffset": cls_o_off, "byteLength": cls_o_len },
-            { "buffer": 0, "byteOffset": nam_off, "byteLength": nam_len },
-            { "buffer": 0, "byteOffset": nam_o_off, "byteLength": nam_o_len }
-        ],
-        "accessors": [
-            { "bufferView": 0, "componentType": 5126, "count": n_verts, "type": "VEC3", "min": pmin, "max": pmax },
-            { "bufferView": 1, "componentType": 5126, "count": n_verts, "type": "VEC3" },
-            { "bufferView": 2, "componentType": 5121, "normalized": true, "count": n_verts, "type": "VEC4" },
-            { "bufferView": 3, "componentType": 5123, "count": n_verts, "type": "SCALAR" },
-            { "bufferView": 4, "componentType": 5125, "count": m.indices.len(), "type": "SCALAR" }
-        ]
-    });
-
-    let mut json_bytes = serde_json::to_vec(&gltf)?;
-    while !json_bytes.len().is_multiple_of(4) {
-        json_bytes.push(b' ');
-    }
-    let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
-    let mut glb = Vec::with_capacity(total_len);
-    glb.extend_from_slice(&0x46546C67u32.to_le_bytes());
-    glb.extend_from_slice(&2u32.to_le_bytes());
-    glb.extend_from_slice(&(total_len as u32).to_le_bytes());
-    glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
-    glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
-    glb.extend_from_slice(&json_bytes);
-    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
-    glb.extend_from_slice(&0x004E4942u32.to_le_bytes());
-    glb.extend_from_slice(&bin);
-    Ok(glb)
-}
-
 /// Convert an ISO-10303-21 `.ifc` BIM file into an OGC 3D Tiles 1.1 directory.
 pub fn build_ifc_tileset(cfg: &IfcConfig) -> Result<IfcStats> {
     let raw = std::fs::read_to_string(&cfg.input)
@@ -890,14 +412,9 @@ pub fn build_ifc_tileset(cfg: &IfcConfig) -> Result<IfcStats> {
         entities: &entities,
     };
 
-    let mut positions = Vec::new();
-    let mut normals = Vec::new();
-    let mut colors = Vec::new();
-    let mut feature_ids = Vec::new();
-    let mut indices = Vec::new();
-    let mut row_gid = Vec::new();
-    let mut row_cls = Vec::new();
-    let mut row_nam = Vec::new();
+    let (mut pos_enu, mut nrm_enu, mut colors, mut fids, mut indices) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut row_gid, mut row_cls, mut row_nam) = (Vec::new(), Vec::new(), Vec::new());
 
     for ent in entities.values() {
         if !is_bim_element_kind(&ent.kind) {
@@ -911,23 +428,23 @@ pub fn build_ifc_tileset(cfg: &IfcConfig) -> Result<IfcStats> {
             .map(|pid| res.eval_local_placement(pid, &mut seen))
             .unwrap_or_else(mat4_identity);
 
-        let v_start = positions.len();
+        let v_start = pos_enu.len();
         res.collect_solid_or_brep_meshes(
             rep_id,
             &placement,
-            &mut positions,
-            &mut normals,
+            &mut pos_enu,
+            &mut nrm_enu,
             &mut indices,
         );
-        if positions.len() == v_start {
+        if pos_enu.len() == v_start {
             continue;
         }
 
         let fid = row_gid.len() as u16;
         let color = ifc_class_color(&ent.kind);
-        for _ in v_start..positions.len() {
+        for _ in v_start..pos_enu.len() {
             colors.push(color);
-            feature_ids.push(fid);
+            fids.push(fid);
         }
         row_gid.push(as_str(ent.args.first()));
         row_cls.push(ent.kind.clone());
@@ -946,17 +463,37 @@ pub fn build_ifc_tileset(cfg: &IfcConfig) -> Result<IfcStats> {
         );
     }
 
-    let mesh_data = IfcMeshData {
-        positions,
-        normals,
-        colors,
-        feature_ids,
-        indices,
-        row_gid,
-        row_cls,
-        row_nam,
-    };
-    let glb = write_ifc_glb(&mesh_data)?;
+    // ENU -> glTF Y-up: X=east, Y=up (Z_enu), Z=-north (-Y_enu)
+    let positions: Vec<[f32; 3]> = pos_enu.iter().map(|p| [p[0], p[2], -p[1]]).collect();
+    let normals: Vec<[f32; 3]> = nrm_enu.iter().map(|n| [n[0], n[2], -n[1]]).collect();
+    let columns = [
+        MetadataColumn::Strings {
+            name: "global_id",
+            values: &row_gid,
+        },
+        MetadataColumn::Strings {
+            name: "ifc_class",
+            values: &row_cls,
+        },
+        MetadataColumn::Strings {
+            name: "name",
+            values: &row_nam,
+        },
+    ];
+    let glb = encode_semantic_glb(&SemanticGlbInput {
+        generator: "cesium-tiler build-ifc",
+        schema_id: "ifc_schema",
+        class_name: "ifc_element",
+        table_name: "ifc_elements",
+        positions: &positions,
+        normals: &normals,
+        colors: &colors,
+        feature_ids: &fids,
+        indices: &indices,
+        columns: &columns,
+        metallic_factor: 0.05,
+        roughness_factor: 0.8,
+    })?;
 
     let [clon, clat, calt] = [
         cfg.origin[0],
@@ -979,7 +516,7 @@ pub fn build_ifc_tileset(cfg: &IfcConfig) -> Result<IfcStats> {
     let (mut min_e, mut min_n, mut min_u) = (f64::INFINITY, f64::INFINITY, f64::INFINITY);
     let (mut max_e, mut max_n, mut max_u) =
         (f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-    for &p in &mesh_data.positions {
+    for &p in &pos_enu {
         min_e = min_e.min(p[0] as f64);
         min_n = min_n.min(p[1] as f64);
         min_u = min_u.min(p[2] as f64);
@@ -998,6 +535,7 @@ pub fn build_ifc_tileset(cfg: &IfcConfig) -> Result<IfcStats> {
         calt + max_u + 1.0,
     ];
 
+    let origin_ecef = geodetic_to_ecef(clon, clat, calt);
     let ts = json!({
         "asset": { "version": "1.1", "generator": "cesium-tiler build-ifc" },
         "geometricError": 128.0,
@@ -1007,7 +545,7 @@ pub fn build_ifc_tileset(cfg: &IfcConfig) -> Result<IfcStats> {
             "refine": "ADD",
             "children": [{
                 "boundingVolume": { "region": region },
-                "transform": enu_to_ecef_transform(clon, clat, calt),
+                "transform": enu_to_ecef_transform(clon, clat, origin_ecef),
                 "geometricError": 0.0,
                 "refine": "ADD",
                 "content": { "uri": rel_uri }
@@ -1020,8 +558,8 @@ pub fn build_ifc_tileset(cfg: &IfcConfig) -> Result<IfcStats> {
     )?;
 
     Ok(IfcStats {
-        elements: mesh_data.row_gid.len(),
-        triangles: mesh_data.indices.len() / 3,
+        elements: row_gid.len(),
+        triangles: indices.len() / 3,
         total_glb_bytes: glb.len(),
     })
 }

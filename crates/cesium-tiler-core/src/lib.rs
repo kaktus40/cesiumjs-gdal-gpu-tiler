@@ -57,6 +57,7 @@ pub mod progress;
 pub mod pyramid;
 pub mod quantized_mesh;
 pub mod rtin_cpu;
+pub(crate) mod semantic_glb;
 pub mod splats;
 pub mod storage;
 pub mod temporal;

@@ -11,6 +11,8 @@
 use crate::ellipsoid::geodetic_to_ecef;
 use crate::gdal_io::{DemMetadata, VerticalDatumMode};
 use crate::geoid::GeoidModel;
+use crate::semantic_glb::enu_to_ecef_transform;
+use crate::splats::math::enu_to_ecef_basis;
 use crate::tiling::{GeoBounds, TileCoord};
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -87,40 +89,6 @@ pub struct InstanceStats {
     pub tiles_written: usize,
     /// Total `.glb` bytes written across all tiles.
     pub total_glb_bytes: usize,
-}
-
-fn enu_basis(lon_deg: f64, lat_deg: f64) -> ([f64; 3], [f64; 3], [f64; 3]) {
-    let lam = lon_deg.to_radians();
-    let phi = lat_deg.to_radians();
-    let (sl, cl) = lam.sin_cos();
-    let (sp, cp) = phi.sin_cos();
-    (
-        [-sl, cl, 0.0],
-        [-sp * cl, -sp * sl, cp],
-        [cp * cl, cp * sl, sp],
-    )
-}
-
-fn enu_to_ecef_mat4(lon_deg: f64, lat_deg: f64, origin_ecef: [f64; 3]) -> [f64; 16] {
-    let (east, north, up) = enu_basis(lon_deg, lat_deg);
-    [
-        east[0],
-        east[1],
-        east[2],
-        0.0,
-        north[0],
-        north[1],
-        north[2],
-        0.0,
-        up[0],
-        up[1],
-        up[2],
-        0.0,
-        origin_ecef[0],
-        origin_ecef[1],
-        origin_ecef[2],
-        1.0,
-    ]
 }
 
 struct ProtoMesh {
@@ -224,7 +192,7 @@ pub fn encode_instanced_glb(
         bail!("Cannot encode empty instanced GLB");
     }
     let proto = build_prototype(preset);
-    let (east, north, up) = enu_basis(center_lon, center_lat);
+    let (east, north, up) = enu_to_ecef_basis(center_lon, center_lat);
 
     let mut bin = Vec::with_capacity(
         proto.positions.len() * 16 + proto.indices.len() * 2 + instances.len() * 40,
@@ -602,7 +570,7 @@ pub fn build_instances_tileset(cfg: &InstanceConfig) -> Result<InstanceStats> {
             },
             "geometricError": 0.0,
             "refine": "ADD",
-            "transform": enu_to_ecef_mat4(clon, clat, center_ecef),
+            "transform": enu_to_ecef_transform(clon, clat, center_ecef),
             "content": { "uri": rel }
         }));
     }

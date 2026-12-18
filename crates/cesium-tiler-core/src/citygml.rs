@@ -11,6 +11,10 @@
 
 use crate::ellipsoid::geodetic_to_ecef;
 use crate::gdal_io::DemMetadata;
+use crate::semantic_glb::{
+    encode_semantic_glb, enu_to_ecef_transform, MetadataColumn, SemanticGlbInput,
+};
+use crate::splats::math::enu_to_ecef_basis;
 use crate::tiling::{GeoBounds, TileCoord};
 use anyhow::{bail, Context, Result};
 use roxmltree::{Document, Node};
@@ -113,40 +117,6 @@ pub struct CityGmlStats {
     pub tiles_written: usize,
     /// Total `.glb` bytes written.
     pub total_glb_bytes: usize,
-}
-
-fn enu_basis(lon_deg: f64, lat_deg: f64) -> ([f64; 3], [f64; 3], [f64; 3]) {
-    let lam = lon_deg.to_radians();
-    let phi = lat_deg.to_radians();
-    let (sl, cl) = lam.sin_cos();
-    let (sp, cp) = phi.sin_cos();
-    (
-        [-sl, cl, 0.0],
-        [-sp * cl, -sp * sl, cp],
-        [cp * cl, cp * sl, sp],
-    )
-}
-
-fn enu_to_ecef_mat4(lon_deg: f64, lat_deg: f64, origin_ecef: [f64; 3]) -> [f64; 16] {
-    let (east, north, up) = enu_basis(lon_deg, lat_deg);
-    [
-        east[0],
-        east[1],
-        east[2],
-        0.0,
-        north[0],
-        north[1],
-        north[2],
-        0.0,
-        up[0],
-        up[1],
-        up[2],
-        0.0,
-        origin_ecef[0],
-        origin_ecef[1],
-        origin_ecef[2],
-        1.0,
-    ]
 }
 
 fn parse_pos_list(text: &str, vertical_shift: f64) -> Vec<[f64; 3]> {
@@ -314,7 +284,7 @@ pub fn encode_citygml_glb(
     if buildings.is_empty() {
         bail!("Cannot encode empty CityGML GLB");
     }
-    let (east, north, up) = enu_basis(center_lon, center_lat);
+    let (east, north, up) = enu_to_ecef_basis(center_lon, center_lat);
 
     let mut positions: Vec<[f32; 3]> = Vec::new();
     let mut normals: Vec<[f32; 3]> = Vec::new();
@@ -376,186 +346,38 @@ pub fn encode_citygml_glb(
         bail!("No valid CityGML triangles in tile");
     }
 
-    let n_verts = positions.len();
-    let n_rows = row_gml_id.len();
-    let mut pmin = [f32::INFINITY; 3];
-    let mut pmax = [f32::NEG_INFINITY; 3];
-    let mut bin = Vec::with_capacity(n_verts * 34 + indices.len() * 4 + n_rows * 48);
-
-    let off_pos = bin.len();
-    for &p in &positions {
-        for c in 0..3 {
-            pmin[c] = pmin[c].min(p[c]);
-            pmax[c] = pmax[c].max(p[c]);
-            bin.extend_from_slice(&p[c].to_le_bytes());
-        }
-    }
-    let len_pos = bin.len() - off_pos;
-
-    let off_nrm = bin.len();
-    for &nrm in &normals {
-        for v in &nrm {
-            bin.extend_from_slice(&v.to_le_bytes());
-        }
-    }
-    let len_nrm = bin.len() - off_nrm;
-
-    let off_col = bin.len();
-    for &c in &colors {
-        bin.extend_from_slice(&c);
-    }
-    let len_col = bin.len() - off_col;
-
-    let off_fid = bin.len();
-    for &f in &feature_ids {
-        bin.extend_from_slice(&f.to_le_bytes());
-    }
-    let len_fid = bin.len() - off_fid;
-    while !bin.len().is_multiple_of(4) {
-        bin.push(0);
-    }
-
-    let off_idx = bin.len();
-    for &idx in &indices {
-        bin.extend_from_slice(&idx.to_le_bytes());
-    }
-    let len_idx = bin.len() - off_idx;
-
-    // Pack STRING columns for EXT_structural_metadata
-    let mut pack_strings = |vals: &[String]| -> (usize, usize, usize, usize) {
-        let off_str = bin.len();
-        let mut offsets = Vec::with_capacity(vals.len() + 1);
-        offsets.push(0u32);
-        for s in vals {
-            bin.extend_from_slice(s.as_bytes());
-            offsets.push((bin.len() - off_str) as u32);
-        }
-        let len_str = bin.len() - off_str;
-        while !bin.len().is_multiple_of(4) {
-            bin.push(0);
-        }
-        let off_offsets = bin.len();
-        for o in &offsets {
-            bin.extend_from_slice(&o.to_le_bytes());
-        }
-        let len_offsets = bin.len() - off_offsets;
-        (off_str, len_str, off_offsets, len_offsets)
-    };
-
-    let (id_off, id_len, id_o_off, id_o_len) = pack_strings(&row_gml_id);
-    let (sf_off, sf_len, sf_o_off, sf_o_len) = pack_strings(&row_surface);
-    let (fn_off, fn_len, fn_o_off, fn_o_len) = pack_strings(&row_function);
-
-    let off_h = bin.len();
-    for &h in &row_height {
-        bin.extend_from_slice(&h.to_le_bytes());
-    }
-    let len_h = bin.len() - off_h;
-
-    while !bin.len().is_multiple_of(4) {
-        bin.push(0);
-    }
-
-    let gltf = json!({
-        "asset": { "version": "2.0", "generator": "cesium-tiler build-citygml" },
-        "extensionsUsed": ["EXT_mesh_features", "EXT_structural_metadata"],
-        "extensions": {
-            "EXT_structural_metadata": {
-                "schema": {
-                    "id": "citygml_schema",
-                    "classes": {
-                        "citygml_surface": {
-                            "properties": {
-                                "gml_id": { "type": "STRING" },
-                                "surface_type": { "type": "STRING" },
-                                "function": { "type": "STRING" },
-                                "measured_height": { "type": "SCALAR", "componentType": "FLOAT32" }
-                            }
-                        }
-                    }
-                },
-                "propertyTables": [{
-                    "name": "citygml_surfaces",
-                    "class": "citygml_surface",
-                    "count": n_rows,
-                    "properties": {
-                        "gml_id": { "values": 5, "stringOffsets": 6 },
-                        "surface_type": { "values": 7, "stringOffsets": 8 },
-                        "function": { "values": 9, "stringOffsets": 10 },
-                        "measured_height": { "values": 11 }
-                    }
-                }]
-            }
+    let columns = [
+        MetadataColumn::Strings {
+            name: "gml_id",
+            values: &row_gml_id,
         },
-        "scene": 0,
-        "scenes": [{ "nodes": [0] }],
-        "nodes": [{ "mesh": 0 }],
-        "materials": [{
-            "pbrMetallicRoughness": { "metallicFactor": 0.0, "roughnessFactor": 0.85 },
-            "doubleSided": true
-        }],
-        "meshes": [{
-            "primitives": [{
-                "mode": 4,
-                "attributes": {
-                    "POSITION": 0,
-                    "NORMAL": 1,
-                    "COLOR_0": 2,
-                    "_FEATURE_ID_0": 3
-                },
-                "indices": 4,
-                "material": 0,
-                "extensions": {
-                    "EXT_mesh_features": {
-                        "featureIds": [{
-                            "featureCount": n_rows,
-                            "attribute": 0,
-                            "propertyTable": 0
-                        }]
-                    }
-                }
-            }]
-        }],
-        "buffers": [{ "byteLength": bin.len() }],
-        "bufferViews": [
-            { "buffer": 0, "byteOffset": off_pos, "byteLength": len_pos, "target": 34962 },
-            { "buffer": 0, "byteOffset": off_nrm, "byteLength": len_nrm, "target": 34962 },
-            { "buffer": 0, "byteOffset": off_col, "byteLength": len_col, "target": 34962 },
-            { "buffer": 0, "byteOffset": off_fid, "byteLength": len_fid, "target": 34962 },
-            { "buffer": 0, "byteOffset": off_idx, "byteLength": len_idx, "target": 34963 },
-            { "buffer": 0, "byteOffset": id_off, "byteLength": id_len },
-            { "buffer": 0, "byteOffset": id_o_off, "byteLength": id_o_len },
-            { "buffer": 0, "byteOffset": sf_off, "byteLength": sf_len },
-            { "buffer": 0, "byteOffset": sf_o_off, "byteLength": sf_o_len },
-            { "buffer": 0, "byteOffset": fn_off, "byteLength": fn_len },
-            { "buffer": 0, "byteOffset": fn_o_off, "byteLength": fn_o_len },
-            { "buffer": 0, "byteOffset": off_h, "byteLength": len_h }
-        ],
-        "accessors": [
-            { "bufferView": 0, "componentType": 5126, "count": n_verts, "type": "VEC3", "min": pmin, "max": pmax },
-            { "bufferView": 1, "componentType": 5126, "count": n_verts, "type": "VEC3" },
-            { "bufferView": 2, "componentType": 5121, "normalized": true, "count": n_verts, "type": "VEC4" },
-            { "bufferView": 3, "componentType": 5123, "count": n_verts, "type": "SCALAR" },
-            { "bufferView": 4, "componentType": 5125, "count": indices.len(), "type": "SCALAR" }
-        ]
-    });
-
-    let mut json_bytes = serde_json::to_vec(&gltf)?;
-    while !json_bytes.len().is_multiple_of(4) {
-        json_bytes.push(b' ');
-    }
-    let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
-    let mut glb = Vec::with_capacity(total_len);
-    glb.extend_from_slice(&0x46546C67u32.to_le_bytes());
-    glb.extend_from_slice(&2u32.to_le_bytes());
-    glb.extend_from_slice(&(total_len as u32).to_le_bytes());
-    glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
-    glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
-    glb.extend_from_slice(&json_bytes);
-    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
-    glb.extend_from_slice(&0x004E4942u32.to_le_bytes());
-    glb.extend_from_slice(&bin);
-    Ok(glb)
+        MetadataColumn::Strings {
+            name: "surface_type",
+            values: &row_surface,
+        },
+        MetadataColumn::Strings {
+            name: "function",
+            values: &row_function,
+        },
+        MetadataColumn::Floats {
+            name: "measured_height",
+            values: &row_height,
+        },
+    ];
+    encode_semantic_glb(&SemanticGlbInput {
+        generator: "cesium-tiler build-citygml",
+        schema_id: "citygml_schema",
+        class_name: "citygml_surface",
+        table_name: "citygml_surfaces",
+        positions: &positions,
+        normals: &normals,
+        colors: &colors,
+        feature_ids: &feature_ids,
+        indices: &indices,
+        columns: &columns,
+        metallic_factor: 0.0,
+        roughness_factor: 0.85,
+    })
 }
 
 fn detect_citygml_srs(xml: &str) -> Option<String> {
@@ -682,7 +504,7 @@ pub fn build_citygml_tileset(cfg: &CityGmlConfig) -> Result<CityGmlStats> {
             },
             "geometricError": 0.0,
             "refine": "ADD",
-            "transform": enu_to_ecef_mat4(clon, clat, center_ecef),
+            "transform": enu_to_ecef_transform(clon, clat, center_ecef),
             "content": { "uri": rel }
         }));
     }
