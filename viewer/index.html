@@ -225,7 +225,12 @@
               tileFormat: "terrain",
               yScheme: "tms",
             });
-            const tp = new PMTilesTerrainProvider({ source: terrainSource, cesium: Cesium });
+            const tp = new PMTilesTerrainProvider({
+              source: terrainSource,
+              cesium: Cesium,
+              requestYScheme: "xyz",
+              maximumLevel: manifest.terrain?.maxzoom ?? 17,
+            });
             await tp.readyPromise;
             viewer.terrainProvider = tp;
             info.push(`Terrain (cesium-pmtiles z0..${tp.maximumLevel ?? "?"})`);
