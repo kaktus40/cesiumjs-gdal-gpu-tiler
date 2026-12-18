@@ -22,7 +22,7 @@ jobs:
     name: CI Gate (fmt, clippy, doc, tests)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install native dependencies (Linux)
         run: |
           sudo apt-get update
@@ -75,7 +75,7 @@ jobs:
 
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Resolve release version tag
         id: meta
@@ -108,7 +108,7 @@ jobs:
       # --- macOS Intel (x86_64, conda-forge prebuilt GDAL + libdeflate + SQLite) ---
       - name: Setup conda-forge (macOS x86_64)
         if: matrix.artifact_name == 'macos-x86_64'
-        uses: mamba-org/setup-micromamba@v2
+        uses: mamba-org/setup-micromamba@v3
         with:
           environment-name: tin-release
           create-args: >-
@@ -137,7 +137,7 @@ jobs:
       # --- Windows x86_64 (conda-forge prebuilt GDAL + Parquet + libdeflate + SQLite) ---
       - name: Setup conda-forge (Windows x86_64)
         if: matrix.artifact_name == 'windows-x86_64'
-        uses: mamba-org/setup-micromamba@v2
+        uses: mamba-org/setup-micromamba@v3
         with:
           environment-name: tin-release
           create-args: >-
@@ -262,7 +262,7 @@ jobs:
           Compress-Archive -Path $stage -DestinationPath "$stage.zip" -Force
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cesiumjs-gdal-gpu-tiler-${{ matrix.artifact_name }}
           path: |
@@ -275,7 +275,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Download all platform archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -287,14 +287,14 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Upload checksums artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-bundle
           path: dist/*
 
       - name: Create GitHub Release (on git tag v*)
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           files: |
@@ -307,7 +307,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Install native dependencies (GDAL, libdeflate, SQLite, Clang)
         run: |

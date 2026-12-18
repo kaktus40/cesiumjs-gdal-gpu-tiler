@@ -19,7 +19,7 @@ jobs:
     name: Build Rustdoc HTML
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Install native dependencies (GDAL, libdeflate, Clang)
         run: |
@@ -46,8 +46,8 @@ jobs:
           cp -r demo/data _site/demo/data
           cp -r target/doc/* _site/api/
 
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
 
@@ -60,4 +60,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
