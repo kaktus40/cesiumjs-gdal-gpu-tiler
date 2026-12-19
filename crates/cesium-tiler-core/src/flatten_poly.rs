@@ -65,6 +65,7 @@ struct Seg3D {
 
 struct IndexedFlattenPoly {
     bounds: GeoBounds,
+    blend_meters: f64,
     tris: Vec<Tri3D>,
     segs: Vec<Seg3D>,
 }
@@ -73,7 +74,7 @@ struct IndexedFlattenPoly {
 pub struct SpatialFlattenIndex {
     polys: Vec<IndexedFlattenPoly>,
     grid: HashMap<(i32, i32), Vec<u32>>,
-    blend_meters: f64,
+    max_blend_meters: f64,
     datum: FlattenDatum,
 }
 
@@ -85,158 +86,61 @@ impl SpatialFlattenIndex {
         blend_meters: f64,
         datum: FlattenDatum,
     ) -> Result<Arc<Self>> {
+        Self::load_combined(Some(path), None, active_bounds_4326, blend_meters, datum)
+    }
+
+    /// Load 3D flattening zones from an optional multi-zone OGR vector file (`polygon_path`)
+    /// and/or an optional single inline CLI zone (`inline_zone`), filtered to `active_bounds_4326`.
+    pub fn load_combined(
+        polygon_path: Option<&Path>,
+        inline_zone: Option<&str>,
+        active_bounds_4326: &[GeoBounds],
+        blend_meters: f64,
+        datum: FlattenDatum,
+    ) -> Result<Arc<Self>> {
         let t0 = Instant::now();
-        ensure_gdal_registered();
-        let path_str = path
-            .to_str()
-            .ok_or_else(|| anyhow!("Non-UTF8 flatten polygon path '{}'", path.display()))?;
-        let c_path = CString::new(path_str)?;
-
-        let ds = unsafe {
-            sys::GDALOpenEx(
-                c_path.as_ptr(),
-                GDAL_OF_VECTOR | GDAL_OF_READONLY,
-                ptr::null(),
-                ptr::null(),
-                ptr::null(),
-            )
-        };
-        if ds.is_null() {
-            return Err(anyhow!(
-                "GDALOpenEx failed to open flatten polygon file '{}'",
-                path.display()
-            ));
-        }
-
+        let default_blend = blend_meters.max(0.0);
         let mut polys: Vec<IndexedFlattenPoly> = Vec::new();
         let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
-        let blend_deg = (blend_meters.max(0.0) / 111_320.0) * 1.5;
+        let mut max_blend_meters = default_blend;
 
-        let layer_count = unsafe { sys::GDALDatasetGetLayerCount(ds) };
-        for li in 0..layer_count {
-            let layer = unsafe { sys::GDALDatasetGetLayer(ds, li) };
-            if layer.is_null() {
-                continue;
-            }
-            let src_srs = unsafe { sys::OGR_L_GetSpatialRef(layer) };
-            let wgs84_srs = unsafe {
-                let s = sys::OSRNewSpatialReference(ptr::null());
-                sys::OSRImportFromEPSG(s, 4326);
-                sys::OSRSetAxisMappingStrategy(
-                    s,
-                    sys::OSRAxisMappingStrategy::OAMS_TRADITIONAL_GIS_ORDER,
-                );
-                s
-            };
-            let to_wgs84_ct = if !src_srs.is_null() {
-                let is_same = unsafe { sys::OSRIsSame(src_srs, wgs84_srs) };
-                if is_same != 0 {
-                    ptr::null_mut()
-                } else {
-                    let src_copy = unsafe { sys::OSRClone(src_srs) };
-                    unsafe {
-                        sys::OSRSetAxisMappingStrategy(
-                            src_copy,
-                            sys::OSRAxisMappingStrategy::OAMS_TRADITIONAL_GIS_ORDER,
-                        );
-                    }
-                    let ct = unsafe { sys::OCTNewCoordinateTransformation(src_copy, wgs84_srs) };
-                    unsafe { sys::OSRDestroySpatialReference(src_copy) };
-                    ct
-                }
-            } else {
-                ptr::null_mut()
-            };
-
-            let elev_idx = find_elev_field_index(layer);
-            let mut tmp_polys: Vec<Vec<Vec<(f64, f64, f64)>>> = Vec::new();
-
-            unsafe {
-                sys::OGR_L_ResetReading(layer);
-                loop {
-                    let feat = sys::OGR_L_GetNextFeature(layer);
-                    if feat.is_null() {
-                        break;
-                    }
-                    let fallback_z = elev_idx
-                        .and_then(|idx| {
-                            if sys::OGR_F_IsFieldSetAndNotNull(feat, idx) != 0 {
-                                Some(sys::OGR_F_GetFieldAsDouble(feat, idx))
-                            } else {
-                                None
-                            }
-                        })
-                        .unwrap_or(0.0);
-
-                    let geom = sys::OGR_F_GetGeometryRef(feat);
-                    if !geom.is_null() {
-                        tmp_polys.clear();
-                        if !to_wgs84_ct.is_null() {
-                            let cloned = sys::OGR_G_Clone(geom);
-                            if !cloned.is_null() {
-                                if sys::OGR_G_Transform(cloned, to_wgs84_ct) == 0 {
-                                    collect_polygons_3d(cloned, fallback_z, &mut tmp_polys);
-                                }
-                                sys::OGR_G_DestroyGeometry(cloned);
-                            }
-                        } else {
-                            collect_polygons_3d(geom, fallback_z, &mut tmp_polys);
-                        }
-
-                        for rings in tmp_polys.drain(..) {
-                            if let Some(indexed) = build_indexed_poly(&rings) {
-                                let pb = GeoBounds::new(
-                                    indexed.bounds.west - blend_deg,
-                                    indexed.bounds.south - blend_deg,
-                                    indexed.bounds.east + blend_deg,
-                                    indexed.bounds.north + blend_deg,
-                                );
-                                if !active_bounds_4326.is_empty()
-                                    && !active_bounds_4326.iter().any(|ab| ab.intersects(&pb))
-                                {
-                                    continue;
-                                }
-                                let id = polys.len() as u32;
-                                let cx0 = (pb.west / CELL_DEG).floor() as i32;
-                                let cx1 = (pb.east / CELL_DEG).floor() as i32;
-                                let cy0 = (pb.south / CELL_DEG).floor() as i32;
-                                let cy1 = (pb.north / CELL_DEG).floor() as i32;
-                                for cy in cy0..=cy1 {
-                                    for cx in cx0..=cx1 {
-                                        grid.entry((cx, cy)).or_default().push(id);
-                                    }
-                                }
-                                polys.push(indexed);
-                            }
-                        }
-                    }
-                    sys::OGR_F_Destroy(feat);
-                }
-
-                if !to_wgs84_ct.is_null() {
-                    sys::OCTDestroyCoordinateTransformation(to_wgs84_ct);
-                }
-                sys::OSRDestroySpatialReference(wgs84_srs);
-            }
+        if let Some(path) = polygon_path {
+            load_ogr_polygons(
+                path,
+                active_bounds_4326,
+                default_blend,
+                &mut polys,
+                &mut grid,
+                &mut max_blend_meters,
+            )?;
         }
 
-        unsafe {
-            sys::GDALClose(ds);
+        if let Some(zone_spec) = inline_zone {
+            let rings = parse_flatten_zone(zone_spec)?;
+            insert_poly_into_index(
+                &mut polys,
+                &mut grid,
+                &mut max_blend_meters,
+                &rings,
+                default_blend,
+                active_bounds_4326,
+            );
         }
 
         log::info!(
-            "[flatten-polygon] Loaded {} 3D polygon(s) from '{}' in {:.2}s (blend={:.1} m, datum={:?})",
+            "[flatten-polygon] Loaded {} 3D polygon(s) (file={}, inline_zone={}, max_blend={:.1} m, datum={:?}) in {:.2}s",
             polys.len(),
-            path.display(),
-            t0.elapsed().as_secs_f64(),
-            blend_meters.max(0.0),
-            datum
+            polygon_path.map_or_else(|| "none".to_string(), |p| p.display().to_string()),
+            inline_zone.is_some(),
+            max_blend_meters,
+            datum,
+            t0.elapsed().as_secs_f64()
         );
 
         Ok(Arc::new(Self {
             polys,
             grid,
-            blend_meters: blend_meters.max(0.0),
+            max_blend_meters,
             datum,
         }))
     }
@@ -248,30 +152,26 @@ impl SpatialFlattenIndex {
         blend_meters: f64,
         datum: FlattenDatum,
     ) -> Arc<Self> {
+        let default_blend = blend_meters.max(0.0);
         let mut polys = Vec::new();
         let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
-        let blend_deg = (blend_meters.max(0.0) / 111_320.0) * 1.5;
+        let mut max_blend_meters = default_blend;
 
         for rings in polygons {
-            if let Some(indexed) = build_indexed_poly(rings) {
-                let id = polys.len() as u32;
-                let cx0 = ((indexed.bounds.west - blend_deg) / CELL_DEG).floor() as i32;
-                let cx1 = ((indexed.bounds.east + blend_deg) / CELL_DEG).floor() as i32;
-                let cy0 = ((indexed.bounds.south - blend_deg) / CELL_DEG).floor() as i32;
-                let cy1 = ((indexed.bounds.north + blend_deg) / CELL_DEG).floor() as i32;
-                for cy in cy0..=cy1 {
-                    for cx in cx0..=cx1 {
-                        grid.entry((cx, cy)).or_default().push(id);
-                    }
-                }
-                polys.push(indexed);
-            }
+            insert_poly_into_index(
+                &mut polys,
+                &mut grid,
+                &mut max_blend_meters,
+                rings,
+                default_blend,
+                &[],
+            );
         }
 
         Arc::new(Self {
             polys,
             grid,
-            blend_meters: blend_meters.max(0.0),
+            max_blend_meters,
             datum,
         })
     }
@@ -295,12 +195,12 @@ impl SpatialFlattenIndex {
         let lat_span = bounds.north - bounds.south;
         let halo_lon = 2.0 * lon_span / core_steps;
         let halo_lat = 2.0 * lat_span / core_steps;
-        let blend_deg = (self.blend_meters / 111_320.0) * 1.5;
+        let max_blend_deg = (self.max_blend_meters / 111_320.0) * 1.5;
 
-        let cx0 = ((bounds.west - halo_lon - blend_deg) / CELL_DEG).floor() as i32;
-        let cx1 = ((bounds.east + halo_lon + blend_deg) / CELL_DEG).floor() as i32;
-        let cy0 = ((bounds.south - halo_lat - blend_deg) / CELL_DEG).floor() as i32;
-        let cy1 = ((bounds.north + halo_lat + blend_deg) / CELL_DEG).floor() as i32;
+        let cx0 = ((bounds.west - halo_lon - max_blend_deg) / CELL_DEG).floor() as i32;
+        let cx1 = ((bounds.east + halo_lon + max_blend_deg) / CELL_DEG).floor() as i32;
+        let cy0 = ((bounds.south - halo_lat - max_blend_deg) / CELL_DEG).floor() as i32;
+        let cy1 = ((bounds.north + halo_lat + max_blend_deg) / CELL_DEG).floor() as i32;
 
         let mut candidates: Vec<u32> = Vec::new();
         let mut seen: HashSet<u32> = HashSet::new();
@@ -325,6 +225,8 @@ impl SpatialFlattenIndex {
 
         for &pid in &candidates {
             let poly = &self.polys[pid as usize];
+            let poly_blend_m = poly.blend_meters;
+            let blend_deg = (poly_blend_m / 111_320.0) * 1.5;
             let pb = &poly.bounds;
             if pb.east + blend_deg < bounds.west - halo_lon
                 || pb.west - blend_deg > bounds.east + halo_lon
@@ -360,12 +262,12 @@ impl SpatialFlattenIndex {
                         if let Some(ref mut v) = valid {
                             v[idx] = 1;
                         }
-                    } else if self.blend_meters > 0.0 {
+                    } else if poly_blend_m > 0.0 {
                         if let Some((dist_m, edge_z)) =
                             nearest_edge_z(poly, lon, lat, m_per_deg_lon, m_per_deg_lat)
                         {
-                            if dist_m < self.blend_meters {
-                                let t = dist_m / self.blend_meters;
+                            if dist_m < poly_blend_m {
+                                let t = dist_m / poly_blend_m;
                                 let w = 0.5 * (1.0 + (std::f64::consts::PI * t).cos());
                                 let target_z =
                                     self.to_target_z(edge_z, lon, lat, geoid_model, vertical_shift);
@@ -399,7 +301,8 @@ impl SpatialFlattenIndex {
     }
 }
 
-fn find_elev_field_index(layer: sys::OGRLayerH) -> Option<i32> {
+/// Find the first OGR field index whose lowercase name matches one of `candidates`.
+fn find_ogr_field_index(layer: sys::OGRLayerH, candidates: &[&str]) -> Option<i32> {
     let defn = unsafe { sys::OGR_L_GetLayerDefn(layer) };
     if defn.is_null() {
         return None;
@@ -413,11 +316,288 @@ fn find_elev_field_index(layer: sys::OGRLayerH) -> Option<i32> {
         let name = unsafe { CStr::from_ptr(sys::OGR_Fld_GetNameRef(fdefn)) }
             .to_string_lossy()
             .to_ascii_lowercase();
-        if matches!(name.as_str(), "elevation" | "elev" | "height" | "z" | "alt") {
+        if candidates.contains(&name.as_str()) {
             return Some(i);
         }
     }
     None
+}
+
+/// Insert a single 3D polygon into `polys` + `grid` if it intersects `active_bounds_4326`.
+fn insert_poly_into_index(
+    polys: &mut Vec<IndexedFlattenPoly>,
+    grid: &mut HashMap<(i32, i32), Vec<u32>>,
+    max_blend_meters: &mut f64,
+    rings: &[Vec<(f64, f64, f64)>],
+    blend_meters: f64,
+    active_bounds_4326: &[GeoBounds],
+) {
+    let blend = blend_meters.max(0.0);
+    if let Some(indexed) = build_indexed_poly(rings, blend) {
+        let blend_deg = (blend / 111_320.0) * 1.5;
+        let pb = GeoBounds::new(
+            indexed.bounds.west - blend_deg,
+            indexed.bounds.south - blend_deg,
+            indexed.bounds.east + blend_deg,
+            indexed.bounds.north + blend_deg,
+        );
+        if !active_bounds_4326.is_empty() && !active_bounds_4326.iter().any(|ab| ab.intersects(&pb))
+        {
+            return;
+        }
+        *max_blend_meters = max_blend_meters.max(blend);
+        let id = polys.len() as u32;
+        let cx0 = (pb.west / CELL_DEG).floor() as i32;
+        let cx1 = (pb.east / CELL_DEG).floor() as i32;
+        let cy0 = (pb.south / CELL_DEG).floor() as i32;
+        let cy1 = (pb.north / CELL_DEG).floor() as i32;
+        for cy in cy0..=cy1 {
+            for cx in cx0..=cx1 {
+                grid.entry((cx, cy)).or_default().push(id);
+            }
+        }
+        polys.push(indexed);
+    }
+}
+
+/// Load all 3D polygons from an OGR vector file (`path`), reading optional per-feature
+/// elevation (`elevation`/`elev`/`height`/`z`/`alt`) and blend width (`blend_m`/`blend`/`flatten_blend`).
+fn load_ogr_polygons(
+    path: &Path,
+    active_bounds_4326: &[GeoBounds],
+    default_blend: f64,
+    polys: &mut Vec<IndexedFlattenPoly>,
+    grid: &mut HashMap<(i32, i32), Vec<u32>>,
+    max_blend_meters: &mut f64,
+) -> Result<()> {
+    ensure_gdal_registered();
+    let path_str = path
+        .to_str()
+        .ok_or_else(|| anyhow!("Non-UTF8 flatten polygon path '{}'", path.display()))?;
+    let c_path = CString::new(path_str)?;
+
+    let ds = unsafe {
+        sys::GDALOpenEx(
+            c_path.as_ptr(),
+            GDAL_OF_VECTOR | GDAL_OF_READONLY,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+        )
+    };
+    if ds.is_null() {
+        return Err(anyhow!(
+            "GDALOpenEx failed to open flatten polygon file '{}'",
+            path.display()
+        ));
+    }
+
+    let layer_count = unsafe { sys::GDALDatasetGetLayerCount(ds) };
+    for li in 0..layer_count {
+        let layer = unsafe { sys::GDALDatasetGetLayer(ds, li) };
+        if layer.is_null() {
+            continue;
+        }
+        let src_srs = unsafe { sys::OGR_L_GetSpatialRef(layer) };
+        let wgs84_srs = unsafe {
+            let s = sys::OSRNewSpatialReference(ptr::null());
+            sys::OSRImportFromEPSG(s, 4326);
+            sys::OSRSetAxisMappingStrategy(
+                s,
+                sys::OSRAxisMappingStrategy::OAMS_TRADITIONAL_GIS_ORDER,
+            );
+            s
+        };
+        let to_wgs84_ct = if !src_srs.is_null() {
+            let is_same = unsafe { sys::OSRIsSame(src_srs, wgs84_srs) };
+            if is_same != 0 {
+                ptr::null_mut()
+            } else {
+                let src_copy = unsafe { sys::OSRClone(src_srs) };
+                unsafe {
+                    sys::OSRSetAxisMappingStrategy(
+                        src_copy,
+                        sys::OSRAxisMappingStrategy::OAMS_TRADITIONAL_GIS_ORDER,
+                    );
+                }
+                let ct = unsafe { sys::OCTNewCoordinateTransformation(src_copy, wgs84_srs) };
+                unsafe { sys::OSRDestroySpatialReference(src_copy) };
+                ct
+            }
+        } else {
+            ptr::null_mut()
+        };
+
+        let elev_idx = find_ogr_field_index(layer, &["elevation", "elev", "height", "z", "alt"]);
+        let blend_idx = find_ogr_field_index(layer, &["blend_m", "blend", "flatten_blend"]);
+        let mut tmp_polys: Vec<PolygonRings3D> = Vec::new();
+
+        unsafe {
+            sys::OGR_L_ResetReading(layer);
+            loop {
+                let feat = sys::OGR_L_GetNextFeature(layer);
+                if feat.is_null() {
+                    break;
+                }
+                let fallback_z = elev_idx
+                    .and_then(|idx| {
+                        if sys::OGR_F_IsFieldSetAndNotNull(feat, idx) != 0 {
+                            Some(sys::OGR_F_GetFieldAsDouble(feat, idx))
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(0.0);
+                let feat_blend = blend_idx
+                    .and_then(|idx| {
+                        if sys::OGR_F_IsFieldSetAndNotNull(feat, idx) != 0 {
+                            let v = sys::OGR_F_GetFieldAsDouble(feat, idx);
+                            if v.is_finite() {
+                                Some(v.max(0.0))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    })
+                    .unwrap_or(default_blend);
+
+                let geom = sys::OGR_F_GetGeometryRef(feat);
+                if !geom.is_null() {
+                    tmp_polys.clear();
+                    if !to_wgs84_ct.is_null() {
+                        let cloned = sys::OGR_G_Clone(geom);
+                        if !cloned.is_null() {
+                            if sys::OGR_G_Transform(cloned, to_wgs84_ct) == 0 {
+                                collect_polygons_3d(cloned, fallback_z, &mut tmp_polys);
+                            }
+                            sys::OGR_G_DestroyGeometry(cloned);
+                        }
+                    } else {
+                        collect_polygons_3d(geom, fallback_z, &mut tmp_polys);
+                    }
+
+                    for rings in tmp_polys.drain(..) {
+                        insert_poly_into_index(
+                            polys,
+                            grid,
+                            max_blend_meters,
+                            &rings,
+                            feat_blend,
+                            active_bounds_4326,
+                        );
+                    }
+                }
+                sys::OGR_F_Destroy(feat);
+            }
+
+            if !to_wgs84_ct.is_null() {
+                sys::OCTDestroyCoordinateTransformation(to_wgs84_ct);
+            }
+            sys::OSRDestroySpatialReference(wgs84_srs);
+        }
+    }
+
+    unsafe {
+        sys::GDALClose(ds);
+    }
+    Ok(())
+}
+
+/// Parse a single inline CLI flattening zone (`--flatten-zone`) in EPSG:4326 degrees + height (m).
+///
+/// Supported formats:
+/// - `"west,south,east,north,z"` (axis-aligned rectangle at constant elevation `z`)
+/// - `"lon1 lat1 z1, lon2 lat2 z2, lon3 lat3 z3[, ...]"` (3D vertex list, >= 3 vertices)
+/// - WKT `"POLYGON Z ((lon1 lat1 z1, ...))"` (single polygon with 3D `Z` coordinates)
+pub fn parse_flatten_zone(spec: &str) -> Result<PolygonRings3D> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("--flatten-zone cannot be empty"));
+    }
+
+    if trimmed.to_ascii_uppercase().starts_with("POLYGON") {
+        ensure_gdal_registered();
+        let c_wkt = CString::new(trimmed)
+            .map_err(|e| anyhow!("Invalid NUL byte in --flatten-zone WKT: {e}"))?;
+        let mut raw_ptr = c_wkt.as_ptr() as *mut std::os::raw::c_char;
+        let mut geom: sys::OGRGeometryH = ptr::null_mut();
+        let err = unsafe { sys::OGR_G_CreateFromWkt(&mut raw_ptr, ptr::null_mut(), &mut geom) };
+        if err != 0 || geom.is_null() {
+            return Err(anyhow!(
+                "Invalid WKT in --flatten-zone: expected e.g. 'POLYGON Z ((lon1 lat1 z1, ...))'"
+            ));
+        }
+        let has_z = unsafe { sys::OGR_G_CoordinateDimension(geom) } >= 3;
+        let mut out = Vec::new();
+        if has_z {
+            unsafe { collect_polygons_3d(geom, 0.0, &mut out) };
+        }
+        unsafe { sys::OGR_G_DestroyGeometry(geom) };
+        if !has_z {
+            return Err(anyhow!(
+                "--flatten-zone WKT polygon must include Z coordinates (e.g. 'POLYGON Z ((...))')"
+            ));
+        }
+        return out
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow!("--flatten-zone WKT did not produce a valid 3D polygon"));
+    }
+
+    let parts: Vec<&str> = trimmed.split(',').map(str::trim).collect();
+    // 5 single-float parts => "west,south,east,north,z"
+    if parts.len() == 5 && parts.iter().all(|p| !p.contains(char::is_whitespace)) {
+        let vals: Vec<f64> = parts
+            .iter()
+            .map(|p| {
+                p.parse::<f64>().map_err(|e| {
+                    anyhow!(
+                        "Invalid float '{p}' in --flatten-zone bbox 'west,south,east,north,z': {e}"
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let (w, s, e, n, z) = (vals[0], vals[1], vals[2], vals[3], vals[4]);
+        if !w.is_finite() || !s.is_finite() || !e.is_finite() || !n.is_finite() || !z.is_finite() {
+            return Err(anyhow!("--flatten-zone bbox values must be finite numbers"));
+        }
+        if w >= e || s >= n {
+            return Err(anyhow!(
+                "--flatten-zone bbox requires west < east and south < north (got {w},{s},{e},{n})"
+            ));
+        }
+        return Ok(vec![vec![(w, s, z), (e, s, z), (e, n, z), (w, n, z)]]);
+    }
+
+    // Comma-separated 3D vertices: "lon1 lat1 z1, lon2 lat2 z2, ..."
+    let mut ring: Vec<(f64, f64, f64)> = Vec::with_capacity(parts.len());
+    for (idx, part) in parts.iter().enumerate() {
+        let coords: Vec<f64> = part
+            .split_whitespace()
+            .map(|tok| tok.parse::<f64>())
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| {
+                anyhow!(
+                    "Invalid coordinate at vertex {} in --flatten-zone ('{part}'): {e}. Expected 'west,south,east,north,z' or 'lon1 lat1 z1, lon2 lat2 z2, ...'",
+                    idx + 1
+                )
+            })?;
+        if coords.len() != 3 || coords.iter().any(|v| !v.is_finite()) {
+            return Err(anyhow!(
+                "Vertex {} in --flatten-zone ('{part}') must have 3 finite numbers 'lon lat z'",
+                idx + 1
+            ));
+        }
+        ring.push((coords[0], coords[1], coords[2]));
+    }
+    if ring.len() < 3 {
+        return Err(anyhow!(
+            "--flatten-zone polygon requires at least 3 vertices (or 5 values 'west,south,east,north,z')"
+        ));
+    }
+    Ok(vec![ring])
 }
 
 unsafe fn collect_polygons_3d(
@@ -468,7 +648,10 @@ unsafe fn collect_polygons_3d(
     }
 }
 
-fn build_indexed_poly(rings: &[Vec<(f64, f64, f64)>]) -> Option<IndexedFlattenPoly> {
+fn build_indexed_poly(
+    rings: &[Vec<(f64, f64, f64)>],
+    blend_meters: f64,
+) -> Option<IndexedFlattenPoly> {
     if rings.is_empty() || rings[0].len() < 3 {
         return None;
     }
@@ -566,6 +749,7 @@ fn build_indexed_poly(rings: &[Vec<(f64, f64, f64)>]) -> Option<IndexedFlattenPo
 
     Some(IndexedFlattenPoly {
         bounds: GeoBounds::new(w, s, e, n),
+        blend_meters: blend_meters.max(0.0),
         tris,
         segs,
     })
@@ -660,5 +844,92 @@ mod tests {
         assert!((grid[34 * side + 2] - 100.0).abs() < 1e-3);
         assert!((grid[34 * side + 66] - 200.0).abs() < 1e-3);
         assert_eq!(valid[34 * side + 34], 1);
+    }
+
+    #[test]
+    fn parses_inline_bbox_zone_and_flattens() {
+        let idx = SpatialFlattenIndex::load_combined(
+            None,
+            Some("0.002,0.002,0.008,0.008,123.5"),
+            &[],
+            0.0,
+            FlattenDatum::Wgs84,
+        )
+        .expect("inline bbox zone should parse");
+        let bounds = GeoBounds::new(0.0, 0.0, 0.01, 0.01);
+        let side = 69usize;
+        let mut grid = vec![500.0_f32; side * side];
+        idx.apply_to_grid(&mut grid, None, side, &bounds, None, 0.0);
+
+        assert!((grid[34 * side + 34] - 123.5).abs() < 1e-3);
+        // Outside zone stays untouched when blend=0
+        assert!((grid[2 * side + 2] - 500.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn parses_inline_vertex_list_and_wkt_polygon_z() {
+        let verts = parse_flatten_zone("0.0 0.0 100, 0.01 0.0 200, 0.01 0.01 200, 0.0 0.01 100")
+            .expect("vertex list should parse");
+        assert_eq!(verts.len(), 1);
+        assert_eq!(verts[0].len(), 4);
+
+        let wkt = parse_flatten_zone(
+            "POLYGON Z ((0.0 0.0 100, 0.01 0.0 200, 0.01 0.01 200, 0.0 0.01 100, 0.0 0.0 100))",
+        )
+        .expect("WKT POLYGON Z should parse");
+        assert_eq!(wkt.len(), 1);
+        assert!(wkt[0].len() >= 4);
+    }
+
+    #[test]
+    fn rejects_invalid_inline_zone_specs() {
+        assert!(parse_flatten_zone("").is_err());
+        assert!(parse_flatten_zone("0.02,0.0,0.01,0.01,100.0").is_err());
+        assert!(parse_flatten_zone("0.0 0.0 100, 0.01 0.0 200").is_err());
+        assert!(parse_flatten_zone("POLYGON ((0 0, 1 0, 1 1, 0 0))").is_err());
+    }
+
+    #[test]
+    fn per_polygon_blend_overrides_global_blend() {
+        let dir = std::env::temp_dir().join(format!(
+            "cesium_tiler_flatten_blend_test_{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let geojson_path = dir.join("multi_zone.geojson");
+        let geojson = r#"{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": { "elevation": 100.0, "blend_m": 0.0 },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[
+          [0.001, 0.001], [0.003, 0.001], [0.003, 0.003], [0.001, 0.003], [0.001, 0.001]
+        ]]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": { "elevation": 200.0 },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[
+          [0.006, 0.006], [0.008, 0.006], [0.008, 0.008], [0.006, 0.008], [0.006, 0.006]
+        ]]
+      }
+    }
+  ]
+}"#;
+        std::fs::write(&geojson_path, geojson).unwrap();
+
+        let idx = SpatialFlattenIndex::load(&geojson_path, &[], 200.0, FlattenDatum::Wgs84)
+            .expect("multi-zone GeoJSON should load");
+        assert_eq!(idx.polys.len(), 2);
+        assert!((idx.polys[0].blend_meters - 0.0).abs() < 1e-6);
+        assert!((idx.polys[1].blend_meters - 200.0).abs() < 1e-6);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

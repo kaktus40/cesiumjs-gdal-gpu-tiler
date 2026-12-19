@@ -452,7 +452,7 @@ cesiumjs-gdal-gpu-tiler/
     │   │   ├── lib.rs                 # Public API + cesium_tiler_core::prelude::*
     │   │   ├── tiling.rs              # Geodetic TMS (2×1), GeoBounds, z_max
     │   │   ├── ellipsoid.rs           # WGS84 ECEF, ENU->ECEF, oct-encoding, bounding sphere, HOP
-    │   │   ├── flatten_poly.rs        # 3D polygon terrain flattening / grading + cosine blend
+    │   │   ├── flatten_poly.rs        # Multi-zone file + inline CLI zone terrain flattening & cosine blend
     │   │   ├── geoid.rs               # 3-tier WGS84 geoid (external GDAL/PROJ + offline fallback)
     │   │   ├── vrt.rs                 # Multi-CRS, flat-dir, -addalpha & multi-res VRT builder
     │   │   ├── gdal_io.rs             # GDAL 3.8–3.13+ FFI, MultiZoneDemReader, 64x64 PROJ grid
@@ -569,7 +569,7 @@ cargo doc --workspace --no-deps --document-private-items --open
 | A CLI flag or subcommand | `crates/cesium-tiler/src/main.rs` (or `crates/cesium-export/src/main.rs`, `crates/cesium-viewer/src/main.rs`) |
 | `cesium-tiler.toml` defaults or `init` wizard | `crates/cesium-tiler/src/config.rs` |
 | Terrain mesh error, borders, or `.terrain` binary bytes | `crates/cesium-tiler-core/src/rtin_cpu.rs`, `shaders/*.wgsl`, `quantized_mesh.rs` |
-| 3D polygon terrain flattening (`--flatten-polygon`) | `crates/cesium-tiler-core/src/flatten_poly.rs` |
+| 3D polygon terrain flattening (`--flatten-polygon` multi-zone, `--flatten-zone` single inline CLI zone, per-feature `blend_m`) | `crates/cesium-tiler-core/src/flatten_poly.rs` |
 | LiDAR point cloud 3D Tiles (`build-pointcloud`) & meshopt | `crates/cesium-tiler-core/src/pointcloud/{mod.rs, glb.rs}`, `meshopt_codec.rs` |
 | 3D Gaussian Splatting (`build-splats`, `.ply`/`.splat`/`.spz`) | `crates/cesium-tiler-core/src/splats/{mod.rs, io.rs, spz.rs, glb.rs, math.rs, lod.rs}` |
 | Photogrammetric meshes (`build-mesh`, QEM, sub-atlas, Draco) | `crates/cesium-tiler-core/src/mesh/`, `draco_codec.rs` |

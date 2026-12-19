@@ -341,15 +341,18 @@ enum Commands {
         /// Optional OGR vector water polygon layer (.parquet, .fgb, .gpkg, .shp, .geojson)
         #[arg(long)]
         watermask_vector: Option<PathBuf>,
-        /// Optional OGR 3D polygon layer (.geojson, .gpkg, .fgb, .shp) to flatten/grade terrain
+        /// Optional OGR 3D polygon layer (.geojson, .gpkg, .fgb, .shp) to flatten/grade terrain (multi-zone)
         #[arg(long)]
         flatten_polygon: Option<PathBuf>,
-        /// Smooth cosine transition width in meters outside --flatten-polygon edges (default: 0.0)
-        #[arg(long, default_value_t = 0.0)]
-        flatten_blend: f64,
-        /// Vertical datum of --flatten-polygon vertex Z values: wgs84 (default) or ortho
-        #[arg(long, default_value = "wgs84")]
-        flatten_datum: String,
+        /// Optional single inline 3D flattening zone in EPSG:4326 ("west,south,east,north,z", "lon lat z,...", or WKT)
+        #[arg(long)]
+        flatten_zone: Option<String>,
+        /// Smooth cosine transition width in meters outside flattening edges (default: 0.0)
+        #[arg(long)]
+        flatten_blend: Option<f64>,
+        /// Vertical datum of flattening vertex Z values: wgs84 (default) or ortho
+        #[arg(long)]
+        flatten_datum: Option<String>,
         /// Embed Cesium Extension 4 (metadata) availability every N zoom levels (0 disables, e.g. 10)
         #[arg(long)]
         metadata_availability: Option<u8>,
@@ -1881,6 +1884,7 @@ fn main() -> Result<()> {
             watermask_below,
             watermask_vector,
             flatten_polygon,
+            flatten_zone,
             flatten_blend,
             flatten_datum,
             metadata_availability,
@@ -1960,6 +1964,17 @@ fn main() -> Result<()> {
             let eff_geoid = resolve_geoid_grid(geoid_grid, file_cfg.geoid_grid.as_deref());
             let eff_wm_vec =
                 watermask_vector.or_else(|| file_cfg.watermask_vector.clone().map(PathBuf::from));
+            let eff_flatten_polygon =
+                flatten_polygon.or_else(|| file_cfg.flatten_polygon.clone().map(PathBuf::from));
+            let eff_flatten_zone = flatten_zone.or_else(|| file_cfg.flatten_zone.clone());
+            let eff_flatten_blend = flatten_blend.unwrap_or(file_cfg.flatten_blend).max(0.0);
+            let eff_flatten_datum_str = flatten_datum
+                .unwrap_or_else(|| file_cfg.flatten_datum.clone())
+                .to_ascii_lowercase();
+            let eff_flatten_datum = match eff_flatten_datum_str.as_str() {
+                "ortho" | "orthometric" | "msl" => FlattenDatum::Ortho,
+                _ => FlattenDatum::Wgs84,
+            };
 
             let eff_terrain_format = match terrain_format {
                 CliTerrainFormat::QuantizedMesh => {
@@ -1989,12 +2004,10 @@ fn main() -> Result<()> {
                 include_normals: eff_normals,
                 watermask_below: watermask_below.or(file_cfg.watermask_below),
                 watermask_vector: eff_wm_vec,
-                flatten_polygon,
-                flatten_blend_m: flatten_blend.max(0.0),
-                flatten_datum: match flatten_datum.to_ascii_lowercase().as_str() {
-                    "ortho" | "orthometric" | "msl" => FlattenDatum::Ortho,
-                    _ => FlattenDatum::Wgs84,
-                },
+                flatten_polygon: eff_flatten_polygon,
+                flatten_zone: eff_flatten_zone,
+                flatten_blend_m: eff_flatten_blend,
+                flatten_datum: eff_flatten_datum,
                 metadata_availability: eff_meta_avail,
                 gzip: eff_gzip,
                 gzip_level: gzip_level.unwrap_or(file_cfg.gzip_level).clamp(1, 12),

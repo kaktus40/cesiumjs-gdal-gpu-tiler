@@ -50,6 +50,10 @@ pub struct TinConfig {
     pub include_normals: bool,
     pub watermask_below: Option<f32>,
     pub watermask_vector: Option<String>,
+    pub flatten_polygon: Option<String>,
+    pub flatten_zone: Option<String>,
+    pub flatten_blend: f64,
+    pub flatten_datum: String,
     pub metadata_availability: Option<u8>,
     pub gzip: bool,
     pub gzip_level: i32,
@@ -110,6 +114,10 @@ impl Default for TinConfig {
             include_normals: true,
             watermask_below: None,
             watermask_vector: None,
+            flatten_polygon: None,
+            flatten_zone: None,
+            flatten_blend: 0.0,
+            flatten_datum: "wgs84".to_string(),
             metadata_availability: None,
             gzip: true,
             gzip_level: 6,
@@ -285,6 +293,19 @@ impl TinConfig {
                 "terrain.include_normals" => cfg.include_normals = parse_toml_bool(val)?,
                 "terrain.watermask_below" => cfg.watermask_below = parse_toml_opt_f32(val)?,
                 "terrain.watermask_vector" => cfg.watermask_vector = parse_toml_opt_string(val)?,
+                "terrain.flatten_polygon" => cfg.flatten_polygon = parse_toml_opt_string(val)?,
+                "terrain.flatten_zone" => cfg.flatten_zone = parse_toml_opt_string(val)?,
+                "terrain.flatten_blend" => cfg.flatten_blend = parse_toml_f64(val)?.max(0.0),
+                "terrain.flatten_datum" => {
+                    let d = parse_toml_string(val)?.to_ascii_lowercase();
+                    if d != "wgs84" && d != "ortho" && d != "orthometric" && d != "msl" {
+                        return Err(anyhow!(
+                            "Line {}: terrain.flatten_datum must be 'wgs84' or 'ortho'",
+                            line_no + 1
+                        ));
+                    }
+                    cfg.flatten_datum = d;
+                }
                 "terrain.metadata_availability" => {
                     cfg.metadata_availability = parse_toml_opt_u8(val)?;
                 }
@@ -703,6 +724,40 @@ impl TinConfig {
         out.push_str(&format!(
             "watermask_vector = \"{}\"\n\n",
             escape_toml(self.watermask_vector.as_deref().unwrap_or(""))
+        ));
+
+        out.push_str(
+            "# Optional OGR 3D polygon layer (.geojson, .gpkg, .fgb, .shp) for multi-zone\n",
+        );
+        out.push_str(
+            "# terrain flattening/grading (supports per-feature `blend_m` / `blend` attributes).\n",
+        );
+        out.push_str("# CLI override: --flatten-polygon <PATH>\n");
+        out.push_str(&format!(
+            "flatten_polygon = \"{}\"\n\n",
+            escape_toml(self.flatten_polygon.as_deref().unwrap_or(""))
+        ));
+
+        out.push_str("# Optional single inline 3D flattening zone in EPSG:4326 (\"\" disables).\n");
+        out.push_str(
+            "# Formats: \"west,south,east,north,z\", \"lon1 lat1 z1, lon2 lat2 z2, ...\",\n",
+        );
+        out.push_str("# or WKT \"POLYGON Z ((lon1 lat1 z1, ...))\".\n");
+        out.push_str("# CLI override: --flatten-zone <SPEC>\n");
+        out.push_str(&format!(
+            "flatten_zone = \"{}\"\n\n",
+            escape_toml(self.flatten_zone.as_deref().unwrap_or(""))
+        ));
+
+        out.push_str("# Default smooth cosine transition width (m) outside flattening edges (0.0 = sharp).\n");
+        out.push_str("# CLI override: --flatten-blend <METERS>\n");
+        out.push_str(&format!("flatten_blend = {:.2}\n\n", self.flatten_blend));
+
+        out.push_str("# Vertical datum of flattening Z coordinates: \"wgs84\" (default) or \"ortho\" (MSL).\n");
+        out.push_str("# CLI override: --flatten-datum <wgs84|ortho>\n");
+        out.push_str(&format!(
+            "flatten_datum = \"{}\"\n\n",
+            escape_toml(&self.flatten_datum)
         ));
 
         out.push_str("# Cesium Extension 4 subtree metadata cadence (0 disables).\n");

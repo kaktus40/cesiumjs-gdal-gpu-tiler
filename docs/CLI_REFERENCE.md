@@ -65,9 +65,10 @@ Applies to `build`, `build3dtiles` (`workers`), and `export` (`workers`).
 | `terrain.gzip` | `--no-gzip` / `--gzip` | `true` | Gzip-compresses `.terrain` payloads using thread-local `libdeflate` (or `flate2` fallback). **Implication:** ~3× smaller archives and directly compatible with `Content-Encoding: gzip` in CesiumJS/Nginx/Apache. |
 | `terrain.gzip_level` | `--gzip-level <1..12>` | `6` | Compression level (`1..=12` with `libdeflate`, `1..=9` with `flate2`). **Implication:** `6` is fastest; `9` trims an extra **~5–8%** off final archive size with minimal wall-clock cost on multi-core CPUs. |
 | `terrain.resume` | `--resume` / `--no-resume` | `false` | Resumes an interrupted build from `.tin_checkpoint.bin` with zero recomputation. Safe after `Ctrl-C` or power loss. |
-| *(CLI only)* | `--flatten-polygon <PATH>` | none | Optional 3D OGR polygon layer (`.geojson`, `.gpkg`, `.fgb`, `.shp`) to flatten/grade terrain elevations before RTIN tessellation (each vertex carries its target `Z`, interpolated across triangles). |
-| *(CLI only)* | `--flatten-blend <METERS>` | `0.0` | Smooth cosine transition width in meters outside `--flatten-polygon` edges (`0.0` = sharp cut). |
-| *(CLI only)* | `--flatten-datum <wgs84\|ortho>` | `"wgs84"` | Vertical datum of `--flatten-polygon` vertex `Z` values (`wgs84` ellipsoidal or `ortho` MSL). |
+| `terrain.flatten_polygon` | `--flatten-polygon <PATH>` | `""` (off) | Optional 3D OGR polygon layer (`.geojson`, `.gpkg`, `.fgb`, `.shp`) to flatten/grade terrain elevations before RTIN tessellation. Supports **multiple zones** (multiple polygons/layers/features, with optional per-feature `blend_m`/`blend` attributes and `elevation`/`height`/`z` fallback). |
+| `terrain.flatten_zone` | `--flatten-zone <SPEC>` | `""` (off) | Optional **single inline** 3D flattening zone in `EPSG:4326` without creating a vector file: `"west,south,east,north,z"` (flat rectangle), `"lon1 lat1 z1, lon2 lat2 z2, ..."` (≥3 vertices), or WKT `"POLYGON Z ((...))"`. |
+| `terrain.flatten_blend` | `--flatten-blend <METERS>` | `0.0` | Default smooth cosine transition width in meters outside flattening edges (`0.0` = sharp cut; overridden per feature by `blend_m`/`blend` in `--flatten-polygon` files). |
+| `terrain.flatten_datum` | `--flatten-datum <wgs84\|ortho>` | `"wgs84"` | Vertical datum of flattening `Z` values (`wgs84` ellipsoidal or `ortho` MSL). |
 
 ---
 

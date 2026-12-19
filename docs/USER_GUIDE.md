@@ -332,6 +332,7 @@ fn main() -> anyhow::Result<()> {
         watermask_below: Some(0.5),
         watermask_vector: Some(PathBuf::from("./data/water_polygons.parquet")),
         flatten_polygon: Some(PathBuf::from("./data/pad3d.geojson")),
+        flatten_zone: None, // or Some("6.82,45.89,6.83,45.90,1750.0".to_string()) for a single inline zone
         flatten_blend_m: 25.0,
         flatten_datum: cesium_tiler_core::flatten_poly::FlattenDatum::Wgs84,
         metadata_availability: Some(10),

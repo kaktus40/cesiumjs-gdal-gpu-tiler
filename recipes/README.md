@@ -39,7 +39,7 @@ Quantized-Mesh `1.0`, unified 3D Tiles `1.1` terrain, grading, multi-date epochs
 
 | Recipe | What It Does & Expected Output | Data Source |
 |---|---|---|
-| [`terrain/build_flatten_example.sh`](terrain/build_flatten_example.sh) | Generates a synthetic alpine DEM + 3D sloped runway GeoJSON (`PointZ`) and runs `build --flatten-polygon ... --flatten-blend 25`; outputs graded `terrain.sqlite`. | Zero-download synthetic |
+| [`terrain/build_flatten_example.sh`](terrain/build_flatten_example.sh) | Generates a synthetic alpine DEM + multi-zone 3D GeoJSON (sloped runway + flat helipad with per-feature `blend_m`) and compares `--flatten-polygon` (multi-zone file) vs `--flatten-zone` (single inline CLI zone). | Zero-download synthetic |
 | [`build_temporal_demo.sh`](build_temporal_demo.sh) | Builds `2024-01-01` and `2026-01-01` 3D Tiles terrain epochs and links them via `build-temporal` into one temporal root `tileset.json` (`extras.epoch`). | Zero-download synthetic |
 | [`build_voxels_demo.sh`](build_voxels_demo.sh) | Generates an 8-band 3D atmospheric plume GeoTIFF and exports an `OCTREE` `3DTILES_content_voxels` directory (`tileset.json`, `.subtree`, `.glb`). | Zero-download synthetic |
 | [`terrain/build_pmtiles_dept_demo.sh`](terrain/build_pmtiles_dept_demo.sh) | Department-scale (`ZONE=D075`, `z=0..18`) sharded PMTiles v3 demo (`terrain`, `imagery`, `buildings` with `BUILDINGS_MODE=style\|fine\|drape\|demo\|all` and auto KTX2). | IGN Geoplateforme |

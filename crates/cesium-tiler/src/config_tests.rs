@@ -29,6 +29,10 @@ fn didactic_toml_roundtrip_preserves_all_settings() {
     cfg.max_zoom = Some(17);
     cfg.watermask_below = Some(0.5);
     cfg.watermask_vector = Some("hydro/water.parquet".to_string());
+    cfg.flatten_polygon = Some("pads.geojson".to_string());
+    cfg.flatten_zone = Some("2.29,48.85,2.30,48.86,42.5".to_string());
+    cfg.flatten_blend = 25.0;
+    cfg.flatten_datum = "ortho".to_string();
     cfg.imagery_tile_format = "jpeg".to_string();
     cfg.imagery_quality = 88;
     cfg.imagery_scheme = "geodetic".to_string();
@@ -62,6 +66,13 @@ fn didactic_toml_roundtrip_preserves_all_settings() {
         parsed.watermask_vector.as_deref(),
         Some("hydro/water.parquet")
     );
+    assert_eq!(parsed.flatten_polygon.as_deref(), Some("pads.geojson"));
+    assert_eq!(
+        parsed.flatten_zone.as_deref(),
+        Some("2.29,48.85,2.30,48.86,42.5")
+    );
+    assert!((parsed.flatten_blend - 25.0).abs() < 1e-6);
+    assert_eq!(parsed.flatten_datum, "ortho");
     assert_eq!(parsed.imagery_tile_format, "jpeg");
     assert_eq!(parsed.imagery_quality, 88);
     assert_eq!(parsed.imagery_scheme, "geodetic");

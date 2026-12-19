@@ -7,11 +7,14 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 cd "${PROJECT_ROOT}"
 
 # =============================================================================
-# Zero-Download Example: 3D Polygon Terrain Flattening / Grading
+# Zero-Download Example: Terrain Flattening (Multi-Zone File vs Single CLI Zone)
 # =============================================================================
 # 1. Generates a synthetic alpine DEM GeoTIFF (Chamonix test bounds)
-# 2. Writes a 3D GeoJSON polygon (sloped pad from 1800 m to 1950 m WGS84)
-# 3. Builds a quantized-mesh-1.0 pyramid with `--flatten-polygon` + 25 m blend
+# 2. Writes a multi-zone 3D GeoJSON (sloped runway pad + flat helipad with
+#    per-feature `blend_m` override) for `--flatten-polygon`
+# 3. Builds two pyramids side by side:
+#    - Multi-zone file via `--flatten-polygon`
+#    - Single inline zone via `--flatten-zone "west,south,east,north,z"`
 # =============================================================================
 
 TILER="./target/release/cesium-tiler"
@@ -25,6 +28,7 @@ fi
 DEM="./output/flatten_demo_dem.tif"
 POLY="./output/flatten_demo_pad3d.geojson"
 OUT_DB="./output/flatten_demo_terrain.sqlite"
+OUT_INLINE_DB="./output/flatten_demo_inline.sqlite"
 
 ${TILER} generate-test-dem \
   -o "${DEM}" \
@@ -48,6 +52,20 @@ cat > "${POLY}" << 'EOF'
           [6.835, 45.905, 1800.0]
         ]]
       }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Flat Helipad", "elevation": 1880.0, "blend_m": 8.0 },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [[
+          [6.815, 45.925],
+          [6.825, 45.925],
+          [6.825, 45.932],
+          [6.815, 45.932],
+          [6.815, 45.925]
+        ]]
+      }
     }
   ]
 }
@@ -64,5 +82,18 @@ ${TILER} build \
   --flatten-blend 25.0 \
   --flatten-datum wgs84
 
+${TILER} build \
+  -i "${DEM}" \
+  -o "${OUT_INLINE_DB}" \
+  --no-config \
+  --format sqlite \
+  --min-zoom 0 --max-zoom 15 \
+  --max-error 1.0 \
+  --flatten-zone "6.820,45.895,6.835,45.902,1750.0" \
+  --flatten-blend 15.0 \
+  --flatten-datum wgs84
+
+echo "Comparison (multi-zone file vs single inline CLI zone):"
+ls -lh "${OUT_DB}" "${OUT_INLINE_DB}"
 echo "Done! Preview in CesiumJS with:"
 echo "  ${VIEWER} ${OUT_DB}"
