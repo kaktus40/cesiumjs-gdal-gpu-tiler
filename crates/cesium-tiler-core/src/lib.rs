@@ -66,6 +66,7 @@ pub mod splats;
 pub mod storage;
 pub mod temporal;
 pub mod terrain_glb;
+pub mod terrain_rgb;
 pub mod tiles3d;
 mod tiles3d_fast_io;
 pub mod tiling;

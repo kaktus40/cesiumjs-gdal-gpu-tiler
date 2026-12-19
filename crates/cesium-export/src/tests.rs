@@ -1008,6 +1008,14 @@ fn export_3dtiles_pmtiles_packages_binary_subtree_and_normalizes_terrain_layer_j
     )
     .unwrap();
     conn.execute(
+        "INSERT INTO subtilesets VALUES (?1, ?2)",
+        rusqlite::params![
+            "sub/12_0_0.json",
+            b"{\"root\":{\"boundingVolume\":{\"region\":[0.0399,0.8527,0.0400,0.8528,30.0,80.0]},\"content\":{\"uri\":\"14/0/0.glb\"}}}".as_slice()
+        ],
+    )
+    .unwrap();
+    conn.execute(
         "INSERT INTO tiles VALUES (0, 0, 0, ?1)",
         rusqlite::params![b"glTF\x02\x00\x00\x00".as_slice()],
     )
@@ -1045,6 +1053,20 @@ fn export_3dtiles_pmtiles_packages_binary_subtree_and_normalizes_terrain_layer_j
         std::fs::read(tmp.join("implicit_meta/subtrees/0/0/0.subtree")).unwrap(),
         subtree_bytes
     );
+    // Verify Lot 7 tile_bounds spatial index in _meta.sqlite
+    let meta_conn = Connection::open(tmp.join("implicit_meta.sqlite")).unwrap();
+    let (uri, min_h, max_h, kind): (String, f64, f64, String) = meta_conn
+        .query_row(
+            "SELECT uri, min_h, max_h, volume_kind FROM tile_bounds WHERE uri = '14/0/0.glb'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(uri, "14/0/0.glb");
+    assert!((min_h - 30.0).abs() < 1e-6);
+    assert!((max_h - 80.0).abs() < 1e-6);
+    assert_eq!(kind, "region");
+    drop(meta_conn);
 
     // 2. Terrain SQLite -> PMTiles normalizes layer.json
     let db_ter = tmp.join("terrain.sqlite");

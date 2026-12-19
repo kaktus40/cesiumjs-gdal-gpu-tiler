@@ -1,5 +1,5 @@
 {
-  "_doc": "Complete multi-layer example. Supports static directories, .pmtiles/.shards.json (via cesium-pmtiles@0.6.0), MVT vector PMTiles, and Cloud-Optimized GeoTIFFs (COG).",
+  "_doc": "Complete multi-layer example. Supports static directories, .pmtiles/.shards.json (via cesium-pmtiles@0.6.2), MVT vector PMTiles, and Cloud-Optimized GeoTIFFs (COG with demRender/bandMath/geoidOffsetMeters).",
   "title": "Paris Trocadéro — IGN LiDAR HD + ORTHO HR + 0.50 m terrain",
   "defaultImagery": "ign_ortho",
   "camera": { "lon": 2.2845, "lat": 48.8565, "height": 650, "heading": 10, "pitch": -35 },

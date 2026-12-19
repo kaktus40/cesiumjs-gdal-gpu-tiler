@@ -83,6 +83,12 @@ enum CliTerrainFormat {
     /// Unified OGC 3D Tiles 1.1 (.glb + tileset.json)
     #[value(name = "3dtiles")]
     Tiles3d11,
+    /// Mapbox TerrainRGB 256x256 PNG heightmaps (for cesium-pmtiles HeightmapTerrainData)
+    #[value(name = "terrain-rgb")]
+    TerrainRgb,
+    /// Mapzen Terrarium 256x256 PNG heightmaps (for cesium-pmtiles HeightmapTerrainData)
+    #[value(name = "terrarium")]
+    Terrarium,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -1981,6 +1987,8 @@ fn main() -> Result<()> {
                     cesium_tiler_core::TerrainTileFormat::QuantizedMesh
                 }
                 CliTerrainFormat::Tiles3d11 => cesium_tiler_core::TerrainTileFormat::Tiles3d11,
+                CliTerrainFormat::TerrainRgb => cesium_tiler_core::TerrainTileFormat::TerrainRgb,
+                CliTerrainFormat::Terrarium => cesium_tiler_core::TerrainTileFormat::Terrarium,
             };
             let cfg = PyramidConfig {
                 inputs: input,

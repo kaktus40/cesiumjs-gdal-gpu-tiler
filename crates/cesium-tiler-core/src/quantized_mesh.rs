@@ -549,6 +549,10 @@ pub struct LayerJson {
     pub minzoom: u8,
     pub maxzoom: u8,
     pub bounds: [f64; 4],
+    #[serde(rename = "verticalDatum", skip_serializing_if = "Option::is_none")]
+    pub vertical_datum: Option<String>,
+    #[serde(rename = "geoidOffsetMeters", skip_serializing_if = "Option::is_none")]
+    pub geoid_offset_meters: Option<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub available: Vec<Vec<TileRange>>,
 }
@@ -592,7 +596,21 @@ impl LayerJson {
             minzoom,
             maxzoom,
             bounds: [bounds.west, bounds.south, bounds.east, bounds.north],
+            vertical_datum: None,
+            geoid_offset_meters: None,
             available: compact_available,
         }
+    }
+
+    /// Attach vertical datum (`"WGS84"` or `"orthometric"`) and `geoidOffsetMeters`
+    /// metadata for `cesium-pmtiles@0.6.2+` (`PMTilesTerrainProvider` / `CogTerrainProvider`).
+    pub fn with_vertical_datum(
+        mut self,
+        vertical_datum: impl Into<String>,
+        geoid_offset_meters: Option<f64>,
+    ) -> Self {
+        self.vertical_datum = Some(vertical_datum.into());
+        self.geoid_offset_meters = geoid_offset_meters;
+        self
     }
 }

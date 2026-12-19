@@ -390,7 +390,19 @@ impl ShardedPmtilesWriters {
             "PRAGMA journal_mode = OFF;
              PRAGMA synchronous = OFF;
              CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT NOT NULL);
-             CREATE TABLE subtilesets (uri TEXT PRIMARY KEY, data BLOB NOT NULL);",
+             CREATE TABLE subtilesets (uri TEXT PRIMARY KEY, data BLOB NOT NULL);
+             CREATE TABLE tile_bounds (
+                 uri TEXT PRIMARY KEY,
+                 west_deg REAL NOT NULL,
+                 south_deg REAL NOT NULL,
+                 east_deg REAL NOT NULL,
+                 north_deg REAL NOT NULL,
+                 min_h REAL NOT NULL,
+                 max_h REAL NOT NULL,
+                 volume_kind TEXT NOT NULL,
+                 volume_json TEXT NOT NULL
+             );
+             CREATE INDEX idx_tile_bounds_bbox ON tile_bounds (west_deg, south_deg, east_deg, north_deg);",
         )?;
         let tx = conn.unchecked_transaction()?;
         {
@@ -399,9 +411,33 @@ impl ShardedPmtilesWriters {
                 stmt_m.execute(params![k, v])?;
             }
             let mut stmt_s = tx.prepare("INSERT INTO subtilesets (uri, data) VALUES (?1, ?2)")?;
+            let mut stmt_b = tx.prepare(
+                "INSERT OR REPLACE INTO tile_bounds (uri, west_deg, south_deg, east_deg, north_deg, min_h, max_h, volume_kind, volume_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            )?;
+            let mut leaf_bounds = Vec::new();
+            if let Some(ts_json) = self.metadata.get("tileset.json") {
+                extract_leaf_bounds_from_json(ts_json, &mut leaf_bounds);
+            }
             for (uri, val) in &self.subtilesets {
                 let gz = gzip_slice(val.as_slice())?;
                 stmt_s.execute(params![uri, gz])?;
+                if let Ok(text) = std::str::from_utf8(val) {
+                    extract_leaf_bounds_from_json(text, &mut leaf_bounds);
+                }
+            }
+            for lb in leaf_bounds {
+                stmt_b.execute(params![
+                    lb.uri,
+                    lb.west_deg,
+                    lb.south_deg,
+                    lb.east_deg,
+                    lb.north_deg,
+                    lb.min_h,
+                    lb.max_h,
+                    lb.volume_kind,
+                    lb.volume_json
+                ])?;
             }
         }
         tx.commit()?;
@@ -551,6 +587,12 @@ impl ShardedPmtilesWriters {
         if !trimmed.contains("\"bounds\"") {
             extra.push_str(&format!(",\"bounds\":{bounds_str}"));
         }
+        if !trimmed.contains("\"verticalDatum\"") {
+            extra.push_str(",\"verticalDatum\":\"WGS84\"");
+        }
+        if !trimmed.contains("\"geoidOffsetMeters\"") {
+            extra.push_str(",\"geoidOffsetMeters\":0.0");
+        }
         if !trimmed.contains("\"available\"") && !self.zoom_ranges.is_empty() {
             use std::fmt::Write as _;
             extra.push_str(",\"available\":[");
@@ -631,6 +673,120 @@ impl ShardedPmtilesWriters {
             )?;
         }
         Ok(total)
+    }
+}
+
+/// Indexed 3D Tiles leaf bounding volume stored in `<stem>_meta.sqlite` (`tile_bounds`).
+struct LeafBoundRow {
+    uri: String,
+    west_deg: f64,
+    south_deg: f64,
+    east_deg: f64,
+    north_deg: f64,
+    min_h: f64,
+    max_h: f64,
+    volume_kind: &'static str,
+    volume_json: String,
+}
+
+/// Convert an ECEF `(x, y, z)` center + bounding half-extent to approximate WGS84 `(w, s, e, n, min_h, max_h)`.
+fn ecef_box_to_wgs84_bounds(box12: &[f64; 12]) -> (f64, f64, f64, f64, f64, f64) {
+    let (cx, cy, cz) = (box12[0], box12[1], box12[2]);
+    let hx = (box12[3].abs() + box12[6].abs() + box12[9].abs()).max(1.0);
+    let hy = (box12[4].abs() + box12[7].abs() + box12[10].abs()).max(1.0);
+    let hz = (box12[5].abs() + box12[8].abs() + box12[11].abs()).max(1.0);
+    let r_xy = (cx * cx + cy * cy).sqrt().max(1.0);
+    let r = (r_xy * r_xy + cz * cz).sqrt();
+    let lon = cy.atan2(cx).to_degrees();
+    let lat = (cz / r).asin().to_degrees();
+    let h = r - 6_378_137.0;
+    let d_lat = (hz.max(hx).max(hy) / 111_320.0).max(1e-6);
+    let d_lon = (d_lat / lat.to_radians().cos().abs().max(0.1)).min(180.0);
+    let dh = hz.max(hx).max(hy);
+    (
+        lon - d_lon,
+        lat - d_lat,
+        lon + d_lon,
+        lat + d_lat,
+        h - dh,
+        h + dh,
+    )
+}
+
+/// Lightweight zero-dependency scanner extracting leaf tile `content.uri` + `boundingVolume`
+/// (`region` or `box`) pairs from `tileset.json` / `sub/*.json` for out-of-frustum sensor queries.
+fn extract_leaf_bounds_from_json(json_text: &str, out: &mut Vec<LeafBoundRow>) {
+    let bytes = json_text.as_bytes();
+    let mut pos = 0usize;
+    while let Some(rel_idx) = json_text[pos..].find("\"boundingVolume\"") {
+        let bv_start = pos + rel_idx;
+        let window_end = (bv_start + 1024).min(bytes.len());
+        let window = &json_text[bv_start..window_end];
+
+        // Extract nearby "uri":"..." within the same tile object
+        let uri_opt = window
+            .find("\"uri\"")
+            .and_then(|u_off| window[u_off + 5..].split('"').nth(1))
+            .map(str::to_string);
+
+        if let Some(uri) = uri_opt {
+            if !uri.ends_with(".json") {
+                if let Some(r_off) = window.find("\"region\"") {
+                    if let (Some(lb), Some(rb)) =
+                        (window[r_off..].find('['), window[r_off..].find(']'))
+                    {
+                        if rb > lb {
+                            let arr = &window[r_off + lb + 1..r_off + rb];
+                            let vals: Vec<f64> = arr
+                                .split(',')
+                                .filter_map(|s| s.trim().parse::<f64>().ok())
+                                .collect();
+                            if vals.len() == 6 && vals.iter().all(|v| v.is_finite()) {
+                                out.push(LeafBoundRow {
+                                    uri,
+                                    west_deg: vals[0].to_degrees(),
+                                    south_deg: vals[1].to_degrees(),
+                                    east_deg: vals[2].to_degrees(),
+                                    north_deg: vals[3].to_degrees(),
+                                    min_h: vals[4],
+                                    max_h: vals[5],
+                                    volume_kind: "region",
+                                    volume_json: format!("[{}]", arr.trim()),
+                                });
+                            }
+                        }
+                    }
+                } else if let Some(b_off) = window.find("\"box\"") {
+                    if let (Some(lb), Some(rb)) =
+                        (window[b_off..].find('['), window[b_off..].find(']'))
+                    {
+                        if rb > lb {
+                            let arr = &window[b_off + lb + 1..b_off + rb];
+                            let vals: Vec<f64> = arr
+                                .split(',')
+                                .filter_map(|s| s.trim().parse::<f64>().ok())
+                                .collect();
+                            if vals.len() == 12 && vals.iter().all(|v| v.is_finite()) {
+                                let box12: [f64; 12] = vals.try_into().unwrap();
+                                let (w, s, e, n, min_h, max_h) = ecef_box_to_wgs84_bounds(&box12);
+                                out.push(LeafBoundRow {
+                                    uri,
+                                    west_deg: w,
+                                    south_deg: s,
+                                    east_deg: e,
+                                    north_deg: n,
+                                    min_h,
+                                    max_h,
+                                    volume_kind: "box",
+                                    volume_json: format!("[{}]", arr.trim()),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        pos = bv_start + 16;
     }
 }
 

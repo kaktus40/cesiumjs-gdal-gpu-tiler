@@ -187,7 +187,7 @@
       // ---------------------------------------------------------------------
       // 2. Imagery providers (static TMS/XYZ, PMTiles, MVT, COG + online)
       // ---------------------------------------------------------------------
-      const PMTILES_CDN = "https://cdn.jsdelivr.net/npm/cesium-pmtiles@0.6.0/dist/index.js";
+      const PMTILES_CDN = "https://cdn.jsdelivr.net/npm/cesium-pmtiles@0.6.2/dist/index.js";
       let pmtilesModPromise = null;
       const getPmtilesMod = () => (pmtilesModPromise ??= import(PMTILES_CDN));
       const isPmtilesUrl = (u) => typeof u === "string" && /\.(pmtiles|shards\.json)(\?.*)?$/i.test(u);
@@ -236,10 +236,18 @@
         }
         if (isCogUrl(info)) {
           const mod = await getPmtilesMod();
+          const demRender = typeof info.demRender === "string"
+            ? { mode: info.demRender }
+            : (info.demRender || (info.hillshade ? { mode: "hillshade" } : undefined));
+          const bandMath = typeof info.bandMath === "string"
+            ? { preset: info.bandMath }
+            : info.bandMath;
           return new mod.CogImageryProvider({
             url: absUrl(info.url),
             cesium: Cesium,
-            demRender: info.demRender || (info.hillshade ? "hillshade" : undefined),
+            demRender,
+            bandMath,
+            geoidOffsetMeters: Number.isFinite(Number(info.geoidOffsetMeters)) ? Number(info.geoidOffsetMeters) : undefined,
             credit: info.credit || info.name || "COG",
           });
         }
@@ -324,17 +332,28 @@
               persistentCache: true,
             });
             const meta = (await terrainSource.getMetadata?.().catch(() => null)) || {};
-            const tBounds = parseBounds(meta.bounds);
+            let layerMeta = {};
+            try {
+              const rawLj = meta["layer.json"];
+              layerMeta = typeof rawLj === "string" ? JSON.parse(rawLj) : (rawLj || {});
+            } catch (_) {}
+            const tBounds = parseBounds(meta.bounds) || parseBounds(layerMeta.bounds);
             if (tBounds) extent = Cesium.Rectangle.fromDegrees(...tBounds);
+            const geoidOffsetMeters = [
+              manifest.terrain?.geoidOffsetMeters,
+              layerMeta.geoidOffsetMeters,
+              meta.geoidOffsetMeters,
+            ].map(Number).find(Number.isFinite);
             const tp = new PMTilesTerrainProvider({
               source: terrainSource,
               cesium: Cesium,
               requestYScheme: "xyz",
               maximumLevel: parseZoom(manifest.terrain?.maxzoom, parseZoom(meta.maxzoom, 18)),
+              ...(geoidOffsetMeters !== undefined ? { geoidOffsetMeters } : {}),
             });
             await tp.readyPromise;
             viewer.terrainProvider = tp;
-            info.push(`Terrain (cesium-pmtiles@0.6.0 z0..${tp.maximumLevel ?? "?"})`);
+            info.push(`Terrain (cesium-pmtiles@0.6.2 z0..${tp.maximumLevel ?? "?"}${geoidOffsetMeters ? `, geoid=${geoidOffsetMeters}m` : ""})`);
           } else {
             const base = cfg.terrain.replace(/\/$/, "");
             const layer = await (await fetch(`${base}/layer.json`, { cache: "no-store" })).json();

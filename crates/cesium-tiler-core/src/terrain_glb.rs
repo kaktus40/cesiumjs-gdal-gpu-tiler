@@ -24,6 +24,10 @@ pub enum TerrainTileFormat {
     QuantizedMesh,
     /// Unified OGC 3D Tiles 1.1 `.glb` tiles + `tileset.json`.
     Tiles3d11,
+    /// Mapbox `TerrainRGB` 256×256 PNG heightmap tiles (decoded as `HeightmapTerrainData`).
+    TerrainRgb,
+    /// Mapzen `Terrarium` 256×256 PNG heightmap tiles (decoded as `HeightmapTerrainData`).
+    Terrarium,
 }
 
 /// Summary metadata for a single encoded 3D Tiles 1.1 terrain tile.

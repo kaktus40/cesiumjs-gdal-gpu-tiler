@@ -471,6 +471,9 @@ impl Engine {
                             cfg.gzip,
                             cfg.gzip_level,
                         )?,
+                        TerrainTileFormat::TerrainRgb | TerrainTileFormat::Terrarium => {
+                            unreachable!("dispatched in build_pyramid")
+                        }
                     };
                     Ok((
                         coord,
@@ -905,6 +908,9 @@ impl Engine {
                 cfg.gzip,
                 cfg.gzip_level,
             )?,
+            TerrainTileFormat::TerrainRgb | TerrainTileFormat::Terrarium => {
+                unreachable!("dispatched in build_pyramid")
+            }
         };
         let bytes = encoded.len() as u64;
         let acc = &mut accumulators[parent_coord.z as usize];
@@ -1017,9 +1023,26 @@ pub fn build_pyramid(cfg: &PyramidConfig) -> Result<PyramidStats> {
         .unwrap_or_else(|| (worker_threads / 2).clamp(1, 4))
         .max(1);
 
+    match cfg.terrain_format {
+        TerrainTileFormat::TerrainRgb => {
+            return crate::terrain_rgb::build_terrain_rgb_pyramid(
+                cfg,
+                crate::terrain_rgb::HeightmapEncoding::TerrainRgb,
+            );
+        }
+        TerrainTileFormat::Terrarium => {
+            return crate::terrain_rgb::build_terrain_rgb_pyramid(
+                cfg,
+                crate::terrain_rgb::HeightmapEncoding::Terrarium,
+            );
+        }
+        TerrainTileFormat::QuantizedMesh | TerrainTileFormat::Tiles3d11 => {}
+    }
+
     let tile_ext = match cfg.terrain_format {
         TerrainTileFormat::QuantizedMesh => "terrain",
         TerrainTileFormat::Tiles3d11 => "glb",
+        TerrainTileFormat::TerrainRgb | TerrainTileFormat::Terrarium => "png",
     };
     let mut sink: Box<dyn TileSink> = match cfg.output_format {
         OutputFormat::Dir => Box::new(DirectorySink::new_with_ext(
@@ -1486,6 +1509,23 @@ pub fn build_pyramid(cfg: &PyramidConfig) -> Result<PyramidStats> {
         );
         match cfg.terrain_format {
             TerrainTileFormat::QuantizedMesh => {
+                let (vdatum_label, geoid_off) = match cfg.vertical_datum {
+                    VerticalDatumMode::Wgs84 => ("WGS84", Some(0.0)),
+                    VerticalDatumMode::Preserve => {
+                        let mid_lon = 0.5 * (meta.bounds_4326.west + meta.bounds_4326.east);
+                        let mid_lat = 0.5 * (meta.bounds_4326.south + meta.bounds_4326.north);
+                        let n_m = geoid_model
+                            .as_ref()
+                            .map(|g| g.undulation_m(mid_lon, mid_lat))
+                            .or_else(|| {
+                                GeoidModel::load(cfg.geoid_grid.as_deref())
+                                    .ok()
+                                    .map(|g| g.undulation_m(mid_lon, mid_lat))
+                            })
+                            .map(|u| ((u + cfg.vertical_shift) * 1000.0).round() / 1000.0);
+                        ("orthometric", n_m)
+                    }
+                };
                 let layer_json = LayerJson::new(
                     meta.bounds_4326,
                     z_min,
@@ -1494,7 +1534,8 @@ pub fn build_pyramid(cfg: &PyramidConfig) -> Result<PyramidStats> {
                     cfg.include_normals,
                     cfg.watermask_below.is_some() || cfg.watermask_vector.is_some(),
                     eff_meta_avail,
-                );
+                )
+                .with_vertical_datum(vdatum_label, geoid_off);
                 let json_str = serde_json::to_string_pretty(&layer_json)?;
                 sink.write_layer_json(&json_str, &bounds_csv, z_min, z_max)?;
             }
@@ -1535,6 +1576,9 @@ pub fn build_pyramid(cfg: &PyramidConfig) -> Result<PyramidStats> {
                 };
                 let json_str = serde_json::to_string_pretty(&ts_json)?;
                 sink.write_tileset_json(&json_str, &bounds_csv, z_min, z_max)?;
+            }
+            TerrainTileFormat::TerrainRgb | TerrainTileFormat::Terrarium => {
+                unreachable!("dispatched in build_pyramid")
             }
         }
         sink.flush()?;
