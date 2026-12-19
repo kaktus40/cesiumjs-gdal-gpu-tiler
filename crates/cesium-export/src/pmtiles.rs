@@ -552,15 +552,17 @@ impl ShardedPmtilesWriters {
             extra.push_str(&format!(",\"bounds\":{bounds_str}"));
         }
         if !trimmed.contains("\"available\"") && !self.zoom_ranges.is_empty() {
+            use std::fmt::Write as _;
             extra.push_str(",\"available\":[");
             for z in 0..=max_z {
                 if z > 0 {
                     extra.push(',');
                 }
                 if let Some(&(x0, x1, y0, y1)) = self.zoom_ranges.get(&z) {
-                    extra.push_str(&format!(
+                    let _ = write!(
+                        extra,
                         "[{{\"startX\":{x0},\"startY\":{y0},\"endX\":{x1},\"endY\":{y1}}}]"
-                    ));
+                    );
                 } else {
                     extra.push_str("[]");
                 }

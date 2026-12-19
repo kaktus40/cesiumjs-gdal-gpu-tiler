@@ -16,7 +16,7 @@ use crate::tiles3d::triangulate_polygon_with_holes;
 use crate::tiling::GeoBounds;
 use anyhow::{anyhow, Result};
 use gdal_sys as sys;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::path::Path;
 use std::ptr;
@@ -203,20 +203,22 @@ impl SpatialFlattenIndex {
         let cy1 = ((bounds.north + halo_lat + max_blend_deg) / CELL_DEG).floor() as i32;
 
         let mut candidates: Vec<u32> = Vec::new();
-        let mut seen: HashSet<u32> = HashSet::new();
-        for cy in cy0..=cy1 {
-            for cx in cx0..=cx1 {
-                if let Some(list) = self.grid.get(&(cx, cy)) {
-                    for &id in list {
-                        if seen.insert(id) {
-                            candidates.push(id);
-                        }
+        if self.polys.len() == 1 {
+            candidates.push(0);
+        } else {
+            for cy in cy0..=cy1 {
+                for cx in cx0..=cx1 {
+                    if let Some(list) = self.grid.get(&(cx, cy)) {
+                        candidates.extend_from_slice(list);
                     }
                 }
             }
-        }
-        if candidates.is_empty() {
-            return;
+            if candidates.is_empty() {
+                return;
+            }
+            // Sort + dedup preserves deterministic input polygon order without HashSet allocation.
+            candidates.sort_unstable();
+            candidates.dedup();
         }
 
         let mid_lat_rad = 0.5 * (bounds.south + bounds.north).to_radians();
@@ -263,18 +265,21 @@ impl SpatialFlattenIndex {
                             v[idx] = 1;
                         }
                     } else if poly_blend_m > 0.0 {
-                        if let Some((dist_m, edge_z)) =
-                            nearest_edge_z(poly, lon, lat, m_per_deg_lon, m_per_deg_lat)
-                        {
-                            if dist_m < poly_blend_m {
-                                let t = dist_m / poly_blend_m;
-                                let w = 0.5 * (1.0 + (std::f64::consts::PI * t).cos());
-                                let target_z =
-                                    self.to_target_z(edge_z, lon, lat, geoid_model, vertical_shift);
-                                let orig = heights[idx] as f64;
-                                if orig.is_finite() {
-                                    heights[idx] = (w * target_z + (1.0 - w) * orig) as f32;
-                                }
+                        if let Some((dist_m, edge_z)) = nearest_edge_z(
+                            poly,
+                            lon,
+                            lat,
+                            m_per_deg_lon,
+                            m_per_deg_lat,
+                            poly_blend_m * poly_blend_m,
+                        ) {
+                            let t = dist_m / poly_blend_m;
+                            let w = 0.5 * (1.0 + (std::f64::consts::PI * t).cos());
+                            let target_z =
+                                self.to_target_z(edge_z, lon, lat, geoid_model, vertical_shift);
+                            let orig = heights[idx] as f64;
+                            if orig.is_finite() {
+                                heights[idx] = (w * target_z + (1.0 - w) * orig) as f32;
                             }
                         }
                     }
@@ -786,9 +791,11 @@ fn nearest_edge_z(
     y: f64,
     m_per_deg_lon: f64,
     m_per_deg_lat: f64,
+    max_d2: f64,
 ) -> Option<(f64, f64)> {
-    let mut best_d2 = f64::INFINITY;
+    let mut best_d2 = max_d2;
     let mut best_z = 0.0;
+    let mut found = false;
     for seg in &poly.segs {
         let dx = (seg.bx - seg.ax) * m_per_deg_lon;
         let dy = (seg.by - seg.ay) * m_per_deg_lat;
@@ -806,9 +813,10 @@ fn nearest_edge_z(
         if d2 < best_d2 {
             best_d2 = d2;
             best_z = seg.az + t * (seg.bz - seg.az);
+            found = true;
         }
     }
-    if best_d2.is_finite() {
+    if found {
         Some((best_d2.sqrt(), best_z))
     } else {
         None
