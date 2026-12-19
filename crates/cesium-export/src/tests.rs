@@ -54,6 +54,7 @@ fn standalone_export_unpacks_terrain_sqlite_and_web_configs() {
         to_mysql: None,
         no_db_copy: false,
         unpack_meta_json: false,
+        keep_implicit: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -123,6 +124,7 @@ fn standalone_export_unpacks_imagery_mbtiles_and_web_configs() {
         to_mysql: None,
         no_db_copy: false,
         unpack_meta_json: false,
+        keep_implicit: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -201,6 +203,7 @@ fn standalone_export_geocoder_keeps_sqlite_and_writes_postgis_sql() {
         to_mysql: Some(mysql_path.clone()),
         no_db_copy: false,
         unpack_meta_json: false,
+        keep_implicit: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -286,6 +289,7 @@ fn standalone_export_writes_tar_archive() {
         to_mysql: None,
         no_db_copy: false,
         unpack_meta_json: false,
+        keep_implicit: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -348,6 +352,7 @@ fn standalone_export_writes_pyramid_mysql_sql_dump() {
         to_mysql: Some(sql_path.clone()),
         no_db_copy: true,
         unpack_meta_json: false,
+        keep_implicit: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -399,6 +404,7 @@ fn standalone_tar_export_writes_pyramid_mysql_sql_dump() {
         to_mysql: Some(sql_path.clone()),
         no_db_copy: true,
         unpack_meta_json: false,
+        keep_implicit: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -521,6 +527,7 @@ fn standalone_tar_export_sharded_mysql_and_shards_json() {
         to_mysql: Some(sql_base),
         no_db_copy: true,
         unpack_meta_json: false,
+        keep_implicit: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -580,6 +587,7 @@ fn standalone_tar_export_sharded_pmtiles_v3() {
         to_mysql: None,
         no_db_copy: true,
         unpack_meta_json: false,
+        keep_implicit: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -651,6 +659,7 @@ fn standalone_sql_gz_export_sharded_pmtiles_v3() {
         to_mysql: None,
         no_db_copy: true,
         unpack_meta_json: false,
+        keep_implicit: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -709,6 +718,7 @@ fn standalone_tar_export_3dtiles_pmtiles_writes_meta_sqlite() {
         to_mysql: None,
         no_db_copy: true,
         unpack_meta_json: false,
+        keep_implicit: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -785,6 +795,7 @@ fn standalone_tar_export_max_shard_size_auto_splits() {
         to_mysql: None,
         no_db_copy: true,
         unpack_meta_json: false,
+        keep_implicit: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -864,6 +875,7 @@ fn export_3dtiles_pmtiles_unpack_meta_json_writes_plain_files_and_manifest_keys(
         to_postgis: None,
         to_mysql: None,
         unpack_meta_json: true,
+        keep_implicit: false,
         no_db_copy: true,
         archive: None,
         serve: false,
@@ -934,6 +946,7 @@ fn standalone_export_unpacks_build_mesh_octree_sqlite() {
         to_postgis: None,
         to_mysql: None,
         unpack_meta_json: false,
+        keep_implicit: false,
         no_db_copy: false,
         archive: None,
         serve: false,
@@ -962,5 +975,128 @@ fn static_http_response_sets_terrain_mime_gzip_and_cors() {
     assert!(resp.contains("Content-Type: application/vnd.quantized-mesh"));
     assert!(resp.contains("Content-Encoding: gzip"));
     assert!(resp.contains("Access-Control-Allow-Origin: *"));
+    assert!(resp.contains("Authorization"));
+
+    std::fs::write(tmp.join("0.subtree"), b"subt\x01\x00\x00\x00").unwrap();
+    let sub_resp = String::from_utf8_lossy(&crate::build_static_http_response(&tmp, "/0.subtree"))
+        .into_owned();
+    assert!(sub_resp.contains("Content-Type: application/octet-stream"));
+    assert!(sub_resp.contains("Authorization"));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn export_3dtiles_pmtiles_packages_binary_subtree_and_normalizes_terrain_layer_json() {
+    let tmp = std::env::temp_dir().join("cesium_export_lot2_test");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Implicit 3D Tiles 1.1 SQLite with binary .subtree
+    let db_3d = tmp.join("implicit.sqlite");
+    let conn = Connection::open(&db_3d).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT);
+         CREATE TABLE subtilesets (uri TEXT PRIMARY KEY, data BLOB);
+         CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);
+         INSERT INTO metadata VALUES ('tileset.json', '{\"asset\":{\"version\":\"1.1\"},\"root\":{\"implicitTiling\":{\"subdivisionScheme\":\"QUADTREE\",\"subtreeLevels\":2,\"availableLevels\":2,\"subtrees\":{\"uri\":\"subtrees/{level}/{x}/{y}.subtree\"}}}}');",
+    )
+    .unwrap();
+    let subtree_bytes = b"subt\x01\x00\x00\x00\x00\x00\x00\x00";
+    conn.execute(
+        "INSERT INTO subtilesets VALUES (?1, ?2)",
+        rusqlite::params!["subtrees/0/0/0.subtree", subtree_bytes.as_slice()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO tiles VALUES (0, 0, 0, ?1)",
+        rusqlite::params![b"glTF\x02\x00\x00\x00".as_slice()],
+    )
+    .unwrap();
+    drop(conn);
+
+    let pm_3d = tmp.join("implicit.pmtiles");
+    let cli_3d = Cli {
+        input: db_3d,
+        output: tmp.join("out_3d"),
+        min_zoom: None,
+        max_zoom: None,
+        gunzip: false,
+        web_config: false,
+        workers: Some(1),
+        resume: false,
+        service: ImageryService::Tms,
+        wmts_base_url: None,
+        to_postgis: None,
+        to_mysql: None,
+        unpack_meta_json: true,
+        keep_implicit: true,
+        no_db_copy: false,
+        archive: None,
+        serve: false,
+        port: 8085,
+        to_pmtiles: Some(pm_3d.clone()),
+        shards: None,
+        max_shard_size: None,
+    };
+    export_archive(&cli_3d, &Arc::new(AtomicBool::new(false))).unwrap();
+    assert!(pm_3d.exists());
+    assert!(tmp.join("implicit_meta.sqlite").exists());
+    assert_eq!(
+        std::fs::read(tmp.join("implicit_meta/subtrees/0/0/0.subtree")).unwrap(),
+        subtree_bytes
+    );
+
+    // 2. Terrain SQLite -> PMTiles normalizes layer.json
+    let db_ter = tmp.join("terrain.sqlite");
+    let tconn = Connection::open(&db_ter).unwrap();
+    tconn
+        .execute_batch(
+            "CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);
+             INSERT INTO metadata VALUES ('layer.json', '{\"format\":\"quantized-mesh-1.0\"}');
+             INSERT INTO tiles VALUES (0, 0, 0, X'01020304');
+             INSERT INTO tiles VALUES (1, 2, 1, X'05060708');",
+        )
+        .unwrap();
+    drop(tconn);
+
+    let pm_ter = tmp.join("terrain.pmtiles");
+    let cli_ter = Cli {
+        input: db_ter,
+        output: tmp.join("out_ter"),
+        min_zoom: None,
+        max_zoom: None,
+        gunzip: false,
+        web_config: false,
+        workers: Some(1),
+        resume: false,
+        service: ImageryService::Tms,
+        wmts_base_url: None,
+        to_postgis: None,
+        to_mysql: None,
+        unpack_meta_json: false,
+        keep_implicit: false,
+        no_db_copy: false,
+        archive: None,
+        serve: false,
+        port: 8085,
+        to_pmtiles: Some(pm_ter.clone()),
+        shards: None,
+        max_shard_size: None,
+    };
+    export_archive(&cli_ter, &Arc::new(AtomicBool::new(false))).unwrap();
+    let pm_bytes = std::fs::read(&pm_ter).unwrap();
+    let meta_off = u64::from_le_bytes(pm_bytes[24..32].try_into().unwrap()) as usize;
+    let meta_len = u64::from_le_bytes(pm_bytes[32..40].try_into().unwrap()) as usize;
+    let mut dec = flate2::read::GzDecoder::new(&pm_bytes[meta_off..meta_off + meta_len]);
+    let mut pm_text = String::new();
+    std::io::Read::read_to_string(&mut dec, &mut pm_text).unwrap();
+    assert!(pm_text.contains("\\\"scheme\\\":\\\"tms\\\""));
+    assert!(pm_text.contains("\\\"projection\\\":\\\"EPSG:4326\\\""));
+    assert!(pm_text.contains("\\\"minzoom\\\":0"));
+    assert!(pm_text.contains("\\\"maxzoom\\\":1"));
+    assert!(pm_text.contains("\\\"bounds\\\":"));
+    assert!(pm_text.contains("\\\"available\\\":"));
+
     let _ = std::fs::remove_dir_all(&tmp);
 }

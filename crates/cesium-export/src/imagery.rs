@@ -86,9 +86,12 @@ pub(crate) fn read_imagery_meta(conn: &Connection, fmt_raw: &str) -> Result<Imag
         "webp" | "image/webp" => ("webp", "image/webp"),
         "jpg" | "jpeg" | "image/jpeg" => ("jpg", "image/jpeg"),
         "png" | "image/png" => ("png", "image/png"),
+        "pbf" | "mvt" | "application/vnd.mapbox-vector-tile" | "application/x-protobuf" => {
+            ("pbf", "application/vnd.mapbox-vector-tile")
+        }
         other => {
             return Err(anyhow!(
-                "Unsupported MBTiles archive format '{other}' (expected terrain, 3D Tiles, or webp/jpg/png imagery)"
+                "Unsupported MBTiles archive format '{other}' (expected terrain, 3D Tiles, pbf/mvt, or webp/jpg/png imagery)"
             ));
         }
     };

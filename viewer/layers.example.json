@@ -1,5 +1,5 @@
 {
-  "_doc": "Complete multi-layer example. Every URL is relative to viewer/index.html and points to a static directory produced by cesium-export (see viewer/README.md).",
+  "_doc": "Complete multi-layer example. Supports static directories, .pmtiles/.shards.json (via cesium-pmtiles@0.6.0), MVT vector PMTiles, and Cloud-Optimized GeoTIFFs (COG).",
   "title": "Paris Trocadéro — IGN LiDAR HD + ORTHO HR + 0.50 m terrain",
   "defaultImagery": "ign_ortho",
   "camera": { "lon": 2.2845, "lat": 48.8565, "height": 650, "heading": 10, "pitch": -35 },
@@ -23,6 +23,16 @@
       "scheme": "tms",
       "ext": "webp",
       "opacity": 0.8
+    },
+    {
+      "name": "OSM Vector (MVT PMTiles)",
+      "kind": "mvt",
+      "url": "./data/osm_vectors.pmtiles",
+      "opacity": 0.9,
+      "style": {
+        "buildings": { "fill": "#f59e0b", "fillOpacity": 0.5, "stroke": "#b45309" },
+        "roads": { "stroke": "#38bdf8", "strokeWidth": 1.5 }
+      }
     }
   ],
   "tilesets": [

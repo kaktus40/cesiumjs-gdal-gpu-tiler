@@ -300,7 +300,8 @@ struct ShardedPmtilesWriters {
     base_path: PathBuf,
     shards: Vec<ShardAccumulator>,
     metadata: BTreeMap<String, String>,
-    subtilesets: BTreeMap<String, String>,
+    subtilesets: BTreeMap<String, Vec<u8>>,
+    zoom_ranges: BTreeMap<i64, (i64, i64, i64, i64)>,
     unpack_meta_json: bool,
 }
 
@@ -321,6 +322,7 @@ impl ShardedPmtilesWriters {
             shards,
             metadata: BTreeMap::new(),
             subtilesets: BTreeMap::new(),
+            zoom_ranges: BTreeMap::new(),
             unpack_meta_json,
         })
     }
@@ -330,16 +332,12 @@ impl ShardedPmtilesWriters {
     }
 
     fn add_subtileset(&mut self, uri: &str, blob: &[u8]) -> Result<()> {
-        let owned;
         let raw = if blob.len() >= 2 && blob[0] == 0x1f && blob[1] == 0x8b {
-            owned = gunzip_bytes(blob)?;
-            &owned
+            gunzip_bytes(blob)?
         } else {
-            blob
+            blob.to_vec()
         };
-        let text = std::str::from_utf8(raw)
-            .map_err(|e| anyhow!("Subtileset '{uri}' is not valid UTF-8: {e}"))?;
-        self.subtilesets.insert(uri.to_string(), text.to_string());
+        self.subtilesets.insert(uri.to_string(), raw);
         Ok(())
     }
 
@@ -362,6 +360,15 @@ impl ShardedPmtilesWriters {
             } else {
                 blob
             };
+        self.zoom_ranges
+            .entry(z)
+            .and_modify(|(x0, x1, y0, y1)| {
+                *x0 = (*x0).min(x);
+                *x1 = (*x1).max(x);
+                *y0 = (*y0).min(y);
+                *y1 = (*y1).max(y);
+            })
+            .or_insert((x, x, y, y));
         let idx = (x.rem_euclid(self.shards.len() as i64)) as usize;
         self.shards[idx].push_tile(z, x, y, data, tile_type)
     }
@@ -393,7 +400,7 @@ impl ShardedPmtilesWriters {
             }
             let mut stmt_s = tx.prepare("INSERT INTO subtilesets (uri, data) VALUES (?1, ?2)")?;
             for (uri, val) in &self.subtilesets {
-                let gz = gzip_slice(val.as_bytes())?;
+                let gz = gzip_slice(val.as_slice())?;
                 stmt_s.execute(params![uri, gz])?;
             }
         }
@@ -417,14 +424,24 @@ impl ShardedPmtilesWriters {
             json.push_str(&format!("\"{}\":\"{}\"", json_escape(k), json_escape(v)));
         }
         if !self.subtilesets.is_empty() {
-            // Keep subtilesets out of the single PMTiles JSON blob when large; stored in <stem>_meta.sqlite.
-            let total_sub_bytes: usize = self.subtilesets.values().map(|v| v.len()).sum();
-            if total_sub_bytes <= 256 * 1024 {
+            // Keep UTF-8 subtilesets out of the single PMTiles JSON blob when large; binary .subtree
+            // files and large JSONs are served from <stem>_meta.sqlite / <stem>_meta/.
+            let utf8_entries: Vec<(&str, &str)> = self
+                .subtilesets
+                .iter()
+                .filter_map(|(uri, bytes)| {
+                    std::str::from_utf8(bytes)
+                        .ok()
+                        .map(|text| (uri.as_str(), text))
+                })
+                .collect();
+            let total_sub_bytes: usize = utf8_entries.iter().map(|(_, v)| v.len()).sum();
+            if !utf8_entries.is_empty() && total_sub_bytes <= 256 * 1024 {
                 if !first {
                     json.push(',');
                 }
                 json.push_str("\"subtilesets\":{");
-                for (i, (uri, val)) in self.subtilesets.iter().enumerate() {
+                for (i, (uri, val)) in utf8_entries.iter().enumerate() {
                     if i > 0 {
                         json.push(',');
                     }
@@ -457,7 +474,7 @@ impl ShardedPmtilesWriters {
             None
         };
 
-        for (uri, text) in &self.subtilesets {
+        for (uri, bytes) in &self.subtilesets {
             let rel = Path::new(uri.trim_start_matches('/'));
             if rel.as_os_str().is_empty()
                 || rel
@@ -470,13 +487,100 @@ impl ShardedPmtilesWriters {
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(&dst, text.as_bytes())?;
+            std::fs::write(&dst, bytes.as_slice())?;
         }
 
         Ok((meta_dir_name, tileset_json_rel))
     }
 
-    fn finish(self) -> Result<u64> {
+    /// Ensure terrain `layer.json` (and top-level PMTiles metadata) always carries normalized
+    /// `bounds`, `minzoom`, `maxzoom`, `scheme: "tms"`, `projection: "EPSG:4326"`, and `available`.
+    fn normalize_terrain_layer_json(&mut self) {
+        let Some(orig_layer) = self.metadata.get("layer.json").cloned() else {
+            return;
+        };
+        let min_z = self.zoom_ranges.keys().next().copied().unwrap_or(0);
+        let max_z = self.zoom_ranges.keys().next_back().copied().unwrap_or(0);
+        let bounds_str = if let Some(b) = self.metadata.get("bounds") {
+            format!("[{b}]")
+        } else if let Some(&(x0, x1, y0, y1)) = self.zoom_ranges.get(&max_z) {
+            let cols = 2.0_f64 * (1_u64 << (max_z.clamp(0, 30) as u32)) as f64;
+            let rows = (1_u64 << (max_z.clamp(0, 30) as u32)) as f64;
+            let w = -180.0 + (x0 as f64 / cols) * 360.0;
+            let e = -180.0 + ((x1 + 1) as f64 / cols) * 360.0;
+            let s = -90.0 + (y0 as f64 / rows) * 180.0;
+            let n = -90.0 + ((y1 + 1) as f64 / rows) * 180.0;
+            self.metadata
+                .entry("bounds".to_string())
+                .or_insert_with(|| format!("{w:.6},{s:.6},{e:.6},{n:.6}"));
+            format!("[{w:.6},{s:.6},{e:.6},{n:.6}]")
+        } else {
+            "[-180,-90,180,90]".to_string()
+        };
+
+        self.metadata
+            .entry("scheme".to_string())
+            .or_insert_with(|| "tms".to_string());
+        self.metadata
+            .entry("projection".to_string())
+            .or_insert_with(|| "EPSG:4326".to_string());
+        self.metadata
+            .entry("minzoom".to_string())
+            .or_insert_with(|| min_z.to_string());
+        self.metadata
+            .entry("maxzoom".to_string())
+            .or_insert_with(|| max_z.to_string());
+
+        let trimmed = orig_layer.trim();
+        let Some(prefix) = trimmed.strip_suffix('}') else {
+            return;
+        };
+        let mut extra = String::new();
+        if !trimmed.contains("\"scheme\"") {
+            extra.push_str(",\"scheme\":\"tms\"");
+        }
+        if !trimmed.contains("\"projection\"") {
+            extra.push_str(",\"projection\":\"EPSG:4326\"");
+        }
+        if !trimmed.contains("\"minzoom\"") {
+            extra.push_str(&format!(",\"minzoom\":{min_z}"));
+        }
+        if !trimmed.contains("\"maxzoom\"") {
+            extra.push_str(&format!(",\"maxzoom\":{max_z}"));
+        }
+        if !trimmed.contains("\"bounds\"") {
+            extra.push_str(&format!(",\"bounds\":{bounds_str}"));
+        }
+        if !trimmed.contains("\"available\"") && !self.zoom_ranges.is_empty() {
+            extra.push_str(",\"available\":[");
+            for z in 0..=max_z {
+                if z > 0 {
+                    extra.push(',');
+                }
+                if let Some(&(x0, x1, y0, y1)) = self.zoom_ranges.get(&z) {
+                    extra.push_str(&format!(
+                        "[{{\"startX\":{x0},\"startY\":{y0},\"endX\":{x1},\"endY\":{y1}}}]"
+                    ));
+                } else {
+                    extra.push_str("[]");
+                }
+            }
+            extra.push(']');
+        }
+        if !extra.is_empty() {
+            let mut updated = prefix.trim_end().to_string();
+            if updated == "{" {
+                updated.push_str(extra.trim_start_matches(','));
+            } else {
+                updated.push_str(&extra);
+            }
+            updated.push('}');
+            self.metadata.insert("layer.json".to_string(), updated);
+        }
+    }
+
+    fn finish(mut self) -> Result<u64> {
+        self.normalize_terrain_layer_json();
         let count = self.shards.len();
         let meta_sqlite = if !self.subtilesets.is_empty() {
             Some(self.write_meta_sqlite()?)
@@ -530,6 +634,7 @@ impl ShardedPmtilesWriters {
 
 fn tile_type_from_ext(ext: &str) -> u8 {
     match ext.to_ascii_lowercase().as_str() {
+        "pbf" | "mvt" => 1,
         "png" => 2,
         "jpg" | "jpeg" => 3,
         "webp" => 4,
@@ -615,7 +720,7 @@ pub(crate) fn write_tar_pyramid_pmtiles(
                     writers.add_metadata(&k, &v);
                 }
             }
-        } else if rel.starts_with("sub/") && rel.ends_with(".json") {
+        } else if (rel.starts_with("sub/") && rel.ends_with(".json")) || rel.ends_with(".subtree") {
             writers.add_subtileset(rel, buf)?;
         } else if let Some((z, x, y, is_imagery, ext)) = parse_tile_tar_path(rel) {
             if z >= z_min && z <= z_max {

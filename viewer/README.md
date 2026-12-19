@@ -65,10 +65,10 @@ All URLs are resolved relative to `viewer/index.html`.
 | `title` | string | Shown in the viewer header. |
 | `defaultImagery` | string | Base imagery selected on load: an `online.*` key (`ign_ortho`, `ign_plan`, `eox_s2`, `esri`, `osm`) or `static:<index>`. Ignored when `imagery` is non-empty (the first static layer is used). |
 | `camera` | object | Initial view: `lon`, `lat` (degrees, WGS84) and `height` (meters above the ellipsoid), plus optional `heading` (degrees clockwise from north) and `pitch` (degrees, negative looks down). |
-| `terrain` | object | `{ "url": "<dir>" }` pointing to a `cesium-export` terrain directory containing `layer.json`. Zoom range and `octvertexnormals`/`watermask` extensions are read from `layer.json`. |
-| `imagery` | array | Static pyramids: `name`, `url`, optional `scheme` (`tms` default, or `xyz`), `ext` (`webp` default), `projection` (`EPSG:4326` selects the geodetic grid, anything else Web Mercator), `minzoom`, `maxzoom`, `bounds` (`[west, south, east, north]`, degrees), `credit`. |
-| `overlays` | array | Same fields as `imagery`, plus `opacity` (`0..1`, default `0.85`). Use for transparent draped vector or cadastral pyramids. |
-| `tilesets` | array | 3D Tiles layers: `name`, `url` (to `tileset.json`), `kind`, and optional `styleUrl` (a `Cesium3DTileStyle` JSON, only for `kind: "buildings"`). |
+| `terrain` | object | `{ "url": "<dir-or-pmtiles>" }` pointing to a `cesium-export` terrain directory (`layer.json`), `.pmtiles`, or `.shards.json` (streamed via `cesium-pmtiles@0.6.0` with `persistentCache: true`). |
+| `imagery` | array | Static pyramids: `name`, `url` (directory template, `.pmtiles`, `.shards.json`, or `.cog.tif`), optional `kind` (`"cog"` / `"mvt"`), `demRender` (`"hillshade"` / `"colormap"` for COG), `scheme` (`tms` default, or `xyz`), `ext` (`webp` default), `projection` (`EPSG:4326` selects the geodetic grid, anything else Web Mercator), `minzoom`, `maxzoom`, `bounds` (`[west, south, east, north]`, degrees), `credit`. |
+| `overlays` | array | Same fields as `imagery`, plus `opacity` (`0..1`, default `0.85`). Set `kind: "mvt"` with a `.pmtiles` URL and optional `style` object to stream MVT vector tiles with `pickFeatures()` click inspection. |
+| `tilesets` | array | 3D Tiles layers: `name`, `url` (to `tileset.json`, `.pmtiles`, or `.shards.json` via `installPMTilesResourceHook`), `kind`, and optional `styleUrl` (a `Cesium3DTileStyle` JSON, only for `kind: "buildings"`). |
 
 `kind` selects how the tileset is registered with CesiumJS:
 

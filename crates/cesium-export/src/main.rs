@@ -110,10 +110,16 @@ pub(crate) struct Cli {
     #[arg(long, value_name = "SIZE", conflicts_with = "shards")]
     pub(crate) max_shard_size: Option<String>,
 
-    /// When exporting 3D Tiles to PMTiles (`--to-pmtiles`), also unpack `tileset.json` and
-    /// plain-JSON `sub/*.json` into `<stem>_meta/` and record `meta_dir`/`tileset_json` in `.shards.json`
+    /// When exporting 3D Tiles to PMTiles (`--to-pmtiles`), also unpack `tileset.json`,
+    /// plain-JSON `sub/*.json`, and binary `.subtree` files into `<stem>_meta/` and record
+    /// `meta_dir`/`tileset_json` in `.shards.json`
     #[arg(long, default_value_t = false)]
     pub(crate) unpack_meta_json: bool,
+
+    /// Preserve 3D Tiles 1.1 `implicitTiling` and `.subtree` payloads when exporting to PMTiles
+    /// (enabled automatically for implicit archives; explicit flag for pipeline scripts)
+    #[arg(long, default_value_t = false)]
+    pub(crate) keep_implicit: bool,
 
     /// Do not copy the geocoder SQLite database into the export directory
     #[arg(long, default_value_t = false)]
@@ -906,7 +912,8 @@ pub(crate) fn build_static_http_response(root: &Path, req_path: &str) -> Vec<u8>
         "terrain" => "application/vnd.quantized-mesh",
         "glb" => "model/gltf-binary",
         "gltf" => "model/gltf+json",
-        "json" | "subtree" => "application/json",
+        "json" => "application/json",
+        "subtree" => "application/octet-stream",
         "webp" => "image/webp",
         "jpg" | "jpeg" => "image/jpeg",
         "png" => "image/png",
@@ -927,7 +934,7 @@ pub(crate) fn build_static_http_response(root: &Path, req_path: &str) -> Vec<u8>
         ""
     };
     let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\n{gz_hdr}Content-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Accept, Origin, Content-Type, Range\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\n{gz_hdr}Content-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: Accept, Origin, Content-Type, Range, Authorization\r\nConnection: close\r\n\r\n",
         bytes.len()
     );
     let mut out = Vec::with_capacity(header.len() + bytes.len());

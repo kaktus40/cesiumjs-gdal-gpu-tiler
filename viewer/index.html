@@ -163,8 +163,20 @@
         tilesets: Array.isArray(manifest.tilesets) ? manifest.tilesets.slice() : [],
         camera: manifest.camera || null,
       };
+      if (Array.isArray(manifest.mvt)) {
+        for (const m of manifest.mvt) cfg.overlays.push({ kind: "mvt", ...m });
+      }
+      if (Array.isArray(manifest.cog)) {
+        for (const c of manifest.cog) cfg.imagery.push({ kind: "cog", ...c });
+      }
       if (params.get("imagery")) {
         cfg.imagery.unshift({ name: "Static imagery", url: params.get("imagery"), scheme: params.get("scheme") || "tms" });
+      }
+      if (params.get("mvt")) {
+        cfg.overlays.push({ name: "MVT", kind: "mvt", url: params.get("mvt") });
+      }
+      if (params.get("cog")) {
+        cfg.imagery.unshift({ name: "COG", kind: "cog", url: params.get("cog") });
       }
       for (const kind of ["buildings", "pointcloud", "splats", "instances", "citygml", "ifc", "voxels"]) {
         const u = params.get(kind);
@@ -173,10 +185,64 @@
       if (cfg.title) document.getElementById("title").textContent = cfg.title;
 
       // ---------------------------------------------------------------------
-      // 2. Imagery providers (static TMS/XYZ + online fallbacks)
+      // 2. Imagery providers (static TMS/XYZ, PMTiles, MVT, COG + online)
       // ---------------------------------------------------------------------
-      /** Build a UrlTemplateImageryProvider for a static TMS (`{reverseY}`) or XYZ (`{y}`) pyramid. */
-      function staticProvider(info) {
+      const PMTILES_CDN = "https://cdn.jsdelivr.net/npm/cesium-pmtiles@0.6.0/dist/index.js";
+      let pmtilesModPromise = null;
+      const getPmtilesMod = () => (pmtilesModPromise ??= import(PMTILES_CDN));
+      const isPmtilesUrl = (u) => typeof u === "string" && /\.(pmtiles|shards\.json)(\?.*)?$/i.test(u);
+      const isCogUrl = (info) => info.kind === "cog" || /\.(cog\.tiff?|tiff?)(\?.*)?$/i.test(info.url || "");
+      const absUrl = (u) => new URL(u, window.location.href).href;
+      const parseBounds = (b) => {
+        if (Array.isArray(b) && b.length >= 4) return b.map(Number);
+        if (typeof b === "string") {
+          const parts = b.split(",").map((s) => Number(s.trim()));
+          if (parts.length >= 4 && parts.every(Number.isFinite)) return parts.slice(0, 4);
+        }
+        return null;
+      };
+      const parseZoom = (v, fallback) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? n : fallback;
+      };
+
+      let extent = null;
+
+      /** Build an imagery provider for static TMS/XYZ, PMTiles raster, PMTiles MVT, or COG. */
+      async function staticProvider(info) {
+        if (isPmtilesUrl(info.url)) {
+          const mod = await getPmtilesMod();
+          const source = new mod.ShardedPMTilesSource({
+            url: absUrl(info.url),
+            yScheme: info.scheme === "xyz" ? "xyz" : "tms",
+            persistentCache: true,
+          });
+          const meta = (await source.getMetadata?.().catch(() => null)) || {};
+          const bounds = parseBounds(info.bounds) || parseBounds(meta.bounds);
+          const rectangle = bounds ? Cesium.Rectangle.fromDegrees(...bounds) : undefined;
+          if (!extent && rectangle) extent = rectangle;
+          const common = {
+            source,
+            cesium: Cesium,
+            minimumLevel: parseZoom(info.minzoom, parseZoom(meta.minzoom, 0)),
+            maximumLevel: parseZoom(info.maxzoom, parseZoom(meta.maxzoom, 19)),
+            rectangle,
+            credit: info.credit || info.name || "PMTiles",
+          };
+          if (info.kind === "mvt" || info.format === "mvt" || info.style) {
+            return new mod.PMTilesVectorImageryProvider({ ...common, style: info.style || meta.style || {} });
+          }
+          return new mod.PMTilesImageryProvider(common);
+        }
+        if (isCogUrl(info)) {
+          const mod = await getPmtilesMod();
+          return new mod.CogImageryProvider({
+            url: absUrl(info.url),
+            cesium: Cesium,
+            demRender: info.demRender || (info.hillshade ? "hillshade" : undefined),
+            credit: info.credit || info.name || "COG",
+          });
+        }
         let url = info.url;
         if (!/\{[xyz]|reverseY\}/.test(url)) {
           const ext = info.ext || "webp";
@@ -218,22 +284,23 @@
       cfg.imagery.forEach((info, i) => imgSelect.add(new Option(info.name || `Static imagery ${i + 1}`, `static:${i}`)));
       for (const [k, label] of Object.entries(onlineLabels)) imgSelect.add(new Option(label, k));
       imgSelect.value = cfg.imagery.length ? "static:0" : (manifest.defaultImagery || "ign_ortho");
-      const providerFor = (key) => key.startsWith("static:") ? staticProvider(cfg.imagery[+key.slice(7)]) : online[key]();
+      const providerFor = async (key) => key.startsWith("static:") ? staticProvider(cfg.imagery[+key.slice(7)]) : online[key]();
 
       const viewer = new Cesium.Viewer("cesiumContainer", {
-        baseLayer: new Cesium.ImageryLayer(providerFor(imgSelect.value)),
+        baseLayer: new Cesium.ImageryLayer(await providerFor(imgSelect.value)),
         baseLayerPicker: false, geocoder: false, timeline: false, animation: false,
       });
       window.cesiumViewer = viewer;
-      imgSelect.onchange = () => {
+      imgSelect.onchange = async () => {
+        const p = await providerFor(imgSelect.value);
         viewer.imageryLayers.remove(viewer.imageryLayers.get(0), true);
-        viewer.imageryLayers.add(new Cesium.ImageryLayer(providerFor(imgSelect.value)), 0);
+        viewer.imageryLayers.add(new Cesium.ImageryLayer(p), 0);
       };
 
-      // Transparent draped overlays (styled vector pyramids, cadastre, ...)
+      // Transparent draped overlays (styled vector pyramids, MVT PMTiles, cadastre, ...)
       const overlayRow = document.getElementById("overlayRow");
       for (const info of cfg.overlays) {
-        const layer = viewer.imageryLayers.addImageryProvider(staticProvider(info));
+        const layer = viewer.imageryLayers.addImageryProvider(await staticProvider(info));
         layer.alpha = info.opacity ?? 0.85;
         const btn = document.createElement("button");
         btn.textContent = info.name || "Overlay";
@@ -245,29 +312,29 @@
       // ---------------------------------------------------------------------
       // 3. Terrain (quantized-mesh-1.0)
       // ---------------------------------------------------------------------
-      let extent = null;
       const info = [];
       if (cfg.terrain) {
         try {
-          if (cfg.terrain.toLowerCase().endsWith(".pmtiles")) {
-            const { ShardedPMTilesSource, PMTilesTerrainProvider } = await import(
-              "https://cdn.jsdelivr.net/npm/cesium-pmtiles@0.5.1/dist/index.js"
-            );
-            const terrainUrl = new URL(cfg.terrain, window.location.href).href;
+          if (isPmtilesUrl(cfg.terrain)) {
+            const { ShardedPMTilesSource, PMTilesTerrainProvider } = await getPmtilesMod();
             const terrainSource = new ShardedPMTilesSource({
-              url: terrainUrl,
+              url: absUrl(cfg.terrain),
               tileFormat: "terrain",
               yScheme: "tms",
+              persistentCache: true,
             });
+            const meta = (await terrainSource.getMetadata?.().catch(() => null)) || {};
+            const tBounds = parseBounds(meta.bounds);
+            if (tBounds) extent = Cesium.Rectangle.fromDegrees(...tBounds);
             const tp = new PMTilesTerrainProvider({
               source: terrainSource,
               cesium: Cesium,
               requestYScheme: "xyz",
-              maximumLevel: manifest.terrain?.maxzoom ?? 18,
+              maximumLevel: parseZoom(manifest.terrain?.maxzoom, parseZoom(meta.maxzoom, 18)),
             });
             await tp.readyPromise;
             viewer.terrainProvider = tp;
-            info.push(`Terrain (cesium-pmtiles z0..${tp.maximumLevel ?? "?"})`);
+            info.push(`Terrain (cesium-pmtiles@0.6.0 z0..${tp.maximumLevel ?? "?"})`);
           } else {
             const base = cfg.terrain.replace(/\/$/, "");
             const layer = await (await fetch(`${base}/layer.json`, { cache: "no-store" })).json();
@@ -331,10 +398,22 @@
         s.eyeDomeLightingStrength = 0.6;
       }
 
+      if (cfg.tilesets.some((src) => isPmtilesUrl(src.url))) {
+        const mod = await getPmtilesMod();
+        const sourcesMap = new Map();
+        cfg.tilesets.forEach((src, idx) => {
+          if (!isPmtilesUrl(src.url)) return;
+          const layerId = (src.layerId || src.id || `${src.kind || "tiles3d"}_${idx}`).replace(/[^a-zA-Z0-9_-]/g, "_");
+          sourcesMap.set(layerId, new mod.ShardedPMTilesSource({ url: absUrl(src.url), persistentCache: true }));
+          src._resolvedUrl = `pmtiles://${layerId}/tileset.json`;
+        });
+        mod.installPMTilesResourceHook(Cesium.Resource, sourcesMap);
+      }
+
       for (const src of cfg.tilesets) {
         const kind = src.kind || "buildings";
         try {
-          const ts = await Cesium.Cesium3DTileset.fromUrl(src.url, { maximumScreenSpaceError: src.maximumScreenSpaceError || 16 });
+          const ts = await Cesium.Cesium3DTileset.fromUrl(src._resolvedUrl || src.url, { maximumScreenSpaceError: src.maximumScreenSpaceError || 16 });
           ts.show = src.show !== false;
           viewer.scene.primitives.add(ts);
           loaded.push(ts);
@@ -398,13 +477,26 @@
       const body = document.getElementById("fcBody");
       const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
       const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
-      handler.setInputAction((click) => {
+      handler.setInputAction(async (click) => {
         const picked = viewer.scene.pick(click.position);
-        if (!(picked instanceof Cesium.Cesium3DTileFeature)) { card.style.display = "none"; return; }
-        const ids = picked.getPropertyIds ? picked.getPropertyIds() : [];
-        body.innerHTML = ids.map((id) => `<tr><td>${esc(id)}</td><td>${esc(picked.getProperty(id))}</td></tr>`).join("")
-          || "<tr><td colspan='2'>No attributes available</td></tr>";
-        card.style.display = "block";
+        if (picked instanceof Cesium.Cesium3DTileFeature) {
+          const ids = picked.getPropertyIds ? picked.getPropertyIds() : [];
+          body.innerHTML = ids.map((id) => `<tr><td>${esc(id)}</td><td>${esc(picked.getProperty(id))}</td></tr>`).join("")
+            || "<tr><td colspan='2'>No attributes available</td></tr>";
+          card.style.display = "block";
+          return;
+        }
+        const ray = viewer.camera.getPickRay(click.position);
+        const feats = ray ? await viewer.scene.imageryLayers.pickImageryLayerFeatures(ray, viewer.scene) : undefined;
+        if (Array.isArray(feats) && feats.length) {
+          const props = feats[0].properties || {};
+          const keys = Object.keys(props);
+          body.innerHTML = keys.map((k) => `<tr><td>${esc(k)}</td><td>${esc(props[k])}</td></tr>`).join("")
+            || `<tr><td>name</td><td>${esc(feats[0].name || "Feature")}</td></tr>`;
+          card.style.display = "block";
+          return;
+        }
+        card.style.display = "none";
       }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
       const cursorEl = document.getElementById("cursorInfo");

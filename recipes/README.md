@@ -15,6 +15,7 @@ All core binaries (`cesium-tiler`, `cesium-export`, `cesium-viewer`) work standa
 | Geotagged drone photos (`build_drone_geotagged_demo.sh`) | `curl`, `python3`, `exiftool` (`--exif-only`); `docker` (`opendronemap/odm`) + optional `opensplat` |
 | National IGN/OSM pipelines & PMTiles export | `curl` (optional `aria2c`, `7z`, `pmtiles` CLI for inspection) |
 | `demos/ign_full_pipeline/` (full IGN showroom) | `curl`, `python3`; optional `pdal`, `ogr2ogr`, WebGL browser (`CesiumJS >= 1.135`) |
+| `validate_pmtiles_e2e.sh` (PMTiles e2e smoke test) | `node` + `npm` (`cesium-pmtiles@0.6.0`), `python3` |
 
 ---
 
@@ -132,6 +133,7 @@ Every comparison prints measured disk sizes, tile counts, and payload difference
 | [`benchmarks/bench_mesh_gltf.sh`](benchmarks/bench_mesh_gltf.sh) | `--no-qem` (leaves only) vs default QEM `0.5` + `--atlas --atlas-format webp` on a textured `.glb`. |
 | [`benchmarks/bench_mesh_large_atlas.sh`](benchmarks/bench_mesh_large_atlas.sh) | Sub-atlas cropping & interior LOD downsampling on a 16-material, 18,432-triangle mesh. |
 | [`validate_unreal_unity.sh`](validate_unreal_unity.sh) | Automated `cesium-native` (Unreal / Unity) conformance check on `cesium-viewer` endpoints and `cesium-export` static trees. |
+| [`validate_pmtiles_e2e.sh`](validate_pmtiles_e2e.sh) | End-to-end synthetic pipeline (`terrain`, `imagery`, `buildings`, `mvt`, `splats` SPZ2) exported via `--to-pmtiles` and validated with `cesium-pmtiles@0.6.0` in Node (`script/validate_pmtiles_e2e.mjs`). |
 
 ---
 
@@ -144,3 +146,17 @@ Every comparison prints measured disk sizes, tile counts, and payload difference
    - **Cadastral parcels:** `PARCELLE.SHP` (`IDU` + polygon `wkb`).
    - **Address ↔ Parcel link (`BAN-PLUS`, optional):** `Lien_Adresse-Parcelle_Dxxx.shp` (`ID_ADR` ↔ `IDU`, `--ban-plus`).
    - **Named places & Toponymy:** `BDTOPO` `toponymie_lieux_nommes.fgb` and `toponymie_bati.fgb`.
+
+---
+
+## 9. Inspecting Building `_FEATURE_ID_0` & Metadata for `cesium-sensors` Occlusion Filtering
+
+All `build3dtiles` variants (including `--drape` textured roofs and `--fine` procedural facades) emit a consistent per-building `_FEATURE_ID_0` vertex attribute and an `EXT_structural_metadata` property table (`category`, `usage`, `nature`, `height`, `levels`, `wall_material`, `roof_material`, `year`):
+
+1. Open the exported tileset in `viewer/index.html` (or `cesium-viewer`) and **left-click any building**.
+2. The feature card displays the `Cesium3DTileFeature` properties (`height`, `usage`, `nature`, …) and in the browser console you can read `picked.featureId` (`_FEATURE_ID_0`) directly:
+   ```js
+   // Inspect clicked building featureId + metadata for cesium-sensors exclusion
+   console.log({ featureId: picked.featureId, height: picked.getProperty("height"), usage: picked.getProperty("usage") });
+   ```
+3. Pass that `featureId` (or an attribute predicate on `height` / `usage` / `nature`) to `cesium-sensors` occlusion filtering so a rooftop sensor is not occluded by the building it is mounted on.

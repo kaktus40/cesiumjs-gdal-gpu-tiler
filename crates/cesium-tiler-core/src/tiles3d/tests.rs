@@ -540,3 +540,131 @@ fn min_root_children_never_lowers_leaf_zoom() {
     let (zoom, _) = resolve_leaf_zoom(&cfg, &bounds);
     assert_eq!(zoom, 12);
 }
+
+#[test]
+fn draped_and_fine_primitives_preserve_feature_id_0_and_structural_metadata() {
+    let b1 = BuildingFeature {
+        rings: vec![vec![
+            (2.2900, 48.8580),
+            (2.2902, 48.8580),
+            (2.2902, 48.8582),
+            (2.2900, 48.8582),
+        ]],
+        lon_c: 2.2901,
+        lat_c: 48.8581,
+        z_bot: 35.0,
+        z_eaves: 47.0,
+        z_top: 50.0,
+        approx_area_m2: 220.0,
+        roof_rgba: [180, 90, 70, 255],
+        wall_rgba: [220, 215, 205, 255],
+        layer_kind: LayerKind::Building,
+        usage: "Residential".to_string(),
+        nature: "Building".to_string(),
+        height_m: 12.0,
+        floors: 4,
+        wall_mat: "Stone".to_string(),
+        roof_mat: "Slate".to_string(),
+        year: "1920".to_string(),
+    };
+    let b2 = BuildingFeature {
+        rings: vec![vec![
+            (2.2904, 48.8580),
+            (2.2906, 48.8580),
+            (2.2906, 48.8582),
+            (2.2904, 48.8582),
+        ]],
+        lon_c: 2.2905,
+        lat_c: 48.8581,
+        z_bot: 35.0,
+        z_eaves: 60.0,
+        z_top: 60.0,
+        approx_area_m2: 250.0,
+        roof_rgba: [130, 140, 150, 255],
+        wall_rgba: [160, 165, 170, 255],
+        layer_kind: LayerKind::Building,
+        usage: "Industrial".to_string(),
+        nature: "Warehouse".to_string(),
+        height_m: 25.0,
+        floors: 2,
+        wall_mat: "Concrete".to_string(),
+        roof_mat: "Metal".to_string(),
+        year: "2005".to_string(),
+    };
+    let center = geodetic_to_ecef(2.2903, 48.8581, 45.0);
+    // Test fine=true with roof draping and both None / Quantize compression
+    let mut mb = TileMeshBuilder::new(center, true);
+    mb.add_building(&b1);
+    mb.add_building(&b2);
+
+    let drape_tex = mesh::DrapeTexture {
+        west: 2.2899,
+        south: 48.8579,
+        east: 2.2907,
+        north: 48.8583,
+        image_bytes: vec![0xFF, 0xD8, 0xFF, 0xD9],
+        format: crate::imagery::DrapeTextureFormat::Jpeg,
+    };
+
+    for comp in [
+        crate::meshopt_codec::MeshCompression::None,
+        crate::meshopt_codec::MeshCompression::Quantize,
+    ] {
+        let glb = mb.encode_glb_with_drape(Some(&drape_tex), comp).unwrap();
+        let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+        let bin_start = 20 + json_len + 8;
+        let bin = &glb[bin_start..];
+
+        // EXT_structural_metadata property table must expose height, usage, nature
+        let schema_props = &json["extensions"]["EXT_structural_metadata"]["schema"]["classes"]
+            ["feature"]["properties"];
+        assert!(schema_props.get("height").is_some());
+        assert!(schema_props.get("usage").is_some());
+        assert!(schema_props.get("nature").is_some());
+        assert_eq!(
+            json["extensions"]["EXT_structural_metadata"]["propertyTables"][0]["count"],
+            2
+        );
+
+        let primitives = json["meshes"][0]["primitives"].as_array().unwrap();
+        assert!(
+            primitives.len() >= 2,
+            "expected untextured walls/fine + draped roof primitives"
+        );
+        let mut seen_ids = std::collections::BTreeSet::new();
+        for prim in primitives {
+            let acc_idx = prim["attributes"]["_FEATURE_ID_0"]
+                .as_u64()
+                .expect("every primitive must have _FEATURE_ID_0")
+                as usize;
+            let fids = &prim["extensions"]["EXT_mesh_features"]["featureIds"][0];
+            assert_eq!(fids["featureCount"], 2);
+            assert_eq!(fids["attribute"], 0);
+            assert_eq!(fids["propertyTable"], 0);
+
+            let acc = &json["accessors"][acc_idx];
+            let bv = &json["bufferViews"][acc["bufferView"].as_u64().unwrap() as usize];
+            let offset = bv["byteOffset"].as_u64().unwrap_or(0) as usize
+                + acc["byteOffset"].as_u64().unwrap_or(0) as usize;
+            let count = acc["count"].as_u64().unwrap() as usize;
+            let ctype = acc["componentType"].as_u64().unwrap();
+            for i in 0..count {
+                let fid = if ctype == 5123 {
+                    u16::from_le_bytes(bin[offset + i * 2..offset + i * 2 + 2].try_into().unwrap())
+                        as u32
+                } else {
+                    f32::from_le_bytes(bin[offset + i * 4..offset + i * 4 + 4].try_into().unwrap())
+                        as u32
+                };
+                assert!(fid < 2, "invalid _FEATURE_ID_0 {fid} >= 2");
+                seen_ids.insert(fid);
+            }
+        }
+        assert_eq!(
+            seen_ids.len(),
+            2,
+            "both buildings must appear in _FEATURE_ID_0"
+        );
+    }
+}
