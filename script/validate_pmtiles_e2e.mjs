@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * End-to-end Node smoke test validating cesium-gpuTiler + cesium-export PMTiles v3
- * outputs against cesium-pmtiles@0.6.0 (terrain, imagery, 3D Tiles, MVT, SPZ2 splats).
+ * outputs against cesium-pmtiles@0.6.2 (terrain, imagery, 3D Tiles, MVT, SPZ2 splats).
  *
  * Usage:
  *   node script/validate_pmtiles_e2e.mjs <export_dir>
@@ -105,9 +105,9 @@ try {
         return { _raw: buf, _encoding: "quantized-mesh-1.0" };
       },
     };
-    // Also verify PMTilesTerrainProvider is exported by cesium-pmtiles@0.6.0
+    // Also verify PMTilesTerrainProvider is exported by cesium-pmtiles@0.6.2
     if (typeof pmtiles.PMTilesTerrainProvider !== "function") {
-      throw new Error("PMTilesTerrainProvider export missing from cesium-pmtiles@0.6.0");
+      throw new Error("PMTilesTerrainProvider export missing from cesium-pmtiles@0.6.2");
     }
     const availLeaf = layerJson.available?.[layerJson.maxzoom]?.[0];
     if (!availLeaf) {
@@ -193,7 +193,7 @@ try {
     console.log(`[e2e] mvt.pmtiles metadata OK: keys=${Object.keys(mvtMeta || {}).length}`);
   }
 
-  console.log("[e2e] ALL cesium-pmtiles@0.6.0 checks PASSED");
+  console.log("[e2e] ALL cesium-pmtiles@0.6.2 checks PASSED");
 } finally {
   server.close();
 }

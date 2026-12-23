@@ -7,7 +7,7 @@ PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${PROJECT_ROOT}"
 
 # =============================================================================
-# End-to-End Validation: gpuTiler -> cesium-export --to-pmtiles -> cesium-pmtiles@0.6.0
+# End-to-End Validation: gpuTiler -> cesium-export --to-pmtiles -> cesium-pmtiles@0.6.2
 # =============================================================================
 TILER="./target/release/cesium-tiler"
 EXPORT="./target/release/cesium-export"
@@ -99,10 +99,10 @@ ${TILER} build-splats -i "${OUT_DIR}/splats.ply" -o "${OUT_DIR}/splats.sqlite" \
 ${EXPORT} -i "${OUT_DIR}/splats.sqlite" -o "${OUT_DIR}/unused_splats" \
   --to-pmtiles "${OUT_DIR}/splats.pmtiles" --unpack-meta-json
 
-# 6. Install cesium-pmtiles@0.6.0 into /tmp cache if needed and run Node smoke test
+# 6. Install cesium-pmtiles@0.6.2 into /tmp cache if needed and run Node smoke test
 if [[ ! -d "${NPM_CACHE_DIR}/node_modules/cesium-pmtiles" ]]; then
   mkdir -p "${NPM_CACHE_DIR}"
-  npm --prefix "${NPM_CACHE_DIR}" install --no-save cesium-pmtiles@0.6.0
+  npm --prefix "${NPM_CACHE_DIR}" install --no-save cesium-pmtiles@0.6.2
 fi
 CESIUM_PMTILES_MOD="${NPM_CACHE_DIR}/node_modules/cesium-pmtiles/dist/index.js" \
   node script/validate_pmtiles_e2e.mjs "${OUT_DIR}"

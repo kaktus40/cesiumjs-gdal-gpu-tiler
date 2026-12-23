@@ -15,7 +15,7 @@ All core binaries (`cesium-tiler`, `cesium-export`, `cesium-viewer`) work standa
 | Geotagged drone photos (`build_drone_geotagged_demo.sh`) | `curl`, `python3`, `exiftool` (`--exif-only`); `docker` (`opendronemap/odm`) + optional `opensplat` |
 | National IGN/OSM pipelines & PMTiles export | `curl` (optional `aria2c`, `7z`, `pmtiles` CLI for inspection) |
 | `demos/ign_full_pipeline/` (full IGN showroom) | `curl`, `python3`; optional `pdal`, `ogr2ogr`, WebGL browser (`CesiumJS >= 1.135`) |
-| `validate_pmtiles_e2e.sh` (PMTiles e2e smoke test) | `node` + `npm` (`cesium-pmtiles@0.6.0`), `python3` |
+| `validate_pmtiles_e2e.sh` (PMTiles e2e smoke test) | `node` + `npm` (`cesium-pmtiles@0.6.2`), `python3` |
 
 ---
 
@@ -133,7 +133,7 @@ Every comparison prints measured disk sizes, tile counts, and payload difference
 | [`benchmarks/bench_mesh_gltf.sh`](benchmarks/bench_mesh_gltf.sh) | `--no-qem` (leaves only) vs default QEM `0.5` + `--atlas --atlas-format webp` on a textured `.glb`. |
 | [`benchmarks/bench_mesh_large_atlas.sh`](benchmarks/bench_mesh_large_atlas.sh) | Sub-atlas cropping & interior LOD downsampling on a 16-material, 18,432-triangle mesh. |
 | [`validate_unreal_unity.sh`](validate_unreal_unity.sh) | Automated `cesium-native` (Unreal / Unity) conformance check on `cesium-viewer` endpoints and `cesium-export` static trees. |
-| [`validate_pmtiles_e2e.sh`](validate_pmtiles_e2e.sh) | End-to-end synthetic pipeline (`terrain`, `imagery`, `buildings`, `mvt`, `splats` SPZ2) exported via `--to-pmtiles` and validated with `cesium-pmtiles@0.6.0` in Node (`script/validate_pmtiles_e2e.mjs`). |
+| [`validate_pmtiles_e2e.sh`](validate_pmtiles_e2e.sh) | End-to-end synthetic pipeline (`terrain`, `imagery`, `buildings`, `mvt`, `splats` SPZ2) exported via `--to-pmtiles` and validated with `cesium-pmtiles@0.6.2` in Node (`script/validate_pmtiles_e2e.mjs`). |
 
 ---
 
