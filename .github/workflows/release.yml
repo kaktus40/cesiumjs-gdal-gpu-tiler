@@ -58,7 +58,7 @@ jobs:
             archive: tar.gz
             cargo_flags: ""
           - artifact_name: macos-arm64
-            os: macos-latest
+            os: macos-15
             target: aarch64-apple-darwin
             archive: tar.gz
             cargo_flags: ""
