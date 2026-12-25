@@ -501,30 +501,18 @@ impl ShardedPmtilesWriters {
             Some(p) if !p.as_os_str().is_empty() => p.join(&meta_dir_name),
             _ => PathBuf::from(&meta_dir_name),
         };
-        std::fs::create_dir_all(&meta_dir)?;
-
-        let tileset_json_rel = if let Some(ts) = self.metadata.get("tileset.json") {
-            std::fs::write(meta_dir.join("tileset.json"), ts.as_bytes())?;
+        write_unpacked_meta_files(
+            &meta_dir,
+            self.metadata.get("tileset.json").map(String::as_str),
+            self.subtilesets
+                .iter()
+                .map(|(u, b)| (u.as_str(), b.as_slice())),
+        )?;
+        let tileset_json_rel = if self.metadata.contains_key("tileset.json") {
             Some(format!("{meta_dir_name}/tileset.json"))
         } else {
             None
         };
-
-        for (uri, bytes) in &self.subtilesets {
-            let rel = Path::new(uri.trim_start_matches('/'));
-            if rel.as_os_str().is_empty()
-                || rel
-                    .components()
-                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
-            {
-                return Err(anyhow!("Unsafe subtileset relative path '{uri}'"));
-            }
-            let dst = meta_dir.join(rel);
-            if let Some(parent) = dst.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&dst, bytes.as_slice())?;
-        }
 
         Ok((meta_dir_name, tileset_json_rel))
     }
@@ -798,6 +786,123 @@ fn tile_type_from_ext(ext: &str) -> u8 {
         "webp" => 4,
         _ => 0,
     }
+}
+
+/// Safely write `tileset.json` and all `sub/*.json` / `.subtree` entries into `meta_dir`.
+fn write_unpacked_meta_files<'a, I>(
+    meta_dir: &Path,
+    tileset_json: Option<&str>,
+    subtilesets: I,
+) -> Result<u64>
+where
+    I: IntoIterator<Item = (&'a str, &'a [u8])>,
+{
+    std::fs::create_dir_all(meta_dir)?;
+    let mut written = 0u64;
+    if let Some(ts) = tileset_json {
+        std::fs::write(meta_dir.join("tileset.json"), ts.as_bytes())?;
+        written += 1;
+    }
+    for (uri, bytes) in subtilesets {
+        let rel = Path::new(uri.trim_start_matches('/'));
+        if rel.as_os_str().is_empty()
+            || rel
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(anyhow!("Unsafe subtileset relative path '{uri}'"));
+        }
+        let dst = meta_dir.join(rel);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&dst, bytes)?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+/// Unpack `tileset.json`, `sub/*.json`, and `.subtree` payloads from a `<stem>_meta.sqlite`
+/// (or full 3D Tiles `.sqlite`) into `out_dir` without touching `.glb` tiles, and update any
+/// sibling `<stem>.shards.json` with `meta_dir` / `tileset_json`.
+pub(crate) fn unpack_meta_sqlite_only(
+    conn: &Connection,
+    input_path: &Path,
+    out_dir: &Path,
+) -> Result<u64> {
+    let tileset_json: Option<String> = conn
+        .query_row(
+            "SELECT value FROM metadata WHERE name = 'tileset.json'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT uri, data FROM subtilesets ORDER BY uri") {
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let uri: String = row.get(0)?;
+            let blob: Vec<u8> = row.get(1)?;
+            let raw = if blob.len() >= 2 && blob[0] == 0x1f && blob[1] == 0x8b {
+                gunzip_bytes(&blob)?
+            } else {
+                blob
+            };
+            entries.push((uri, raw));
+        }
+    }
+    if tileset_json.is_none() && entries.is_empty() {
+        return Err(anyhow!(
+            "No 'tileset.json' metadata or 'subtilesets' rows found in '{}'",
+            input_path.display()
+        ));
+    }
+
+    let written = write_unpacked_meta_files(
+        out_dir,
+        tileset_json.as_deref(),
+        entries.iter().map(|(u, b)| (u.as_str(), b.as_slice())),
+    )?;
+
+    // If input is <stem>_meta.sqlite and <stem>.shards.json sits next to it, wire meta_dir/tileset_json.
+    if let Some(stem) = input_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_suffix("_meta"))
+    {
+        let parent = input_path.parent().unwrap_or_else(|| Path::new("."));
+        let shards_path = parent.join(format!("{stem}.shards.json"));
+        if shards_path.exists() {
+            if let Ok(orig) = std::fs::read_to_string(&shards_path) {
+                let trimmed = orig.trim();
+                if let Some(prefix) = trimmed.strip_suffix('}') {
+                    let meta_rel = out_dir
+                        .strip_prefix(parent)
+                        .unwrap_or(out_dir)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let mut extra = String::new();
+                    if !trimmed.contains("\"meta_dir\"") {
+                        extra.push_str(&format!(",\"meta_dir\":\"{}\"", json_escape(&meta_rel)));
+                    }
+                    if tileset_json.is_some() && !trimmed.contains("\"tileset_json\"") {
+                        let ts_rel = if meta_rel.is_empty() {
+                            "tileset.json".to_string()
+                        } else {
+                            format!("{meta_rel}/tileset.json")
+                        };
+                        extra.push_str(&format!(",\"tileset_json\":\"{}\"", json_escape(&ts_rel)));
+                    }
+                    if !extra.is_empty() {
+                        let updated = format!("{}{extra}}}", prefix.trim_end());
+                        std::fs::write(&shards_path, updated)?;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(written)
 }
 
 /// Export a SQLite/MBTiles pyramid to one or more PMTiles v3 archives (`--shards N`).

@@ -116,6 +116,12 @@ pub(crate) struct Cli {
     #[arg(long, default_value_t = false)]
     pub(crate) unpack_meta_json: bool,
 
+    /// Unpack `tileset.json`, `sub/*.json`, and `.subtree` from a `<stem>_meta.sqlite` (or 3D Tiles
+    /// `.sqlite`) into `-o <DIR>` without re-exporting `.glb` tiles, and update any sibling
+    /// `<stem>.shards.json` with `meta_dir` / `tileset_json`
+    #[arg(long, default_value_t = false)]
+    pub(crate) unpack_meta_only: bool,
+
     /// Preserve 3D Tiles 1.1 `implicitTiling` and `.subtree` payloads when exporting to PMTiles
     /// (enabled automatically for implicit archives; explicit flag for pipeline scripts)
     #[arg(long, default_value_t = false)]
@@ -366,6 +372,19 @@ fn export_archive(cli: &Cli, cancel_flag: &Arc<AtomicBool>) -> Result<ExportStat
          PRAGMA mmap_size = 0;
          PRAGMA temp_store = MEMORY;",
     );
+    if cli.unpack_meta_only {
+        let written = pmtiles::unpack_meta_sqlite_only(&conn, &cli.input, &cli.output)?;
+        return Ok(ExportStats {
+            tiles_exported: written,
+            tiles_skipped: 0,
+            total_bytes: 0,
+            elapsed_secs: t0.elapsed().as_secs_f64(),
+            interrupted: false,
+            geocoder_db: false,
+            postgis_sql: false,
+            mysql_sql: false,
+        });
+    }
     if cli.to_postgis.is_some() && !is_geocoder_archive(&conn) {
         return Err(anyhow!(
             "--to-postgis requires a cesium-geocoder archive (format='cesium-geocoder')"

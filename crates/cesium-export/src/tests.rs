@@ -55,6 +55,7 @@ fn standalone_export_unpacks_terrain_sqlite_and_web_configs() {
         no_db_copy: false,
         unpack_meta_json: false,
         keep_implicit: false,
+        unpack_meta_only: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -125,6 +126,7 @@ fn standalone_export_unpacks_imagery_mbtiles_and_web_configs() {
         no_db_copy: false,
         unpack_meta_json: false,
         keep_implicit: false,
+        unpack_meta_only: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -204,6 +206,7 @@ fn standalone_export_geocoder_keeps_sqlite_and_writes_postgis_sql() {
         no_db_copy: false,
         unpack_meta_json: false,
         keep_implicit: false,
+        unpack_meta_only: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -290,6 +293,7 @@ fn standalone_export_writes_tar_archive() {
         no_db_copy: false,
         unpack_meta_json: false,
         keep_implicit: false,
+        unpack_meta_only: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -353,6 +357,7 @@ fn standalone_export_writes_pyramid_mysql_sql_dump() {
         no_db_copy: true,
         unpack_meta_json: false,
         keep_implicit: false,
+        unpack_meta_only: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -405,6 +410,7 @@ fn standalone_tar_export_writes_pyramid_mysql_sql_dump() {
         no_db_copy: true,
         unpack_meta_json: false,
         keep_implicit: false,
+        unpack_meta_only: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -528,6 +534,7 @@ fn standalone_tar_export_sharded_mysql_and_shards_json() {
         no_db_copy: true,
         unpack_meta_json: false,
         keep_implicit: false,
+        unpack_meta_only: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -588,6 +595,7 @@ fn standalone_tar_export_sharded_pmtiles_v3() {
         no_db_copy: true,
         unpack_meta_json: false,
         keep_implicit: false,
+        unpack_meta_only: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -660,6 +668,7 @@ fn standalone_sql_gz_export_sharded_pmtiles_v3() {
         no_db_copy: true,
         unpack_meta_json: false,
         keep_implicit: false,
+        unpack_meta_only: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -719,6 +728,7 @@ fn standalone_tar_export_3dtiles_pmtiles_writes_meta_sqlite() {
         no_db_copy: true,
         unpack_meta_json: false,
         keep_implicit: false,
+        unpack_meta_only: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -796,6 +806,7 @@ fn standalone_tar_export_max_shard_size_auto_splits() {
         no_db_copy: true,
         unpack_meta_json: false,
         keep_implicit: false,
+        unpack_meta_only: false,
         archive: None,
         serve: false,
         port: 8085,
@@ -876,6 +887,7 @@ fn export_3dtiles_pmtiles_unpack_meta_json_writes_plain_files_and_manifest_keys(
         to_mysql: None,
         unpack_meta_json: true,
         keep_implicit: false,
+        unpack_meta_only: false,
         no_db_copy: true,
         archive: None,
         serve: false,
@@ -947,6 +959,7 @@ fn standalone_export_unpacks_build_mesh_octree_sqlite() {
         to_mysql: None,
         unpack_meta_json: false,
         keep_implicit: false,
+        unpack_meta_only: false,
         no_db_copy: false,
         archive: None,
         serve: false,
@@ -1038,6 +1051,7 @@ fn export_3dtiles_pmtiles_packages_binary_subtree_and_normalizes_terrain_layer_j
         to_mysql: None,
         unpack_meta_json: true,
         keep_implicit: true,
+        unpack_meta_only: false,
         no_db_copy: false,
         archive: None,
         serve: false,
@@ -1067,6 +1081,50 @@ fn export_3dtiles_pmtiles_packages_binary_subtree_and_normalizes_terrain_layer_j
     assert!((max_h - 80.0).abs() < 1e-6);
     assert_eq!(kind, "region");
     drop(meta_conn);
+
+    // 3. --unpack-meta-only extracts <stem>_meta.sqlite directly and updates <stem>.shards.json
+    let meta_only_dir = tmp.join("batiments_meta_only");
+    let shards_path = tmp.join("implicit.shards.json");
+    std::fs::write(
+        &shards_path,
+        r#"{"version":1,"dataset":"implicit","shards":[{"index":0,"id":"implicit","file":"implicit.pmtiles","tiles":1}]}"#,
+    )
+    .unwrap();
+    let cli_meta_only = Cli {
+        input: tmp.join("implicit_meta.sqlite"),
+        output: meta_only_dir.clone(),
+        min_zoom: None,
+        max_zoom: None,
+        gunzip: false,
+        web_config: false,
+        workers: Some(1),
+        resume: false,
+        service: ImageryService::Tms,
+        wmts_base_url: None,
+        to_postgis: None,
+        to_mysql: None,
+        unpack_meta_json: false,
+        unpack_meta_only: true,
+        keep_implicit: false,
+        no_db_copy: false,
+        archive: None,
+        serve: false,
+        port: 8085,
+        to_pmtiles: None,
+        shards: None,
+        max_shard_size: None,
+    };
+    let stats = export_archive(&cli_meta_only, &Arc::new(AtomicBool::new(false))).unwrap();
+    assert_eq!(stats.tiles_exported, 3);
+    assert!(meta_only_dir.join("tileset.json").exists());
+    assert!(meta_only_dir.join("sub/12_0_0.json").exists());
+    assert_eq!(
+        std::fs::read(meta_only_dir.join("subtrees/0/0/0.subtree")).unwrap(),
+        subtree_bytes
+    );
+    let updated_shards = std::fs::read_to_string(&shards_path).unwrap();
+    assert!(updated_shards.contains("\"meta_dir\":\"batiments_meta_only\""));
+    assert!(updated_shards.contains("\"tileset_json\":\"batiments_meta_only/tileset.json\""));
 
     // 2. Terrain SQLite -> PMTiles normalizes layer.json
     let db_ter = tmp.join("terrain.sqlite");
@@ -1098,6 +1156,7 @@ fn export_3dtiles_pmtiles_packages_binary_subtree_and_normalizes_terrain_layer_j
         to_mysql: None,
         unpack_meta_json: false,
         keep_implicit: false,
+        unpack_meta_only: false,
         no_db_copy: false,
         archive: None,
         serve: false,

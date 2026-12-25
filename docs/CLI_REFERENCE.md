@@ -304,6 +304,7 @@ The browser reads `/viewer-config.json` (`terrain`, `tilesets3d`, imagery/WMS se
 | `--shards <N>` | — | Split `--to-pmtiles` or `--to-mysql` output into `N` balanced shards (`tile_column % N`) and emit `<stem>.shards.json`. Conflicts with `--max-shard-size`. |
 | `--max-shard-size <SIZE>` | — | Automatically compute shard count so each shard stays under `SIZE` (e.g. `45G`, `500M`) and emit `<stem>.shards.json`. |
 | `--unpack-meta-json` | `false` | When using `--to-pmtiles` on 3D Tiles 1.1, unpack `tileset.json`, plain-JSON `sub/*.json`, and binary `.subtree` files into `<stem>_meta/` alongside `<stem>_meta.sqlite`, and emit `meta_dir` / `tileset_json` keys in `<stem>.shards.json` for static hosts (GitHub Pages / S3 / R2). |
+| `--unpack-meta-only` | `false` | Unpack `tileset.json`, `sub/*.json`, and `.subtree` from an existing `<stem>_meta.sqlite` (or 3D Tiles `.sqlite`) into `-o <DIR>` without touching `.glb` tiles, and update any sibling `<stem>.shards.json` with `meta_dir` / `tileset_json`. |
 | `--keep-implicit` | `false` | Preserve 3D Tiles 1.1 `implicitTiling` and `.subtree` payloads when exporting to PMTiles (explicit pipeline flag; `.subtree` files are packaged in `_meta.sqlite` / `_meta/`). |
 | `--min-zoom <Z>` / `--max-zoom <Z>` | all | Optional zoom range filter (e.g. export only `z = 0..14` for a preview server). |
 | `--gunzip` | `false` | Decompress gzipped terrain/3D Tiles during export (ignored for imagery; increases terrain disk usage ~3×). |
