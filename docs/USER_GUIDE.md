@@ -236,7 +236,7 @@ Instead of crisp polygon walls, a **3D Gaussian Splat (3DGS)** scene reconstruct
 ./target/release/cesium-viewer ./output/terrain.sqlite --tiles3d splats=./output/splats.sqlite --port 8080
 ```
 
-> **Try it:** Run [`recipes/splats/build_splats_example.sh`](../recipes/splats/build_splats_example.sh) for a zero-download synthetic monument + PMTiles export, [`recipes/splats/build_real_splat_demo.sh`](../recipes/splats/build_real_splat_demo.sh) to auto-download a real public capture (`nike.splat`) and preview it with `--serve`, [`recipes/splats/build_real_ply_demo.sh`](../recipes/splats/build_real_ply_demo.sh) for a real `.ply` capture, [`recipes/splats/build_spz_demo.sh`](../recipes/splats/build_spz_demo.sh) / [`recipes/splats/build_spz_georef_demo.sh`](../recipes/splats/build_spz_georef_demo.sh) for `.spz` captures, or [`recipes/comparisons/compare_splats_formats.sh`](../recipes/comparisons/compare_splats_formats.sh) to compare `.ply` vs `.splat` vs `.spz` side-by-side (and [`recipes/compare_splats_spz_only.sh`](../recipes/compare_splats_spz_only.sh) for `--spz-only` vs hybrid).
+> **Try it:** Run [`recipes/splats/build_splats_example.sh`](../recipes/splats/build_splats_example.sh) for a zero-download synthetic monument + PMTiles export, [`recipes/splats/build_real_splat_demo.sh`](../recipes/splats/build_real_splat_demo.sh) to auto-download a real public capture (`nike.splat`) and preview it with `--serve`, [`recipes/splats/build_real_ply_demo.sh`](../recipes/splats/build_real_ply_demo.sh) for a real `.ply` capture, [`recipes/splats/build_spz_demo.sh`](../recipes/splats/build_spz_demo.sh) / [`recipes/splats/build_spz_georef_demo.sh`](../recipes/splats/build_spz_georef_demo.sh) for `.spz` captures, or [`recipes/comparisons/compare_splats_formats.sh`](../recipes/comparisons/compare_splats_formats.sh) to compare `.ply` vs `.splat` vs `.spz` side-by-side (and [`recipes/comparisons/compare_splats_spz_only.sh`](../recipes/comparisons/compare_splats_spz_only.sh) for `--spz-only` vs hybrid).
 
 ### 4.11 Choosing Terrain Format (`quantized-mesh-1.0` vs. `3D Tiles 1.1` & `--implicit-tiling`)
 
@@ -262,7 +262,7 @@ cargo run --manifest-path script/audit_archives/Cargo.toml -- \
   -i ./output/terrain_3dtiles_implicit --strict-native
 ```
 
-> **Try it:** Run [`recipes/compare_terrain_3dtiles.sh`](../recipes/compare_terrain_3dtiles.sh) to compare `quantized-mesh-1.0` vs `--terrain-format 3dtiles`, and [`recipes/compare_implicit_tiling.sh`](../recipes/compare_implicit_tiling.sh) to measure `tileset.json` shrinkage with `--implicit-tiling`.
+> **Try it:** Run [`recipes/comparisons/compare_terrain_3dtiles.sh`](../recipes/comparisons/compare_terrain_3dtiles.sh) to compare `quantized-mesh-1.0` vs `--terrain-format 3dtiles`, and [`recipes/comparisons/compare_implicit_tiling.sh`](../recipes/comparisons/compare_implicit_tiling.sh) to measure `tileset.json` shrinkage with `--implicit-tiling`.
 
 ### 4.8 Heterogeneous Composition, Implicit Conversion, GPKG & Draco (`v0.7.0`)
 
@@ -298,7 +298,7 @@ cesium-tiler build-splats \
 cesium-export -i ./output/terrain.sqlite -o ./output/static_terrain --web-config --serve --port 8085
 ```
 
-> **Try it:** Run [`recipes/build_combine_demo.sh`](../recipes/build_combine_demo.sh), [`recipes/build_convert_tileset_demo.sh`](../recipes/build_convert_tileset_demo.sh), [`recipes/build_gpkg_demo.sh`](../recipes/build_gpkg_demo.sh), and [`recipes/comparisons/compare_mesh_draco.sh`](../recipes/comparisons/compare_mesh_draco.sh).
+> **Try it:** Run [`recipes/tiles3d/build_combine_demo.sh`](../recipes/tiles3d/build_combine_demo.sh), [`recipes/tiles3d/build_convert_tileset_demo.sh`](../recipes/tiles3d/build_convert_tileset_demo.sh), [`recipes/tiles3d/build_gpkg_demo.sh`](../recipes/tiles3d/build_gpkg_demo.sh), and [`recipes/comparisons/compare_mesh_draco.sh`](../recipes/comparisons/compare_mesh_draco.sh).
 
 For the exhaustive table of every `cesium-tiler.toml` key and CLI flag (with implications), see [CLI_REFERENCE.md](CLI_REFERENCE.md#complete-parameter-reference-cesium-tilertoml--cli-flags).
 
@@ -490,11 +490,11 @@ cesium-tiler build-ifc -i ./model.ifc -o ./output/ifc --origin 2.2901,48.8581,35
 
 ![Live GitHub Pages Paris demo with cesium-pmtiles terrain, IGN BD TOPO buildings, LiDAR RGB, SPZ2 Eiffel Tower splats, GPU-instanced trees, CityGML LoD2 and IFC STEP BIM](images/demo_pages_v060_paris.png)
 
-### 5.4d Air-Gapped Multi-Engine Kit (`recipes/air_gapped_kit.sh`)
+### 5.4d Air-Gapped Multi-Engine Kit (`recipes/demos/air_gapped_kit.sh`)
 Generates a complete Zero-ion bundle (Terrain `quantized-mesh-1.0`, Orthoimagery TMS/PMTiles, Draped 3D Buildings with BAN addresses in France, Textured Mesh, Point Cloud, Gaussian Splats, and Offline Geocoder) for any `--bbox W,S,E,N` (with optional `--fetch` from IGN Geoplateforme and automatic synthetic fallback), consumable by CesiumJS, Cesium for Unity, and Cesium for Unreal:
 
 ```bash
-./recipes/air_gapped_kit.sh --bbox 2.285,48.855,2.295,48.862 --fetch --serve --port 8090
+./recipes/demos/air_gapped_kit.sh --bbox 2.285,48.855,2.295,48.862 --fetch --serve --port 8090
 ```
 
 ![Zero-ion air-gapped Paris scene rendered in Unity 6 with Cesium for Unity](images/unity_air_gapped_paris.png)
@@ -784,3 +784,9 @@ The [`recipes/`](../recipes/) directory ships ready-to-run national pipelines:
 - **Bounded-Disk BD ALTI® 25 m National Pipeline ([`recipes/terrain/run_bdalti_25m_pipeline.sh`](../recipes/terrain/run_bdalti_25m_pipeline.sh) + [`recipes/pipeline_bdalti_25m.toml`](../recipes/pipeline_bdalti_25m.toml)):** Streams all of France one department at a time at `z=0..13`, deletes raw GeoTIFFs immediately (`keep_raw = false`), merges border tiles with `cesium-tiler merge`, and exports sharded PMTiles v3 (`<= 45G` per shard).
 - **Grab-All National Scripts ([`recipes/terrain/build_all_france.sh`](../recipes/terrain/build_all_france.sh)):** End-to-end IGN acquisition + tiling into `./output/*.sqlite` / `.mbtiles`; defaults to one department (`ZONE=D075`, ~1–2 GiB) and accepts `ZONE=all` for the full national build (~700 GiB of NVMe recommended).
 - **Comparison Recipes (with vs without):** [`recipes/comparisons/compare_min_root_children.sh`](../recipes/comparisons/compare_min_root_children.sh) (leaf zoom raised until enough root children exist for stable draping), [`recipes/comparisons/compare_drape_max_size.sh`](../recipes/comparisons/compare_drape_max_size.sh) (`--drape-max-size` 128→2048 px tradeoffs), [`recipes/comparisons/compare_zoom_budget.sh`](../recipes/comparisons/compare_zoom_budget.sh) (per-resource budgets against the 1 GiB Pages quota: `18/18/18` = 725.0 MiB, `18/17/18` = 483.9 MiB), plus the zero-download [`recipes/comparisons/compare_3dtiles_compression.sh`](../recipes/comparisons/compare_3dtiles_compression.sh), [`recipes/comparisons/compare_pointcloud_compression.sh`](../recipes/comparisons/compare_pointcloud_compression.sh), and [`recipes/comparisons/compare_splats_modes.sh`](../recipes/comparisons/compare_splats_modes.sh).
+- **Canopy Height Model (MNH) from Vector Vegetation (`cesium-tiler build-mnh`):**
+  - Unlike `build3dtiles` (which extrudes 3D `.glb` polygons draped on top of a DEM), `build-mnh` rasterizes 2D vegetation polygons (`zone_de_vegetation.fgb`, GeoPackage, GeoJSON) into a **pure height-above-ground pyramid** (`0.0 m` outside vegetation, `h_veg` inside) in either **`quantized-mesh-1.0`** (adaptive RTIN `.terrain` + `layer.json`) or **`terrain-rgb` / `terrarium`** (256×256 PNG or lossless `VP8L` WebP heightmaps via `--tile-format webp`):
+    ```bash
+    cesium-tiler build-mnh -i zone_de_vegetation.fgb -o ./output/mnh.sqlite --terrain-format terrain-rgb --tile-format webp --max-zoom 17
+    ```
+  - See [`recipes/terrain/build_france_vegetation_mnh_pmtiles.sh`](../recipes/terrain/build_france_vegetation_mnh_pmtiles.sh) for the national France pipeline exported to sharded PMTiles v3.

@@ -4,7 +4,7 @@
 #   2) OGC 3D Tiles 1.1 (--terrain-format 3dtiles: .glb + tileset.json)
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${ROOT}/output/compare_terrain_3dtiles"
 rm -rf "${OUT}"
 mkdir -p "${OUT}"

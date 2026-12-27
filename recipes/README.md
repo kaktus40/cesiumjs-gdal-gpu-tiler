@@ -29,7 +29,7 @@ Complete multi-layer demos combining terrain, imagery, 3D buildings, meshes, poi
 | [`demos/full_ign_viewer_demo.sh`](demos/full_ign_viewer_demo.sh) | Full multi-layer pipeline on IGN or synthetic data, then launches `cesium-viewer` for interactive inspection. | IGN or synthetic fallback |
 | [`demos/ign_viewer_demo.sh`](demos/ign_viewer_demo.sh) | Builds terrain (+ optional imagery) from IGN or synthetic data and launches `cesium-viewer`. | IGN or synthetic fallback |
 | [`demos/ign_full_pipeline/`](demos/ign_full_pipeline/) | Full IGN pipeline exported to PMTiles (`terrain`, `imagery`, `buildings`) + lazy SQLite streaming (`mesh`, `pointcloud`, `splats`) served by `serve.py`. | IGN Geoplateforme (`PC_SAMPLE=16`, `SPLAT_SAMPLE=32`) |
-| [`air_gapped_kit.sh`](air_gapped_kit.sh) | Offline Zero-ion kit (`--bbox`, optional `--fetch`): builds PMTiles v3 (`--unpack-meta-json`), textured mesh (`--atlas`), and FTS5/R*Tree geocoder (`--check` / `--serve`). | Synthetic or `--fetch` IGN |
+| [`demos/air_gapped_kit.sh`](demos/air_gapped_kit.sh) | Offline Zero-ion kit (`--bbox`, optional `--fetch`): builds PMTiles v3 (`--unpack-meta-json`), textured mesh (`--atlas`), and FTS5/R*Tree geocoder (`--check` / `--serve`). | Synthetic or `--fetch` IGN |
 | [`build_pages_demo.sh`](build_pages_demo.sh) | Regenerates the static GitHub Pages showcase in `demo/` (~79 MiB): terrain `z0..8`, ortho `z10..17`, meshopt buildings, LiDAR RGB, and Eiffel Tower SPZ2 splats. | Cached/IGN Paris window |
 
 ---
@@ -41,12 +41,13 @@ Quantized-Mesh `1.0`, unified 3D Tiles `1.1` terrain, grading, multi-date epochs
 | Recipe | What It Does & Expected Output | Data Source |
 |---|---|---|
 | [`terrain/build_flatten_example.sh`](terrain/build_flatten_example.sh) | Generates a synthetic alpine DEM + multi-zone 3D GeoJSON (sloped runway + flat helipad with per-feature `blend_m`) and compares `--flatten-polygon` (multi-zone file) vs `--flatten-zone` (single inline CLI zone). | Zero-download synthetic |
-| [`build_temporal_demo.sh`](build_temporal_demo.sh) | Builds `2024-01-01` and `2026-01-01` 3D Tiles terrain epochs and links them via `build-temporal` into one temporal root `tileset.json` (`extras.epoch`). | Zero-download synthetic |
-| [`build_voxels_demo.sh`](build_voxels_demo.sh) | Generates an 8-band 3D atmospheric plume GeoTIFF and exports an `OCTREE` `3DTILES_content_voxels` directory (`tileset.json`, `.subtree`, `.glb`). | Zero-download synthetic |
+| [`tiles3d/build_temporal_demo.sh`](tiles3d/build_temporal_demo.sh) | Builds `2024-01-01` and `2026-01-01` 3D Tiles terrain epochs and links them via `build-temporal` into one temporal root `tileset.json` (`extras.epoch`). | Zero-download synthetic |
+| [`tiles3d/build_voxels_demo.sh`](tiles3d/build_voxels_demo.sh) | Generates an 8-band 3D atmospheric plume GeoTIFF and exports an `OCTREE` `3DTILES_content_voxels` directory (`tileset.json`, `.subtree`, `.glb`). | Zero-download synthetic |
 | [`terrain/build_pmtiles_dept_demo.sh`](terrain/build_pmtiles_dept_demo.sh) | Department-scale (`ZONE=D075`, `z=0..18`) sharded PMTiles v3 demo (`terrain`, `imagery`, `buildings` with `BUILDINGS_MODE=style\|fine\|drape\|demo\|all` and auto KTX2). | IGN Geoplateforme |
 | [`terrain/build_all_france.sh`](terrain/build_all_france.sh) | Autonomous IGN downloader + tiler (`ZONE=D075` default; `ZONE=all` for full France + DROM-COM, ~700 GiB NVMe). | IGN Geoplateforme |
 | [`terrain/run_bdalti_25m_pipeline.sh`](terrain/run_bdalti_25m_pipeline.sh) | Bounded-disk streaming pipeline ([`pipeline_bdalti_25m.toml`](pipeline_bdalti_25m.toml)) for BD ALTI 25m (`z=0..13`), merging departments and exporting sharded PMTiles v3. | IGN Geoplateforme |
 | [`terrain/run_rgealti_1m_pipeline.sh`](terrain/run_rgealti_1m_pipeline.sh) | Bounded-disk streaming pipeline ([`pipeline_rgealti_1m.toml`](pipeline_rgealti_1m.toml)) for RGE ALTI 1m (`z=0..17`), deleting raw GeoTIFFs per department (`keep_raw = false`). | IGN Geoplateforme |
+| [`terrain/build_france_vegetation_mnh_pmtiles.sh`](terrain/build_france_vegetation_mnh_pmtiles.sh) | Rasterizes IGN BD TOPO `zone_de_vegetation.fgb` into a pure Canopy Height Model (**MNH**: `0.0 m` ground-relative + `h_veg` canopy) at `z=0..17` (`quantized-mesh` or `terrain-rgb`) and exports sharded PMTiles v3 (`< 45 GiB`/shard). | IGN Geoplateforme |
 | [`terrain/build_drone_geotagged_demo.sh`](terrain/build_drone_geotagged_demo.sh) | Downloads 18 geotagged drone JPEGs (Brighton Beach), extracts EXIF (`--exif-only`), reconstructs DSM/ortho/LAZ via OpenDroneMap Docker, and tiles all 3 layers (+ optional `opensplat`). | Public drone sample |
 
 ---
@@ -57,12 +58,13 @@ Semantic 3D Tiles `1.1` (`EXT_mesh_features` + `EXT_structural_metadata`), GPU i
 
 | Recipe | What It Does & Expected Output | Data Source |
 |---|---|---|
-| [`build_citygml_demo.sh`](build_citygml_demo.sh) | Converts CityGML 2.0 LoD2 `<Building>` surfaces (`WallSurface`, `RoofSurface`) into semantic `.glb` 3D Tiles with `EXT_structural_metadata`. | Zero-download synthetic |
-| [`build_ifc_demo.sh`](build_ifc_demo.sh) | Parses a pure-Rust ISO-10303-21 STEP `.ifc` pavilion (slabs, walls, roof) into georeferenced semantic 3D Tiles 1.1 (`EXT_mesh_features` + `EXT_structural_metadata`). | Zero-download synthetic |
-| [`build_instances_demo.sh`](build_instances_demo.sh) | Places 500 instanced 3D trees around Champ-de-Mars (Paris) into `EXT_mesh_gpu_instancing` + `EXT_instance_features` `.glb` tiles. | Zero-download synthetic |
-| [`build_gpkg_demo.sh`](build_gpkg_demo.sh) | Creates a multi-layer `EPSG:2154` GeoPackage (`.gpkg`), tiles selected layers via `build3dtiles --layer batiment,vegetation`, and audits with `audit-archives --strict-native`. | Zero-download synthetic |
-| [`build_combine_demo.sh`](build_combine_demo.sh) | Composes CityGML buildings, an adjacent IFC pavilion, and instanced 3D trees into one self-contained master `tileset.json` via `combine-tilesets --copy-assets`. | Zero-download synthetic |
-| [`build_convert_tileset_demo.sh`](build_convert_tileset_demo.sh) | Builds a `z=0..12` Quantized-Mesh companion terrain + `z=10..12` `--implicit-tiling` 3D Tiles 1.1 terrain, materializes explicit `tileset.json` via `convert-tileset --copy-assets`, and audits metadata. | Zero-download synthetic |
+| [`tiles3d/build_citygml_demo.sh`](tiles3d/build_citygml_demo.sh) | Converts CityGML 2.0 LoD2 `<Building>` surfaces (`WallSurface`, `RoofSurface`) into semantic `.glb` 3D Tiles with `EXT_structural_metadata`. | Zero-download synthetic |
+| [`tiles3d/build_ifc_demo.sh`](tiles3d/build_ifc_demo.sh) | Parses a pure-Rust ISO-10303-21 STEP `.ifc` pavilion (slabs, walls, roof) into georeferenced semantic 3D Tiles 1.1 (`EXT_mesh_features` + `EXT_structural_metadata`). | Zero-download synthetic |
+| [`tiles3d/build_instances_demo.sh`](tiles3d/build_instances_demo.sh) | Places 500 instanced 3D trees around Champ-de-Mars (Paris) into `EXT_mesh_gpu_instancing` + `EXT_instance_features` `.glb` tiles. | Zero-download synthetic |
+| [`tiles3d/build_gpkg_demo.sh`](tiles3d/build_gpkg_demo.sh) | Creates a multi-layer `EPSG:2154` GeoPackage (`.gpkg`), tiles selected layers via `build3dtiles --layer batiment,vegetation`, and audits with `audit-archives --strict-native`. | Zero-download synthetic |
+| [`tiles3d/build_combine_demo.sh`](tiles3d/build_combine_demo.sh) | Composes CityGML buildings, an adjacent IFC pavilion, and instanced 3D trees into one self-contained master `tileset.json` via `combine-tilesets --copy-assets`. | Zero-download synthetic |
+| [`tiles3d/build_convert_tileset_demo.sh`](tiles3d/build_convert_tileset_demo.sh) | Builds a `z=0..12` Quantized-Mesh companion terrain + `z=10..12` `--implicit-tiling` 3D Tiles 1.1 terrain, materializes explicit `tileset.json` via `convert-tileset --copy-assets`, and audits metadata. | Zero-download synthetic |
+| [`tiles3d/build_france_vegetation_pmtiles.sh`](tiles3d/build_france_vegetation_pmtiles.sh) | Downloads France-wide IGN BD TOPO `zone_de_vegetation` (`FRA`) + BD ALTI 25m `--dem`, builds `meshopt` 3D Tiles 1.1, and exports `< 45 GiB` sharded PMTiles v3 + `_meta/` for o2switch. | IGN Geoplateforme (`FRA`) |
 | [`terrain/build_osm_example.sh`](terrain/build_osm_example.sh) | Runs all 4 OSM pipelines on Corse (`corse-latest.osm.pbf` default, `OSM_REGION=france` optional): `build-vector` ([`osm_style.json`](osm_style.json)), `build3dtiles`, `build-geocoder`, and `build-mapsforge` ([`mapsforge_tag_mapping.xml`](mapsforge_tag_mapping.xml)). | Geofabrik `.osm.pbf` |
 
 Supporting style & mapping configs: [`cadastre_admin_style.json`](cadastre_admin_style.json) (Mapbox GL v8 multi-scale admin + cadastre overlays), [`tiles3d_style_example.json`](tiles3d_style_example.json) (height-based `Cesium3DTileStyle`).
@@ -107,9 +109,9 @@ Every comparison prints measured disk sizes, tile counts, and payload difference
 
 | Recipe | What It Compares |
 |---|---|
-| [`compare_terrain_3dtiles.sh`](compare_terrain_3dtiles.sh) | `quantized-mesh-1.0` vs unified 3D Tiles 1.1 terrain (`--terrain-format 3dtiles`) on a 256×256 DEM. |
-| [`compare_implicit_tiling.sh`](compare_implicit_tiling.sh) | Explicit `tileset.json` vs `--implicit-tiling` (`subtrees/0.0.0.subtree` + tiny `tileset.json`). |
-| [`compare_splats_spz_only.sh`](compare_splats_spz_only.sh) | Hybrid `.glb` (SPZ v3 + raw `POINTS` fallback) vs `--spz-only` (~5–10× smaller GLBs). |
+| [`comparisons/compare_terrain_3dtiles.sh`](comparisons/compare_terrain_3dtiles.sh) | `quantized-mesh-1.0` vs unified 3D Tiles 1.1 terrain (`--terrain-format 3dtiles`) on a 256×256 DEM. |
+| [`comparisons/compare_implicit_tiling.sh`](comparisons/compare_implicit_tiling.sh) | Explicit `tileset.json` vs `--implicit-tiling` (`subtrees/0.0.0.subtree` + tiny `tileset.json`). |
+| [`comparisons/compare_splats_spz_only.sh`](comparisons/compare_splats_spz_only.sh) | Hybrid `.glb` (SPZ v3 + raw `POINTS` fallback) vs `--spz-only` (~5–10× smaller GLBs). |
 | [`comparisons/compare_3dtiles_compression.sh`](comparisons/compare_3dtiles_compression.sh) | `--compression none` vs `quantize` vs `meshopt`, roof draping (`jpeg`/`webp`/`ktx2`), and PMTiles `--unpack-meta-json`. |
 | [`comparisons/compare_min_root_children.sh`](comparisons/compare_min_root_children.sh) | Impact of `--min-root-children 200` on resolved `leaf_zoom` (`14 -> 18`), root child count, and archive size. |
 | [`comparisons/compare_drape_max_size.sh`](comparisons/compare_drape_max_size.sh) | `--drape-max-size 128\|256\|512\|1024\|2048` tradeoff (SQLite size, decoded roof pixels, GPU VRAM). |
@@ -132,8 +134,8 @@ Every comparison prints measured disk sizes, tile counts, and payload difference
 | [`benchmarks/bench_mesh_atlas.sh`](benchmarks/bench_mesh_atlas.sh) | Wall time, peak RSS, and `.glb` size for `build-mesh` without vs with `--atlas --atlas-format jpeg\|webp`. |
 | [`benchmarks/bench_mesh_gltf.sh`](benchmarks/bench_mesh_gltf.sh) | `--no-qem` (leaves only) vs default QEM `0.5` + `--atlas --atlas-format webp` on a textured `.glb`. |
 | [`benchmarks/bench_mesh_large_atlas.sh`](benchmarks/bench_mesh_large_atlas.sh) | Sub-atlas cropping & interior LOD downsampling on a 16-material, 18,432-triangle mesh. |
-| [`validate_unreal_unity.sh`](validate_unreal_unity.sh) | Automated `cesium-native` (Unreal / Unity) conformance check on `cesium-viewer` endpoints and `cesium-export` static trees. |
-| [`validate_pmtiles_e2e.sh`](validate_pmtiles_e2e.sh) | End-to-end synthetic pipeline (`terrain`, `imagery`, `buildings`, `mvt`, `splats` SPZ2) exported via `--to-pmtiles` and validated with `cesium-pmtiles@0.6.2` in Node (`script/validate_pmtiles_e2e.mjs`). |
+| [`validation/validate_unreal_unity.sh`](validation/validate_unreal_unity.sh) | Automated `cesium-native` (Unreal / Unity) conformance check on `cesium-viewer` endpoints and `cesium-export` static trees. |
+| [`validation/validate_pmtiles_e2e.sh`](validation/validate_pmtiles_e2e.sh) | End-to-end synthetic pipeline (`terrain`, `imagery`, `buildings`, `mvt`, `splats` SPZ2) exported via `--to-pmtiles` and validated with `cesium-pmtiles@0.6.2` in Node (`script/validate_pmtiles_e2e.mjs`). |
 
 ---
 

@@ -53,6 +53,7 @@ pub mod mapsforge;
 pub mod merge;
 pub mod mesh;
 pub mod meshopt_codec;
+pub mod mnh;
 pub mod mvt;
 pub mod nvjpeg2k;
 pub use cesium_osm as osm_pbf;
@@ -101,6 +102,8 @@ pub mod prelude {
         build_instances_tileset, InstanceConfig, InstanceRecord, InstanceStats, PrototypePreset,
     };
     pub use crate::meshopt_codec::MeshCompression;
+    pub use crate::mnh::raster::MnhOverviewMode;
+    pub use crate::mnh::{build_mnh_pyramid, MnhConfig, MnhStats};
     pub use crate::pyramid::{build_pyramid, PyramidConfig, PyramidStats};
     pub use crate::quantized_mesh::{
         decode_quantized_mesh, encode_quantized_mesh, encode_quantized_mesh_with_extensions,

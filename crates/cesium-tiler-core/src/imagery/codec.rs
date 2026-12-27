@@ -288,6 +288,42 @@ pub fn encode_rgba_tile(
     encode_rgba_rect(rgba, tile_size, tile_size, format, quality)
 }
 
+/// Encode an RGBA buffer as **bit-exact lossless WebP (`VP8L`)** for heightmap tiles
+/// (`TerrainRGB` / `Terrarium`) where even ±1 channel error would corrupt elevations.
+pub fn encode_rgba_webp_lossless(rgba: &[u8], width: usize, height: usize) -> Result<Vec<u8>> {
+    let is_opaque = (3..rgba.len()).step_by(4).all(|i| rgba[i] == 255);
+    #[cfg(unix)]
+    if let Some(wp) = libwebp_api() {
+        let mut cfg: WebPConfig = unsafe { std::mem::zeroed() };
+        let mut pic: WebPPicture = unsafe { std::mem::zeroed() };
+        if unsafe { (wp.config_init)(&mut cfg, 0, 100.0, WEBP_ENCODER_ABI_VERSION) } != 0
+            && unsafe { (wp.picture_init)(&mut pic, WEBP_ENCODER_ABI_VERSION) } != 0
+        {
+            cfg.lossless = 1;
+            cfg.quality = 100.0;
+            cfg.method = 4;
+            pic.use_argb = 1;
+            pic.width = width as c_int;
+            pic.height = height as c_int;
+            let mut out: Vec<u8> = Vec::with_capacity(8 * 1024);
+            pic.writer = Some(webp_vec_writer);
+            pic.custom_ptr = (&mut out as *mut Vec<u8>) as *mut c_void;
+            let stride = (width * 4) as c_int;
+            let imported = if is_opaque {
+                unsafe { (wp.import_rgbx)(&mut pic, rgba.as_ptr(), stride) }
+            } else {
+                unsafe { (wp.import_rgba)(&mut pic, rgba.as_ptr(), stride) }
+            };
+            let ok = imported != 0 && unsafe { (wp.encode)(&cfg, &mut pic) } != 0;
+            unsafe { (wp.picture_free)(&mut pic) };
+            if ok && !out.is_empty() {
+                return Ok(out);
+            }
+        }
+    }
+    encode_rgba_rect(rgba, width, height, ImageryTileFormat::Webp, 100)
+}
+
 /// Encode an arbitrary `width × height` RGBA buffer (top-down row order) into `WebP` / `JPEG` / `PNG` bytes.
 pub fn encode_rgba_rect(
     rgba: &[u8],
@@ -439,7 +475,7 @@ pub fn encode_rgba_rect(
 
 /// Decode an encoded WebP/JPEG/PNG tile back into an RGBA buffer (`tile_size × tile_size × 4`)
 /// via GDAL `/vsimem/` (used to replay already-committed `z_st` tiles into the parent FIFO on `--resume`).
-pub(super) fn decode_rgba_tile(encoded: &[u8], ext: &str, tile_size: usize) -> Result<Vec<u8>> {
+pub(crate) fn decode_rgba_tile(encoded: &[u8], ext: &str, tile_size: usize) -> Result<Vec<u8>> {
     ensure_gdal_registered();
     let seq = VSIMEM_SEQ.fetch_add(1, Ordering::Relaxed);
     let vsimem_path = CString::new(format!("/vsimem/ct_dec_{seq}.{ext}"))?;

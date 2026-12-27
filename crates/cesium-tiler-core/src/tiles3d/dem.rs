@@ -249,7 +249,7 @@ pub(crate) fn classify_colors(
     (roof, wall)
 }
 
-pub(super) unsafe fn get_opt_double(feat: sys::OGRFeatureH, idx: i32) -> Option<f64> {
+pub(crate) unsafe fn get_opt_double(feat: sys::OGRFeatureH, idx: i32) -> Option<f64> {
     if idx < 0 || sys::OGR_F_IsFieldSetAndNotNull(feat, idx) == 0 {
         return None;
     }
@@ -261,7 +261,7 @@ pub(super) unsafe fn get_opt_double(feat: sys::OGRFeatureH, idx: i32) -> Option<
     }
 }
 
-pub(super) unsafe fn get_opt_string(feat: sys::OGRFeatureH, idx: i32) -> String {
+pub(crate) unsafe fn get_opt_string(feat: sys::OGRFeatureH, idx: i32) -> String {
     if idx < 0 || sys::OGR_F_IsFieldSetAndNotNull(feat, idx) == 0 {
         return String::new();
     }
@@ -544,7 +544,7 @@ pub(crate) fn vegetation_height_m(nature: &str, hauteur: Option<f64>) -> f64 {
     }
 }
 
-pub(super) unsafe fn extract_polygons_from_geom(
+pub(crate) unsafe fn extract_polygons_from_geom(
     geom: sys::OGRGeometryH,
     out_polys: &mut Vec<Vec<Vec<(f64, f64)>>>,
 ) {
@@ -609,16 +609,22 @@ pub(super) unsafe fn extract_polygons_from_geom(
 pub(crate) enum DemSampler {
     Gdal(GdalDemSampler),
     TerrainSqlite(TerrainSqliteSampler),
+    TerrainPmtiles(super::pmtiles_dem::TerrainPmtilesSampler),
 }
 
 impl DemSampler {
     pub(crate) fn open(path: &Path) -> Result<Self> {
-        let is_sqlite = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("sqlite") || e.eq_ignore_ascii_case("mbtiles"));
-        if is_sqlite {
+        let name_lc = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if name_lc.ends_with(".sqlite") || name_lc.ends_with(".mbtiles") {
             Ok(Self::TerrainSqlite(TerrainSqliteSampler::open(path)?))
+        } else if name_lc.ends_with(".pmtiles") || name_lc.ends_with(".shards.json") {
+            Ok(Self::TerrainPmtiles(
+                super::pmtiles_dem::TerrainPmtilesSampler::open(path)?,
+            ))
         } else {
             Ok(Self::Gdal(GdalDemSampler::open(path)?))
         }
@@ -628,19 +634,70 @@ impl DemSampler {
         match self {
             Self::Gdal(g) => &g.path,
             Self::TerrainSqlite(s) => &s.path,
+            Self::TerrainPmtiles(p) => &p.path,
         }
     }
 
     pub(crate) fn is_wgs84_ellipsoidal(&self) -> bool {
-        matches!(self, Self::TerrainSqlite(_))
+        matches!(self, Self::TerrainSqlite(_) | Self::TerrainPmtiles(_))
     }
 
     pub(crate) fn sample_lonlat(&self, lon: f64, lat: f64) -> Option<f64> {
         match self {
             Self::Gdal(g) => g.sample_lonlat(lon, lat),
             Self::TerrainSqlite(s) => s.sample_lonlat(lon, lat),
+            Self::TerrainPmtiles(p) => p.sample_lonlat(lon, lat),
         }
     }
+}
+
+/// Interpolate WGS84 ellipsoidal height at `(lon, lat)` inside a decoded `quantized-mesh-1.0` tile.
+pub(crate) fn sample_quantized_mesh_lonlat(
+    mesh: &crate::quantized_mesh::DecodedQuantizedMesh,
+    b: crate::tiling::GeoBounds,
+    lon: f64,
+    lat: f64,
+) -> Option<f64> {
+    let u_q = ((lon - b.west) / (b.east - b.west).max(1e-12)).clamp(0.0, 1.0) * 32767.0;
+    let v_q = ((lat - b.south) / (b.north - b.south).max(1e-12)).clamp(0.0, 1.0) * 32767.0;
+
+    let mut h_q_opt = None;
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        let (x0, y0) = (mesh.u[i0] as f64, mesh.v[i0] as f64);
+        let (x1, y1) = (mesh.u[i1] as f64, mesh.v[i1] as f64);
+        let (x2, y2) = (mesh.u[i2] as f64, mesh.v[i2] as f64);
+        let det = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+        if det.abs() < 1e-6 {
+            continue;
+        }
+        let l0 = ((y1 - y2) * (u_q - x2) + (x2 - x1) * (v_q - y2)) / det;
+        let l1 = ((y2 - y0) * (u_q - x2) + (x0 - x2) * (v_q - y2)) / det;
+        let l2 = 1.0 - l0 - l1;
+        if l0 >= -1e-4 && l1 >= -1e-4 && l2 >= -1e-4 {
+            h_q_opt = Some(
+                l0 * mesh.height[i0] as f64
+                    + l1 * mesh.height[i1] as f64
+                    + l2 * mesh.height[i2] as f64,
+            );
+            break;
+        }
+    }
+    let h_q = h_q_opt.or_else(|| {
+        mesh.u
+            .iter()
+            .zip(mesh.v.iter())
+            .zip(mesh.height.iter())
+            .min_by(|((au, av), _), ((bu, bv), _)| {
+                let da = (**au as f64 - u_q).powi(2) + (**av as f64 - v_q).powi(2);
+                let db = (**bu as f64 - u_q).powi(2) + (**bv as f64 - v_q).powi(2);
+                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|((_, _), &h)| h as f64)
+    })?;
+    let h_min = mesh.header.minimum_height as f64;
+    let h_max = mesh.header.maximum_height as f64;
+    Some(h_min + (h_q / 32767.0) * (h_max - h_min))
 }
 
 pub(crate) struct TerrainSqliteSampler {
@@ -686,47 +743,7 @@ impl TerrainSqliteSampler {
             cache.len() - 1
         };
         let (_, mesh) = &cache[pos];
-        let b = coord.bounds();
-        let u_q = ((lon - b.west) / (b.east - b.west).max(1e-12)).clamp(0.0, 1.0) * 32767.0;
-        let v_q = ((lat - b.south) / (b.north - b.south).max(1e-12)).clamp(0.0, 1.0) * 32767.0;
-
-        let mut h_q_opt = None;
-        for tri in mesh.indices.as_chunks::<3>().0 {
-            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-            let (x0, y0) = (mesh.u[i0] as f64, mesh.v[i0] as f64);
-            let (x1, y1) = (mesh.u[i1] as f64, mesh.v[i1] as f64);
-            let (x2, y2) = (mesh.u[i2] as f64, mesh.v[i2] as f64);
-            let det = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
-            if det.abs() < 1e-6 {
-                continue;
-            }
-            let l0 = ((y1 - y2) * (u_q - x2) + (x2 - x1) * (v_q - y2)) / det;
-            let l1 = ((y2 - y0) * (u_q - x2) + (x0 - x2) * (v_q - y2)) / det;
-            let l2 = 1.0 - l0 - l1;
-            if l0 >= -1e-4 && l1 >= -1e-4 && l2 >= -1e-4 {
-                h_q_opt = Some(
-                    l0 * mesh.height[i0] as f64
-                        + l1 * mesh.height[i1] as f64
-                        + l2 * mesh.height[i2] as f64,
-                );
-                break;
-            }
-        }
-        let h_q = h_q_opt.or_else(|| {
-            mesh.u
-                .iter()
-                .zip(mesh.v.iter())
-                .zip(mesh.height.iter())
-                .min_by(|((au, av), _), ((bu, bv), _)| {
-                    let da = (**au as f64 - u_q).powi(2) + (**av as f64 - v_q).powi(2);
-                    let db = (**bu as f64 - u_q).powi(2) + (**bv as f64 - v_q).powi(2);
-                    da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .map(|((_, _), &h)| h as f64)
-        })?;
-        let h_min = mesh.header.minimum_height as f64;
-        let h_max = mesh.header.maximum_height as f64;
-        Some(h_min + (h_q / 32767.0) * (h_max - h_min))
+        sample_quantized_mesh_lonlat(mesh, coord.bounds(), lon, lat)
     }
 }
 

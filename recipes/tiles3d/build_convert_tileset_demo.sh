@@ -5,7 +5,7 @@
 # audit glTF extensions + `EXT_structural_metadata` with `audit-archives --strict-native`.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/output/convert_tileset_demo"
 DEM="$OUT/test_dem.tif"
 QM="$OUT/terrain_qm.sqlite"

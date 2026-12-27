@@ -100,6 +100,14 @@ enum CliInstancePreset {
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliMnhOverviewMode {
+    /// Preserve maximum canopy height across 2x2 overview tiles (recommended for MNH)
+    Max,
+    /// Average canopy height across 2x2 overview tiles
+    Mean,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
 enum CliResourceProfile {
     /// Leave CPU, GPU, and disk I/O headroom for working alongside builds
     Workstation,
@@ -983,6 +991,61 @@ enum Commands {
         /// Optional vertical offset in meters (default: 0.0)
         #[arg(long, default_value_t = 0.0)]
         vertical_shift: f64,
+    },
+    /// Rasterize 2D vegetation polygons into a pure Canopy Height Model (MNH: height above ground)
+    /// pyramid in quantized-mesh-1.0, TerrainRGB, or Terrarium format.
+    BuildMnh {
+        /// Input OGR vector file(s) (.fgb, .gpkg, .shp, .geojson, ...)
+        #[arg(short, long, required = true)]
+        input: Vec<PathBuf>,
+        /// Output .sqlite/.mbtiles file or directory path
+        #[arg(short, long, default_value = "./output/mnh.sqlite")]
+        output: PathBuf,
+        /// Output container format: sqlite (default) or dir
+        #[arg(long, value_enum, default_value_t = CliOutputFormat::Sqlite)]
+        format: CliOutputFormat,
+        /// Output terrain encoding: quantized-mesh (default), terrain-rgb, or terrarium
+        #[arg(long, value_enum, default_value_t = CliTerrainFormat::QuantizedMesh)]
+        terrain_format: CliTerrainFormat,
+        /// Heightmap image format for terrain-rgb/terrarium: png (default) or webp (lossless VP8L)
+        #[arg(long, value_enum, default_value_t = CliImageryFormat::Png)]
+        tile_format: CliImageryFormat,
+        /// Minimum zoom level (default: 0)
+        #[arg(long, default_value_t = 0)]
+        min_zoom: u8,
+        /// Maximum leaf zoom level (e.g. 14 or 17 for ~1.2 m/px)
+        #[arg(long, default_value_t = 14)]
+        max_zoom: u8,
+        /// Optional OGR layer name filter (default: all polygon layers)
+        #[arg(long)]
+        layer: Option<String>,
+        /// Optional explicit height attribute (auto-detects hauteur/height/haut if omitted)
+        #[arg(long)]
+        height_attr: Option<String>,
+        /// Optional vegetation class attribute (default: nature)
+        #[arg(long)]
+        nature_attr: Option<String>,
+        /// Fallback height in meters when neither height nor nature is present (default: 6.0)
+        #[arg(long, default_value_t = 6.0)]
+        default_height: f64,
+        /// Overview 2x2 aggregation mode: max (default) or mean
+        #[arg(long, value_enum, default_value_t = CliMnhOverviewMode::Max)]
+        overview_mode: CliMnhOverviewMode,
+        /// RTIN simplification tolerance in meters at max_zoom for quantized-mesh (default: 0.25)
+        #[arg(long, default_value_t = 0.25)]
+        max_error: f32,
+        /// Include oct-encoded vertex normals in quantized-mesh tiles
+        #[arg(long, default_value_t = false)]
+        normals: bool,
+        /// Optional WGS84 clipping bounds "west,south,east,north"
+        #[arg(long, value_name = "W,S,E,N")]
+        bounds: Option<String>,
+        /// Optional base DEM (.tif/.vrt/.sqlite/.pmtiles/.shards.json) to add MNT + MNH = MNS
+        #[arg(long)]
+        base_dem: Option<PathBuf>,
+        /// Number of parallel worker threads (default: auto)
+        #[arg(long)]
+        workers: Option<usize>,
     },
     /// Show detected host hardware (CPU, RAM, wgpu GPUs, disk, geoids) and GDAL version.
     Info,
@@ -2261,6 +2324,89 @@ fn main() -> Result<()> {
                 stats.elements,
                 stats.triangles,
                 stats.total_glb_bytes,
+                output.display()
+            );
+        }
+        Commands::BuildMnh {
+            input,
+            output,
+            format,
+            terrain_format,
+            tile_format,
+            min_zoom,
+            max_zoom,
+            layer,
+            height_attr,
+            nature_attr,
+            default_height,
+            overview_mode,
+            max_error,
+            normals,
+            bounds,
+            base_dem,
+            workers,
+        } => {
+            let bounds_override = if let Some(ref b_str) = bounds {
+                let nums: Vec<f64> = b_str
+                    .split(',')
+                    .map(|p| p.trim().parse::<f64>())
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                if nums.len() != 4 {
+                    return Err(anyhow!(
+                        "--bounds expects 4 comma-separated floats: west,south,east,north"
+                    ));
+                }
+                Some(GeoBounds::new(nums[0], nums[1], nums[2], nums[3]))
+            } else {
+                None
+            };
+            let output_format = match format {
+                CliOutputFormat::Dir => OutputFormat::Dir,
+                CliOutputFormat::Sqlite => OutputFormat::Sqlite,
+            };
+            let t_format = match terrain_format {
+                CliTerrainFormat::QuantizedMesh => {
+                    cesium_tiler_core::TerrainTileFormat::QuantizedMesh
+                }
+                CliTerrainFormat::TerrainRgb => cesium_tiler_core::TerrainTileFormat::TerrainRgb,
+                CliTerrainFormat::Terrarium => cesium_tiler_core::TerrainTileFormat::Terrarium,
+                CliTerrainFormat::Tiles3d11 => cesium_tiler_core::TerrainTileFormat::Tiles3d11,
+            };
+            let img_fmt = match tile_format {
+                CliImageryFormat::Webp => cesium_tiler_core::ImageryTileFormat::Webp,
+                CliImageryFormat::Jpeg => cesium_tiler_core::ImageryTileFormat::Jpeg,
+                CliImageryFormat::Png => cesium_tiler_core::ImageryTileFormat::Png,
+            };
+            let ov_mode = match overview_mode {
+                CliMnhOverviewMode::Max => cesium_tiler_core::MnhOverviewMode::Max,
+                CliMnhOverviewMode::Mean => cesium_tiler_core::MnhOverviewMode::Mean,
+            };
+            let stats = cesium_tiler_core::build_mnh_pyramid(&cesium_tiler_core::MnhConfig {
+                inputs: input,
+                output: output.clone(),
+                output_format,
+                terrain_format: t_format,
+                tile_format: img_fmt,
+                min_zoom,
+                max_zoom,
+                layer_name: layer,
+                height_attr,
+                nature_attr,
+                default_height_m: default_height,
+                overview_mode: ov_mode,
+                max_error_m: max_error,
+                include_normals: normals,
+                bounds_override,
+                base_dem,
+                workers,
+                ..Default::default()
+            })?;
+            println!(
+                "MNH pyramid complete in {:.2}s: {} polygons -> {} tiles ({:.2} MiB) -> '{}'",
+                stats.elapsed_secs,
+                stats.total_polygons,
+                stats.total_tiles,
+                stats.total_bytes as f64 / (1024.0 * 1024.0),
                 output.display()
             );
         }

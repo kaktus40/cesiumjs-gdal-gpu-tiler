@@ -3,7 +3,7 @@
 # (hybrid POINTS fallback + SPZ v3 vs compact SPZ-only GLBs).
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${ROOT}/output/compare_splats_spz_only"
 rm -rf "${OUT}"
 mkdir -p "${OUT}"

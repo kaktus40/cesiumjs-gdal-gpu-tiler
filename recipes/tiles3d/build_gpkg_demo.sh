@@ -5,7 +5,7 @@
 # `EXT_structural_metadata` + geometry with `audit-archives --strict-native`.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/output/gpkg_demo"
 GPKG="$OUT/paris_multi.gpkg"
 OUT_TILES="$OUT/tiles3d_gpkg"

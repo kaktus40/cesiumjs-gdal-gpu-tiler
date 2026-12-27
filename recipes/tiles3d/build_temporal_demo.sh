@@ -3,7 +3,7 @@
 # (2024-01-01 and 2026-01-01) and combines them with `cesium-tiler build-temporal`.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${ROOT}/output/temporal_demo"
 rm -rf "${OUT}"
 mkdir -p "${OUT}"

@@ -3,7 +3,7 @@
 # plume GeoTIFF and exports an OGC 3D Tiles 1.1 octree voxel tileset.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${ROOT}/output/voxels_demo"
 rm -rf "${OUT}"
 mkdir -p "${OUT}"

@@ -130,6 +130,73 @@ pub fn encode_supertile_heightmap_png(
     encode_rgba_tile(&rgba, TILE_PX, ImageryTileFormat::Png, 100)
 }
 
+/// Initialize an MBTiles SQLite archive with `metadata` and `tiles` tables for PNG heightmaps.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn init_heightmap_mbtiles(
+    path: &Path,
+    name: &str,
+    tile_format: &str,
+    encoding: HeightmapEncoding,
+    bounds_csv: &str,
+    z_min: u8,
+    z_max: u8,
+    vdatum_label: &str,
+    geoid_off: f64,
+) -> Result<Connection> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    let _ = std::fs::remove_file(path);
+    let conn = Connection::open(path)?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = OFF;
+         PRAGMA synchronous = OFF;
+         CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT);
+         CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB, PRIMARY KEY (zoom_level, tile_column, tile_row));",
+    )?;
+    conn.execute(
+        "INSERT INTO metadata (name, value) VALUES (?1, ?2)",
+        params!["name", name],
+    )?;
+    conn.execute(
+        "INSERT INTO metadata (name, value) VALUES (?1, ?2)",
+        params!["format", tile_format],
+    )?;
+    conn.execute(
+        "INSERT INTO metadata (name, value) VALUES (?1, ?2)",
+        params!["encoding", encoding.as_str()],
+    )?;
+    conn.execute(
+        "INSERT INTO metadata (name, value) VALUES (?1, ?2)",
+        params!["scheme", "tms"],
+    )?;
+    conn.execute(
+        "INSERT INTO metadata (name, value) VALUES (?1, ?2)",
+        params!["projection", "EPSG:4326"],
+    )?;
+    conn.execute(
+        "INSERT INTO metadata (name, value) VALUES (?1, ?2)",
+        params!["bounds", bounds_csv],
+    )?;
+    conn.execute(
+        "INSERT INTO metadata (name, value) VALUES (?1, ?2)",
+        params!["minzoom", z_min.to_string()],
+    )?;
+    conn.execute(
+        "INSERT INTO metadata (name, value) VALUES (?1, ?2)",
+        params!["maxzoom", z_max.to_string()],
+    )?;
+    conn.execute(
+        "INSERT INTO metadata (name, value) VALUES (?1, ?2)",
+        params!["verticalDatum", vdatum_label],
+    )?;
+    conn.execute(
+        "INSERT INTO metadata (name, value) VALUES (?1, ?2)",
+        params!["geoidOffsetMeters", format!("{geoid_off:.3}")],
+    )?;
+    Ok(conn)
+}
+
 /// Build a complete `TerrainRGB` or `Terrarium` PNG heightmap pyramid across `min_zoom..=max_zoom`.
 pub fn build_terrain_rgb_pyramid(
     cfg: &PyramidConfig,
@@ -264,35 +331,19 @@ pub fn build_terrain_rgb_pyramid(
         std::collections::BTreeMap::new();
     match cfg.output_format {
         OutputFormat::Sqlite => {
-            if let Some(parent) = cfg
-                .output_dir
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-            {
-                std::fs::create_dir_all(parent)?;
-            }
-            let _ = std::fs::remove_file(&cfg.output_dir);
-            let mut conn = Connection::open(&cfg.output_dir)?;
-            conn.execute_batch(
-                "PRAGMA journal_mode = OFF;
-                 PRAGMA synchronous = OFF;
-                 CREATE TABLE metadata (name TEXT PRIMARY KEY, value TEXT);
-                 CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB, PRIMARY KEY (zoom_level, tile_column, tile_row));",
+            let mut conn = init_heightmap_mbtiles(
+                &cfg.output_dir,
+                encoding.as_str(),
+                "png",
+                encoding,
+                &bounds_csv,
+                z_min,
+                z_max,
+                vdatum_label,
+                geoid_off,
             )?;
             let tx = conn.transaction()?;
             {
-                let mut m = tx.prepare("INSERT INTO metadata (name, value) VALUES (?1, ?2)")?;
-                m.execute(params!["name", encoding.as_str()])?;
-                m.execute(params!["format", "png"])?;
-                m.execute(params!["encoding", encoding.as_str()])?;
-                m.execute(params!["scheme", "tms"])?;
-                m.execute(params!["projection", "EPSG:4326"])?;
-                m.execute(params!["bounds", bounds_csv])?;
-                m.execute(params!["minzoom", z_min.to_string()])?;
-                m.execute(params!["maxzoom", z_max.to_string()])?;
-                m.execute(params!["verticalDatum", vdatum_label])?;
-                m.execute(params!["geoidOffsetMeters", format!("{geoid_off:.3}")])?;
-
                 let mut t = tx.prepare(
                     "INSERT INTO tiles (zoom_level, tile_column, tile_row, tile_data) VALUES (?1, ?2, ?3, ?4)",
                 )?;

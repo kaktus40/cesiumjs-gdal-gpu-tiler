@@ -5,7 +5,7 @@
 # and validate with `audit-archives --strict-native`.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/output/combine_demo"
 COMBINED="$OUT/combined_tileset"
 

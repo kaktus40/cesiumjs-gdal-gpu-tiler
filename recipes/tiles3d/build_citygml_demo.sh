@@ -5,7 +5,7 @@
 # exports OGC 3D Tiles 1.1.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${ROOT}/output/citygml_demo"
 rm -rf "${OUT}"
 mkdir -p "${OUT}"

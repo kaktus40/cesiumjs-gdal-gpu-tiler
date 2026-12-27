@@ -3,7 +3,7 @@
 # (floor slab, walls, columns, roof slab) in Paris and exports OGC 3D Tiles 1.1.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${ROOT}/output/ifc_demo"
 rm -rf "${OUT}"
 mkdir -p "${OUT}"

@@ -3,7 +3,7 @@
 # points around Champ-de-Mars (Paris) and packs them into instanced 3D Tiles 1.1.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${ROOT}/output/instances_demo"
 rm -rf "${OUT}"
 mkdir -p "${OUT}"

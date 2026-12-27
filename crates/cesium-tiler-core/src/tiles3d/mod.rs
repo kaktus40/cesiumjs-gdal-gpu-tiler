@@ -8,9 +8,10 @@
 //! - `ingest`: reusable OGR dataset reader (`OpenedBatiFile`).
 //! - `mesh`: earcut triangulation with holes, procedural geometry, and `.glb` builder.
 
-mod dem;
+pub(crate) mod dem;
 mod ingest;
 mod mesh;
+mod pmtiles_dem;
 #[cfg(test)]
 mod tests;
 

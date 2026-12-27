@@ -3,7 +3,7 @@
 # on a synthetic DEM exported as 3D Tiles 1.1 terrain.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OUT="${ROOT}/output/compare_implicit_tiling"
 rm -rf "${OUT}"
 mkdir -p "${OUT}"

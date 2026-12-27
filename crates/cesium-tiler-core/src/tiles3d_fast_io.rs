@@ -399,7 +399,7 @@ fn emit_raw_feature_into(
         return;
     }
 
-    let z_mean_opt = (geoms.z_cnt > 0).then(|| geoms.z_sum / geoms.z_cnt as f64);
+    let z_mean_opt = (geoms.z_cnt > 0).then_some(geoms.z_sum / geoms.z_cnt as f64);
     let base_ortho = if matches!(
         kind,
         LayerKind::Structure | LayerKind::SportsField | LayerKind::Vegetation | LayerKind::Cadastre

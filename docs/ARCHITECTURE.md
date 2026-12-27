@@ -267,6 +267,7 @@ flowchart LR
 
     subgraph Engines["Generation Pipelines"]
         P_TER["cesium-tiler build<br/>quantized-mesh-1.0 Terrain"]
+        P_MNH["cesium-tiler build-mnh<br/>MNH Canopy Height (QM / TerrainRGB)"]
         P_IMG["cesium-tiler build-imagery<br/>WebP / JPEG / PNG Pyramid"]
         P_VEC["cesium-tiler build-vector<br/>Mapbox Style -> WebP / PNG / MVT"]
         P_3D["cesium-tiler build3dtiles<br/>OGC 3D Tiles 1.1 (Quantize/Meshopt + WebP/KTX2)"]
@@ -281,6 +282,7 @@ flowchart LR
     S_DEM --> P_3D
     S_IMG --> P_IMG
     S_VEC --> P_VEC
+    S_VEC --> P_MNH
     S_VEC --> P_3D
     S_VEC --> P_GEO
     S_OSM --> P_VEC

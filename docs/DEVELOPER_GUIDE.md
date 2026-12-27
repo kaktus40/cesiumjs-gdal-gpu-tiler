@@ -366,7 +366,7 @@ What is a **photogrammetric mesh**, and how will [`mesh/`](../crates/cesium-tile
 6. **Emission (Increment 3E, done):** [`mesh/glb.rs`](../crates/cesium-tiler-core/src/mesh/glb.rs) encodes an `ObjMesh` into a glTF 2.0 `.glb` with `POSITION`/`NORMAL`/`TEXCOORD_0`/indices, optional `KHR_mesh_quantization` and `EXT_meshopt_compression`. `tileset.json` emission with `refine: "REPLACE"` follows in Increment 3F.
 7. **Geo-referencing (now wired):** `build-mesh` accepts `--origin LON,LAT,ALT` (places the local mesh on the WGS84 tangent plane, mirroring `build-splats`) and `--source-srs EPSG:XXXX` (reprojects already-projected vertices). Vertices are transformed to ECEF in place and tiles emit a `region` bounding volume (radians + meters) instead of a local `box`. See [`mesh/georef.rs`](../crates/cesium-tiler-core/src/mesh/georef.rs).
 8. **Per-tile texture sub-atlas (wired end-to-end):** `--atlas` (with `--atlas-format jpeg|webp|ktx2`, `--atlas-quality`, `--atlas-max-size`) crops per-tile UV regions, downsamples interior LODs, composites RGBA pixels, and embeds the encoded texture in each `.glb`.
-9. **Validation:** run [`recipes/validate_unreal_unity.sh`](../recipes/validate_unreal_unity.sh) to automatically verify `cesium-native` (Cesium for Unreal / Cesium for Unity) protocol invariants across `cesium-viewer` HTTP endpoints and `cesium-export` static outputs (`layer.json`, `tilemapresource.xml`, 3D Tiles 1.1 `region` volumes in radians/meters, and `.glb` v2 payloads). Both **Cesium for Unity (Unity 6)** and **Cesium for Unreal (UE 5.8)** have been validated end-to-end against `recipes/air_gapped_kit.sh`; when testing in-editor, use georeferenced builds (ECEF vertices + `region` + `--vertical-datum wgs84`) so coordinates and up-axis match the engine.
+9. **Validation:** run [`recipes/validation/validate_unreal_unity.sh`](../recipes/validation/validate_unreal_unity.sh) to automatically verify `cesium-native` (Cesium for Unreal / Cesium for Unity) protocol invariants across `cesium-viewer` HTTP endpoints and `cesium-export` static outputs (`layer.json`, `tilemapresource.xml`, 3D Tiles 1.1 `region` volumes in radians/meters, and `.glb` v2 payloads). Both **Cesium for Unity (Unity 6)** and **Cesium for Unreal (UE 5.8)** have been validated end-to-end against `recipes/demos/air_gapped_kit.sh`; when testing in-editor, use georeferenced builds (ECEF vertices + `region` + `--vertical-datum wgs84`) so coordinates and up-axis match the engine.
 
 | Unity 6 (`Cesium for Unity`) | Unreal Engine 5.8 (`Cesium for Unreal`) |
 | :---: | :---: |
@@ -468,6 +468,10 @@ cesiumjs-gdal-gpu-tiler/
     │   │   ├── meshopt_codec.rs       # MeshCompression enum + EXT_meshopt_compression v0/v1 codecs
     │   │   ├── draco_codec.rs         # Optional pure-Rust KHR_draco_mesh_compression (--features draco)
     │   │   ├── tiles3d_fast_io.rs     # Zero-copy WKB/FlatGeoBuf streaming geometry reader
+    │   │   ├── mnh/                   # Canopy Height Model (MNH): 64-shard spill, scanline rasterizer, QM/TerrainRGB
+    │   │   │   ├── mod.rs             # Macro-cell sub-pyramid, RTIN/PNG encoding, LayerJson/MBTiles sink
+    │   │   │   ├── raster.rs          # Polygon scanline fill (69×69 halo & 256×256) + 2×2 downsampling
+    │   │   │   └── tests.rs           # Unit + end-to-end MNH tests
     │   │   ├── tiles3d/               # OGC 3D Tiles 1.1 + draping + quantization + EXT_meshopt_compression
     │   │   │   ├── mod.rs             # Macro-cell streaming, VectorFieldMap, Tiles3dConfig
     │   │   │   ├── ingest.rs          # OGR feature parsing & LOD filtering
@@ -537,6 +541,12 @@ cesiumjs-gdal-gpu-tiler/
             ├── pipeline.rs            # aria2c/curl download, 7z extract, --flatten, parallel DEM GeoTIFF
             └── interactive.rs         # Category/zone/facet/layer interactive menus
 ```
+
+---
+
+### Canopy Height Model (MNH) Pipeline ([`mnh/`](../crates/cesium-tiler-core/src/mnh/))
+
+A **Canopy Height Model (MNH — Modèle Numérique de Hauteur)** stores **height above ground** (`0.0 m` on bare ground, `h_veg` inside vegetation polygons) rather than absolute elevation above the ellipsoid. `build_mnh_pyramid()` streams OGR vector inputs once into 64 hash-partitioned spill files keyed by `macro_zoom = z_max - 4`, rasterizes each active macro-cell in parallel (`69×69` RTIN halos for `quantized-mesh-1.0` or `256×256` grids for `TerrainRGB`/`Terrarium`), reduces bottom-up to `z_min`, and writes `layer.json` / MBTiles metadata.
 
 ---
 
