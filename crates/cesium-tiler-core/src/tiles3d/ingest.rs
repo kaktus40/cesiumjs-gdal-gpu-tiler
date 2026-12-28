@@ -141,6 +141,7 @@ impl OpenedBatiFile {
         skirt_depth_m: f64,
         field_map: &VectorFieldMap,
         dem: Option<&DemSampler>,
+        drape_opts: super::drape_mesh::DrapeSurfaceOptions,
         out: &mut Vec<BuildingFeature>,
     ) -> Result<()> {
         let mc_b = mc.bounds();
@@ -314,6 +315,7 @@ impl OpenedBatiFile {
                                 wall_mat: "Steel".to_string(),
                                 roof_mat: String::new(),
                                 year: year.clone(),
+                                draped_surface: None,
                             });
                             if is_wind_turbine {
                                 let m_per_deg_lat = 111_320.0;
@@ -344,6 +346,7 @@ impl OpenedBatiFile {
                                     wall_mat: "Composite".to_string(),
                                     roof_mat: String::new(),
                                     year: year.clone(),
+                                    draped_surface: None,
                                 });
                             }
                         }
@@ -398,6 +401,7 @@ impl OpenedBatiFile {
                                 wall_mat: "Steel".to_string(),
                                 roof_mat: String::new(),
                                 year: year.clone(),
+                                draped_surface: None,
                             });
                         }
                     } else if self.kind == LayerKind::LinearConstruction {
@@ -463,6 +467,7 @@ impl OpenedBatiFile {
                                     wall_mat: String::new(),
                                     roof_mat: String::new(),
                                     year: year.clone(),
+                                    draped_surface: None,
                                 });
                             }
                         }
@@ -676,10 +681,24 @@ impl OpenedBatiFile {
                                     LayerKind::Cadastre => 0.6,
                                     _ => skirt_depth_m,
                                 };
-                                let z_bot = z_base_o + geoid_n + vertical_shift - skirt;
+                                let mut z_bot = z_base_o + geoid_n + vertical_shift - skirt;
                                 let z_eaves = z_eaves_o + geoid_n + vertical_shift;
-                                let z_top = z_top_o + geoid_n + vertical_shift;
+                                let mut z_top = z_top_o + geoid_n + vertical_shift;
                                 let height_m = (z_top_o - z_base_o) as f32;
+
+                                let draped_surface = super::drape_mesh::maybe_build_draped_surface(
+                                    self.kind,
+                                    base_ortho,
+                                    &rings,
+                                    lat_c,
+                                    drape_opts,
+                                    height_m as f64,
+                                    skirt,
+                                    geoid_n + vertical_shift,
+                                    dem,
+                                    &mut z_bot,
+                                    &mut z_top,
+                                );
 
                                 out.push(BuildingFeature {
                                     rings,
@@ -699,6 +718,7 @@ impl OpenedBatiFile {
                                     wall_mat: wall_mat.clone(),
                                     roof_mat: roof_mat.clone(),
                                     year: year.clone(),
+                                    draped_surface,
                                 });
                             }
                         }

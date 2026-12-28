@@ -46,6 +46,7 @@ fn earcut_triangulates_courtyard_building_and_builds_valid_glb() {
         wall_mat: "Stone".to_string(),
         roof_mat: "Tile".to_string(),
         year: "1985".to_string(),
+        draped_surface: None,
     };
     let house = BuildingFeature {
         rings: vec![vec![
@@ -70,6 +71,7 @@ fn earcut_triangulates_courtyard_building_and_builds_valid_glb() {
         wall_mat: "Plaster".to_string(),
         roof_mat: "Tile".to_string(),
         year: "2012".to_string(),
+        draped_surface: None,
     };
     let pylon = BuildingFeature {
         rings: vec![vec![
@@ -94,6 +96,7 @@ fn earcut_triangulates_courtyard_building_and_builds_valid_glb() {
         wall_mat: "Steel".to_string(),
         roof_mat: String::new(),
         year: String::new(),
+        draped_surface: None,
     };
     let c = geodetic_to_ecef(b.lon_c, b.lat_c, 1007.5);
     let mut mb = TileMeshBuilder::new(c, false);
@@ -187,6 +190,7 @@ fn draped_roof_glb_embeds_texcoord0_and_jpeg_texture() {
         wall_mat: "Stone".to_string(),
         roof_mat: "Zinc".to_string(),
         year: "1900".to_string(),
+        draped_surface: None,
     };
     let c = geodetic_to_ecef(b.lon_c, b.lat_c, 44.0);
     let mut mb = TileMeshBuilder::new(c, true);
@@ -248,6 +252,7 @@ fn quantized_glb_uses_khr_mesh_quantization_u16_indices_and_uniform_scale() {
         wall_mat: "Stone".to_string(),
         roof_mat: "Zinc".to_string(),
         year: "1900".to_string(),
+        draped_surface: None,
     };
     let c = geodetic_to_ecef(b.lon_c, b.lat_c, 44.5);
     let mut mb = TileMeshBuilder::new(c, true);
@@ -360,6 +365,7 @@ fn meshopt_glb_uses_ext_meshopt_compression_and_shrinks_payload() {
             wall_mat: "Stone".to_string(),
             roof_mat: "Zinc".to_string(),
             year: "1900".to_string(),
+            draped_surface: None,
         };
         mb.add_building(&b);
     }
@@ -433,6 +439,7 @@ fn draped_glb_supports_webp_and_ktx2_texture_extensions() {
         wall_mat: "Stone".to_string(),
         roof_mat: "Zinc".to_string(),
         year: "1900".to_string(),
+        draped_surface: None,
     };
     let c = geodetic_to_ecef(b.lon_c, b.lat_c, 44.0);
     let mut mb = TileMeshBuilder::new(c, true);
@@ -566,6 +573,7 @@ fn draped_and_fine_primitives_preserve_feature_id_0_and_structural_metadata() {
         wall_mat: "Stone".to_string(),
         roof_mat: "Slate".to_string(),
         year: "1920".to_string(),
+        draped_surface: None,
     };
     let b2 = BuildingFeature {
         rings: vec![vec![
@@ -590,6 +598,7 @@ fn draped_and_fine_primitives_preserve_feature_id_0_and_structural_metadata() {
         wall_mat: "Concrete".to_string(),
         roof_mat: "Metal".to_string(),
         year: "2005".to_string(),
+        draped_surface: None,
     };
     let center = geodetic_to_ecef(2.2903, 48.8581, 45.0);
     // Test fine=true with roof draping and both None / Quantize compression
@@ -667,4 +676,121 @@ fn draped_and_fine_primitives_preserve_feature_id_0_and_structural_metadata() {
             "both buildings must appear in _FEATURE_ID_0"
         );
     }
+}
+
+#[test]
+fn draped_surface_fibonacci_cdt_curvature_pruning_and_steep_valley_glb() {
+    use crate::meshopt_codec::MeshCompression;
+    use crate::tiles3d::drape_mesh::build_draped_surface;
+    use crate::tiles3d::mesh::TileMeshBuilder;
+
+    // ~400m x 400m forest polygon around Berlou (2.952, 43.497) with a clearing hole
+    let cx = 2.952_f64;
+    let cy = 43.497_f64;
+    let dx = 0.0025_f64; // ~200m half-width
+    let dy = 0.0018_f64; // ~200m half-height
+    let outer = vec![
+        (cx - dx, cy - dy),
+        (cx + dx, cy - dy),
+        (cx + dx, cy + dy),
+        (cx - dx, cy + dy),
+    ];
+    let hole = vec![
+        (cx - dx * 0.25, cy - dy * 0.25),
+        (cx - dx * 0.25, cy + dy * 0.25),
+        (cx + dx * 0.25, cy + dy * 0.25),
+        (cx + dx * 0.25, cy - dy * 0.25),
+    ];
+    let rings = vec![outer, hole];
+
+    // 1. Flat plain (dz <= 2.0 m): must skip CDT completely
+    let flat = build_draped_surface(&rings, cy, 40.0, 2.0, 0.5, 18.0, 2.5, 0.0, |_, _| {
+        Some(132.0)
+    });
+    assert!(flat.is_none(), "flat polygon should skip CDT");
+
+    // 2. V-shaped steep valley (140 m at center -> 440 m on ridges): strong curvature at center
+    let valley_dem = |lon: f64, _lat: f64| -> Option<f64> {
+        let t = ((lon - cx) / dx).abs();
+        Some(140.0 + 300.0 * t)
+    };
+    let ds_valley = build_draped_surface(&rings, cy, 40.0, 2.0, 0.5, 18.0, 2.5, 0.0, valley_dem)
+        .expect("steep valley must generate DrapedSurface");
+    assert!(!ds_valley.triangles.is_empty());
+    assert_eq!(ds_valley.contour_rings.len(), 2);
+
+    // Every vertex must sit flush on the DEM (no floating centroid plane!)
+    for &(lon, lat, zb, zt) in &ds_valley.vertices {
+        let z_dem = valley_dem(lon, lat).unwrap();
+        assert!((zb - (z_dem - 2.5)).abs() < 1e-6);
+        assert!((zt - (z_dem + 18.0)).abs() < 1e-6);
+    }
+
+    // 3. Planar ramp (d2z == 0): curvature pruning must keep fewer interior vertices
+    let ramp_dem = |lon: f64, _lat: f64| -> Option<f64> {
+        let t = (lon - (cx - dx)) / (2.0 * dx);
+        Some(100.0 + 300.0 * t)
+    };
+    let ds_unpruned =
+        build_draped_surface(&rings, cy, 40.0, 2.0, 0.0, 18.0, 2.5, 0.0, ramp_dem).unwrap();
+    let ds_pruned =
+        build_draped_surface(&rings, cy, 40.0, 2.0, 0.5, 18.0, 2.5, 0.0, ramp_dem).unwrap();
+    assert!(
+        ds_pruned.vertices.len() < ds_unpruned.vertices.len(),
+        "curvature pruning should drop planar interior points ({} vs {})",
+        ds_pruned.vertices.len(),
+        ds_unpruned.vertices.len()
+    );
+
+    // 4. End-to-end GLB encoding with DrapedSurface + meshopt
+    let z_bot = ds_valley
+        .vertices
+        .iter()
+        .map(|v| v.2)
+        .fold(f64::INFINITY, f64::min);
+    let z_top = ds_valley
+        .vertices
+        .iter()
+        .map(|v| v.3)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let b = BuildingFeature {
+        rings,
+        lon_c: cx,
+        lat_c: cy,
+        z_bot,
+        z_eaves: z_top,
+        z_top,
+        approx_area_m2: 160_000.0,
+        roof_rgba: [46, 112, 46, 255],
+        wall_rgba: [35, 85, 35, 255],
+        layer_kind: LayerKind::Vegetation,
+        usage: String::new(),
+        nature: "Forêt de feuillus".to_string(),
+        height_m: 18.0,
+        floors: 0,
+        wall_mat: String::new(),
+        roof_mat: String::new(),
+        year: String::new(),
+        draped_surface: Some(ds_valley),
+    };
+    let center_ecef = geodetic_to_ecef(cx, cy, 0.5 * (z_bot + z_top));
+    let mut mb = TileMeshBuilder::new(center_ecef, false);
+    mb.add_building(&b);
+    let glb = mb
+        .encode_glb_with_drape(None, MeshCompression::Meshopt)
+        .unwrap();
+    assert_eq!(&glb[0..4], b"glTF");
+
+    // 5. Self-intersecting bowtie contour must fall back gracefully (None) without panicking
+    let bowtie = vec![vec![
+        (cx - dx, cy - dy),
+        (cx + dx, cy + dy),
+        (cx + dx, cy - dy),
+        (cx - dx, cy + dy),
+    ]];
+    let fallback = build_draped_surface(&bowtie, cy, 40.0, 2.0, 0.5, 18.0, 2.5, 0.0, valley_dem);
+    assert!(
+        fallback.is_none(),
+        "self-intersecting contour should fall back to None"
+    );
 }

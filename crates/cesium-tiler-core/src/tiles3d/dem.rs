@@ -282,6 +282,9 @@ pub(super) unsafe fn get_opt_int(feat: sys::OGRFeatureH, idx: i32) -> u16 {
 }
 
 pub(super) unsafe fn extract_valid_z_mean(geom: sys::OGRGeometryH, sum: &mut f64, cnt: &mut usize) {
+    if sys::OGR_G_Is3D(geom) == 0 {
+        return;
+    }
     let raw_type = (sys::OGR_G_GetGeometryType(geom) as u32) & 0xff;
     match raw_type {
         1 | 2 => {

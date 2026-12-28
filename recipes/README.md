@@ -64,7 +64,7 @@ Semantic 3D Tiles `1.1` (`EXT_mesh_features` + `EXT_structural_metadata`), GPU i
 | [`tiles3d/build_gpkg_demo.sh`](tiles3d/build_gpkg_demo.sh) | Creates a multi-layer `EPSG:2154` GeoPackage (`.gpkg`), tiles selected layers via `build3dtiles --layer batiment,vegetation`, and audits with `audit-archives --strict-native`. | Zero-download synthetic |
 | [`tiles3d/build_combine_demo.sh`](tiles3d/build_combine_demo.sh) | Composes CityGML buildings, an adjacent IFC pavilion, and instanced 3D trees into one self-contained master `tileset.json` via `combine-tilesets --copy-assets`. | Zero-download synthetic |
 | [`tiles3d/build_convert_tileset_demo.sh`](tiles3d/build_convert_tileset_demo.sh) | Builds a `z=0..12` Quantized-Mesh companion terrain + `z=10..12` `--implicit-tiling` 3D Tiles 1.1 terrain, materializes explicit `tileset.json` via `convert-tileset --copy-assets`, and audits metadata. | Zero-download synthetic |
-| [`tiles3d/build_france_vegetation_pmtiles.sh`](tiles3d/build_france_vegetation_pmtiles.sh) | Downloads France-wide IGN BD TOPO `zone_de_vegetation` (`FRA`) + BD ALTI 25m `--dem`, builds `meshopt` 3D Tiles 1.1, and exports `< 45 GiB` sharded PMTiles v3 + `_meta/` for o2switch. | IGN Geoplateforme (`FRA`) |
+| [`tiles3d/build_france_vegetation_pmtiles.sh`](tiles3d/build_france_vegetation_pmtiles.sh) | Autonomous recipe: downloads France-wide IGN BD TOPO `zone_de_vegetation` (`FRA`) + BD ALTI 25m `--dem` (override via `DEM_SRC=...`), builds `meshopt` 3D Tiles 1.1 with 2.5D CDT terrain draping (`DRAPE_STEP=30`), and exports `< 45 GiB` sharded PMTiles v3 + `_meta/` for o2switch. | IGN Geoplateforme (`FRA`) |
 | [`terrain/build_osm_example.sh`](terrain/build_osm_example.sh) | Runs all 4 OSM pipelines on Corse (`corse-latest.osm.pbf` default, `OSM_REGION=france` optional): `build-vector` ([`osm_style.json`](osm_style.json)), `build3dtiles`, `build-geocoder`, and `build-mapsforge` ([`mapsforge_tag_mapping.xml`](mapsforge_tag_mapping.xml)). | Geofabrik `.osm.pbf` |
 
 Supporting style & mapping configs: [`cadastre_admin_style.json`](cadastre_admin_style.json) (Mapbox GL v8 multi-scale admin + cadastre overlays), [`tiles3d_style_example.json`](tiles3d_style_example.json) (height-based `Cesium3DTileStyle`).
@@ -122,6 +122,7 @@ Every comparison prints measured disk sizes, tile counts, and payload difference
 | [`comparisons/compare_splats_modes.sh`](comparisons/compare_splats_modes.sh) | `--sh-degree 0\|1\|3`, `--refine replace\|add`, and `.ply` vs `.splat` on 10,000 splats. |
 | [`comparisons/compare_splats_min_importance.sh`](comparisons/compare_splats_min_importance.sh) | Effect of `--min-importance` pruning on splats kept, tile count, and archive size. |
 | [`comparisons/compare_splats_formats.sh`](comparisons/compare_splats_formats.sh) | Identical 10,000-splat scene ingested from `.ply` vs `.splat` vs `.spz`. |
+| [`comparisons/compare_drape_step.sh`](comparisons/compare_drape_step.sh) | Flat centroid extrusion vs `--drape-step 30` (2.5D CDT + isotropic Fibonacci + `d²z` curvature pruning) on a steep synthetic valley. |
 
 ---
 

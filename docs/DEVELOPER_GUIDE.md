@@ -476,7 +476,8 @@ cesiumjs-gdal-gpu-tiler/
     │   │   │   ├── mod.rs             # Macro-cell streaming, VectorFieldMap, Tiles3dConfig
     │   │   │   ├── ingest.rs          # OGR feature parsing & LOD filtering
     │   │   │   ├── dem.rs             # DEM / quantized-mesh height sampler for terrain draping
-    │   │   │   ├── mesh.rs            # Earcut meshing, skirts, glTF/GLB encoder & extensions
+    │   │   │   ├── drape_mesh.rs      # 2.5D terrain-conforming Constrained Delaunay Triangulation (CDT: Fibonacci + second-order curvature d²z + spade)
+    │   │   │   ├── mesh.rs            # Earcut & 2.5D sloped meshing, skirts, glTF/GLB encoder & extensions
     │   │   │   └── tests.rs           # Unit tests (earcut, quantization, meshopt, WebP/KTX2)
     │   │   ├── imagery/               # Streaming WebP/JPEG/PNG orthoimagery & roof texture encoders
     │   │   │   ├── mod.rs             # Mosaic indexing, reader pool, pyramid loop
@@ -544,9 +545,13 @@ cesiumjs-gdal-gpu-tiler/
 
 ---
 
-### Canopy Height Model (MNH) Pipeline ([`mnh/`](../crates/cesium-tiler-core/src/mnh/))
+### Canopy Height Model (CHM / MNH) Pipeline ([`mnh/`](../crates/cesium-tiler-core/src/mnh/))
 
-A **Canopy Height Model (MNH — Modèle Numérique de Hauteur)** stores **height above ground** (`0.0 m` on bare ground, `h_veg` inside vegetation polygons) rather than absolute elevation above the ellipsoid. `build_mnh_pyramid()` streams OGR vector inputs once into 64 hash-partitioned spill files keyed by `macro_zoom = z_max - 4`, rasterizes each active macro-cell in parallel (`69×69` RTIN halos for `quantized-mesh-1.0` or `256×256` grids for `TerrainRGB`/`Terrarium`), reduces bottom-up to `z_min`, and writes `layer.json` / MBTiles metadata.
+A **Canopy Height Model (CHM / MNH — Modèle Numérique de Hauteur)** stores **height above ground** (`0.0 m` on bare ground, `h_veg` inside vegetation polygons) rather than absolute elevation above the ellipsoid. Why? Storing relative canopy height separately lets applications combine it with any **Digital Terrain Model (DTM / MNT)** or compute line-of-sight clearance directly. `build_mnh_pyramid()` streams **OGR** (OpenGIS Simple Features) vector inputs once into 64 hash-partitioned spill files keyed by `macro_zoom = z_max - 4`, rasterizes each active macro-cell in parallel (`69×69` **RTIN** halos for `quantized-mesh-1.0` or `256×256` grids for `TerrainRGB` / `Terrarium`, with optional **VP8L** bit-exact lossless **WebP** for ~20× smaller archives than triangulated vertical cliffs), reduces bottom-up to `z_min`, and writes `layer.json` or **MBTiles** metadata.
+
+### 2.5D Terrain-Conforming Surface Draping ([`tiles3d/drape_mesh.rs`](../crates/cesium-tiler-core/src/tiles3d/drape_mesh.rs))
+
+Why does `--drape-step` exist? A building footprint (~10 m wide) sits on nearly flat ground, so extruding a flat prism from its centroid **Digital Elevation Model (DEM)** height works well. A forest polygon, however, can span 500 m across a steep valley: extruding it at a single centroid height makes the downhill side float hundreds of meters in the air. When `--drape-step` is enabled and a polygon's DEM relief exceeds `--drape-max-dz` (default `2.0 m`), `build_draped_surface()` subdivides long boundary edges, fills the interior with a metric-isotropic **Fibonacci** low-discrepancy point lattice, prunes points on locally planar slopes using second-order vertical curvature (`|d²z| < --drape-curvature`), triangulates boundary constraints + holes + interior points with `spade` **Constrained Delaunay Triangulation (CDT)**, and extrudes indexed sloped roofs with trapezoidal side walls in [`tiles3d/mesh.rs`](../crates/cesium-tiler-core/src/tiles3d/mesh.rs). Flat polygons skip CDT completely (`0` extra bytes).
 
 ---
 

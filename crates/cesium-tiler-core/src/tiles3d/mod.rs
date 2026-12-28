@@ -9,6 +9,7 @@
 //! - `mesh`: earcut triangulation with holes, procedural geometry, and `.glb` builder.
 
 pub(crate) mod dem;
+pub(crate) mod drape_mesh;
 mod ingest;
 mod mesh;
 mod pmtiles_dem;
@@ -142,6 +143,16 @@ pub struct Tiles3dConfig {
     pub geoid_grid: Option<PathBuf>,
     /// Optional GDAL DEM raster/VRT used to drape 2D layers (e.g. cadastral parcels, 2D forests).
     pub dem: Option<PathBuf>,
+    /// Optional Fibonacci interior point spacing in meters for 2.5D terrain-conforming draping
+    /// of sloped surface polygons (`Vegetation`, `SportsField`, `Cadastre`). `None` or `<= 0`
+    /// keeps flat centroid extrusion.
+    pub drape_step_m: Option<f64>,
+    /// Minimum DEM elevation relief (`max_z - min_z`, meters) within a polygon required to trigger
+    /// terrain-conforming subdivision when `drape_step_m` is set (default `2.0` m).
+    pub drape_max_dz_m: f64,
+    /// Second-order curvature threshold (`|d²z|`, meters) below which interior Fibonacci points on
+    /// locally planar slopes are pruned (default `0.5` m; `<= 0` keeps all interior points).
+    pub drape_curvature_m: f64,
     /// Optional orthoimagery files/directories to bake onto building roofs (`TEXCOORD_0` + JPEG).
     pub drape: Vec<PathBuf>,
     /// Maximum baked roof texture dimension (width/height in pixels) per `.glb` tile (default `1024`).
@@ -188,6 +199,9 @@ impl Default for Tiles3dConfig {
             apply_wgs84_geoid: true,
             geoid_grid: None,
             dem: None,
+            drape_step_m: None,
+            drape_max_dz_m: 2.0,
+            drape_curvature_m: 0.5,
             drape: Vec::new(),
             drape_max_size: 1024,
             drape_quality: 78,
@@ -313,6 +327,7 @@ pub(crate) struct BuildingFeature {
     pub(crate) wall_mat: String,
     pub(crate) roof_mat: String,
     pub(crate) year: String,
+    pub(crate) draped_surface: Option<drape_mesh::DrapedSurface>,
 }
 
 // --- 3D Tiles 1.1 tileset.json structures ---
@@ -648,6 +663,7 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                     wall_mat: b.wall_mat.clone(),
                     roof_mat: b.roof_mat.clone(),
                     year: String::new(),
+                    draped_surface: None,
                 });
             }
         }
@@ -730,6 +746,7 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
             skirt_depth_m: f64,
             field_map: &VectorFieldMap,
             dem: Option<&DemSampler>,
+            drape_opts: drape_mesh::DrapeSurfaceOptions,
             out: &mut Vec<BuildingFeature>,
         ) -> Result<()> {
             match self {
@@ -741,6 +758,7 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                     skirt_depth_m,
                     field_map,
                     dem,
+                    drape_opts,
                     out,
                 ),
                 Self::FlatGeobuf(f) => f.read_macro_cell(
@@ -751,6 +769,7 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                     skirt_depth_m,
                     field_map,
                     dem,
+                    drape_opts,
                     out,
                 ),
                 Self::OsmPbf(o) => {
@@ -773,6 +792,7 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                     skirt_depth_m,
                     field_map,
                     dem,
+                    drape_opts,
                     out,
                 ),
             }
@@ -1047,6 +1067,11 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
     let drape_max_size = cfg.drape_max_size.max(64);
     let drape_quality = cfg.drape_quality.clamp(1, 100);
 
+    let drape_opts = drape_mesh::DrapeSurfaceOptions {
+        step_m: cfg.drape_step_m,
+        max_dz_m: cfg.drape_max_dz_m,
+        curvature_m: cfg.drape_curvature_m,
+    };
     let mut progress = ProgressReporter::new(t0);
     for (mi, &mc) in macro_cells.iter().enumerate() {
         mc_buildings.clear();
@@ -1059,6 +1084,7 @@ pub fn build_3dtiles_pyramid(cfg: &Tiles3dConfig) -> Result<Tiles3dStats> {
                 cfg.skirt_depth_m,
                 &cfg.field_map,
                 dem_sampler.as_ref(),
+                drape_opts,
                 &mut mc_buildings,
             )?;
         }

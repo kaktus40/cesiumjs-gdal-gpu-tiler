@@ -434,6 +434,7 @@ pub fn encode_rgba_rect(
 
         let q = quality.clamp(1, 100);
         let opt_cstr = match format {
+            ImageryTileFormat::Webp if q == 100 => CString::new("LOSSLESS=YES")?,
             ImageryTileFormat::Webp | ImageryTileFormat::Jpeg => {
                 CString::new(format!("QUALITY={q}"))?
             }

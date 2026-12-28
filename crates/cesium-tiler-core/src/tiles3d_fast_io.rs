@@ -202,6 +202,7 @@ fn emit_raw_feature_into(
     vertical_shift: f64,
     skirt_depth_m: f64,
     dem: Option<&DemSampler>,
+    drape_opts: crate::tiles3d::drape_mesh::DrapeSurfaceOptions,
     out: &mut Vec<BuildingFeature>,
 ) {
     let hauteur = attrs.hauteur.filter(|&h| h >= 1.5).or(if attrs.floors > 0 {
@@ -271,6 +272,7 @@ fn emit_raw_feature_into(
                 wall_mat: "Steel".to_string(),
                 roof_mat: String::new(),
                 year: attrs.year.clone(),
+                draped_surface: None,
             });
             if is_wind_turbine {
                 let m_per_deg_lat = 111_320.0;
@@ -300,6 +302,7 @@ fn emit_raw_feature_into(
                     wall_mat: "Composite".to_string(),
                     roof_mat: String::new(),
                     year: attrs.year.clone(),
+                    draped_surface: None,
                 });
             }
         }
@@ -346,6 +349,7 @@ fn emit_raw_feature_into(
                 wall_mat: "Steel".to_string(),
                 roof_mat: String::new(),
                 year: attrs.year.clone(),
+                draped_surface: None,
             });
         }
         return;
@@ -393,6 +397,7 @@ fn emit_raw_feature_into(
                     wall_mat: String::new(),
                     roof_mat: String::new(),
                     year: attrs.year.clone(),
+                    draped_surface: None,
                 });
             }
         }
@@ -519,9 +524,23 @@ fn emit_raw_feature_into(
             LayerKind::Cadastre => 0.6,
             _ => skirt_depth_m,
         };
-        let z_bot = z_base_o + geoid_n + vertical_shift - skirt;
+        let mut z_bot = z_base_o + geoid_n + vertical_shift - skirt;
         let z_eaves = z_eaves_o + geoid_n + vertical_shift;
-        let z_top = z_top_o + geoid_n + vertical_shift;
+        let mut z_top = z_top_o + geoid_n + vertical_shift;
+        let height_m = (z_top_o - z_base_o) as f32;
+        let draped_surface = crate::tiles3d::drape_mesh::maybe_build_draped_surface(
+            kind,
+            base_ortho,
+            &rings,
+            lat_c,
+            drape_opts,
+            height_m as f64,
+            skirt,
+            geoid_n + vertical_shift,
+            dem,
+            &mut z_bot,
+            &mut z_top,
+        );
         out.push(BuildingFeature {
             rings,
             lon_c,
@@ -535,11 +554,12 @@ fn emit_raw_feature_into(
             layer_kind: kind,
             usage: usage.clone(),
             nature: nature.clone(),
-            height_m: (z_top_o - z_base_o) as f32,
+            height_m,
             floors: attrs.floors,
             wall_mat: attrs.wall_mat.clone(),
             roof_mat: attrs.roof_mat.clone(),
             year: attrs.year.clone(),
+            draped_surface,
         });
     }
 }
@@ -951,6 +971,7 @@ impl NativeParquetSource {
         skirt_depth_m: f64,
         field_map: &VectorFieldMap,
         dem: Option<&DemSampler>,
+        drape_opts: crate::tiles3d::drape_mesh::DrapeSurfaceOptions,
         out: &mut Vec<BuildingFeature>,
     ) -> Result<()> {
         let mc_b = mc.bounds();
@@ -1146,6 +1167,7 @@ impl NativeParquetSource {
                                 vertical_shift,
                                 skirt_depth_m,
                                 local_dem.as_ref(),
+                                drape_opts,
                                 &mut local_out,
                             );
                         }
@@ -1291,6 +1313,7 @@ impl NativeFgbSource {
         skirt_depth_m: f64,
         field_map: &VectorFieldMap,
         dem: Option<&DemSampler>,
+        drape_opts: crate::tiles3d::drape_mesh::DrapeSurfaceOptions,
         out: &mut Vec<BuildingFeature>,
     ) -> Result<()> {
         let mc_b = mc.bounds();
@@ -1332,6 +1355,7 @@ impl NativeFgbSource {
                 vertical_shift,
                 skirt_depth_m,
                 dem,
+                drape_opts,
                 out,
             );
         }

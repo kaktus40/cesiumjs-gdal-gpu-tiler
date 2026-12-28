@@ -10,6 +10,7 @@ use crate::tiling::TileCoord;
 use anyhow::{anyhow, Result};
 use flate2::read::GzDecoder;
 use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -33,12 +34,17 @@ struct PmtilesShard {
     root_entries: Vec<DirEntry>,
 }
 
+struct TileCache {
+    map: HashMap<TileCoord, DecodedQuantizedMesh>,
+    order: VecDeque<TileCoord>,
+}
+
 /// Elevation sampler backed by a single `.pmtiles` or sharded `.shards.json` quantized-mesh terrain.
 pub(crate) struct TerrainPmtilesSampler {
     pub(crate) path: PathBuf,
     shards: Vec<PmtilesShard>,
     sample_zoom: u8,
-    cache: RefCell<Vec<(TileCoord, DecodedQuantizedMesh)>>,
+    cache: RefCell<TileCache>,
 }
 
 impl TerrainPmtilesSampler {
@@ -62,7 +68,10 @@ impl TerrainPmtilesSampler {
             path: path.to_path_buf(),
             shards,
             sample_zoom,
-            cache: RefCell::new(Vec::with_capacity(64)),
+            cache: RefCell::new(TileCache {
+                map: HashMap::with_capacity(64),
+                order: VecDeque::with_capacity(64),
+            }),
         })
     }
 
@@ -70,18 +79,18 @@ impl TerrainPmtilesSampler {
     pub(crate) fn sample_lonlat(&self, lon: f64, lat: f64) -> Option<f64> {
         let coord = coord_for_lonlat(self.sample_zoom, lon, lat);
         let mut cache = self.cache.borrow_mut();
-        let pos = if let Some(p) = cache.iter().position(|(c, _)| *c == coord) {
-            p
-        } else {
+        if !cache.map.contains_key(&coord) {
             let bytes = self.get_tile(coord.z, coord.x, coord.y)?;
             let mesh = decode_quantized_mesh(&bytes).ok()?;
-            if cache.len() >= 64 {
-                cache.remove(0);
+            if cache.order.len() >= 64 {
+                if let Some(evicted) = cache.order.pop_front() {
+                    cache.map.remove(&evicted);
+                }
             }
-            cache.push((coord, mesh));
-            cache.len() - 1
-        };
-        let (_, mesh) = &cache[pos];
+            cache.order.push_back(coord);
+            cache.map.insert(coord, mesh);
+        }
+        let mesh = cache.map.get(&coord)?;
         super::dem::sample_quantized_mesh_lonlat(mesh, coord.bounds(), lon, lat)
     }
 

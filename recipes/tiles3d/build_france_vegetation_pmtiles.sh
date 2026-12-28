@@ -23,6 +23,7 @@ OUT_PMTILES="${OUT_PMTILES:-${SHARDS_DIR}/vegetation.pmtiles}"
 MAX_SHARD_SIZE="${MAX_SHARD_SIZE:-45G}"
 LEAF_ZOOM="${LEAF_ZOOM:-14}"
 LOD_LEVELS="${LOD_LEVELS:-3}"
+DRAPE_STEP="${DRAPE_STEP:-30}"
 
 mkdir -p ./input ./output ./geoids "${SHARDS_DIR}"
 
@@ -42,11 +43,11 @@ if [[ -z "$(find "${VEG_DIR}" -name '*zone_de_vegetation*' 2>/dev/null | head -n
     --output-dir "${VEG_DIR}" --yes
 fi
 
-# 3. Ensure a France DEM is available for --dem draping (reuse RGE ALTI sqlite or fetch BD ALTI 25m)
-DEM_SRC=""
-if [[ -f "./output/france_rgealti_1m_z17_wgs84_hydro.sqlite" ]]; then
+# 3. Ensure a France DEM is available for --dem draping (reuse local RGE ALTI sqlite or fetch BD ALTI 25m)
+DEM_SRC="${DEM_SRC:-}"
+if [[ -z "${DEM_SRC}" && -f "./output/france_rgealti_1m_z17_wgs84_hydro.sqlite" ]]; then
   DEM_SRC="./output/france_rgealti_1m_z17_wgs84_hydro.sqlite"
-else
+elif [[ -z "${DEM_SRC}" ]]; then
   if [[ -z "$(find "${DEM_DIR}" -type f \( -name '*.tif' -o -name '*.asc' \) 2>/dev/null | head -n1)" ]]; then
     ${DL} --resource BDALTI --resolution 25m --format-mnt ASC \
       --zone "${ZONE}" --output-dir "${DEM_DIR}" --yes
@@ -71,6 +72,7 @@ ${TILER} build3dtiles \
   -o "${OUT_SQLITE}" \
   --format sqlite \
   --dem "${DEM_SRC}" \
+  --drape-step "${DRAPE_STEP}" \
   --geoid-grid ./geoids \
   --vertical-datum wgs84 \
   --leaf-zoom "${LEAF_ZOOM}" \

@@ -745,6 +745,86 @@ impl TileMeshBuilder {
 
         if b.layer_kind == LayerKind::Tower {
             self.add_pylon(b, fid);
+        } else if let Some(ref ds) = b.draped_surface {
+            // 1. Indexed sloped 2.5D CDT canopy/surface roof (~3x fewer vertices than unindexed)
+            let vn = ds.vertices.len();
+            let mut ecef_top: Vec<[f64; 3]> = Vec::with_capacity(vn);
+            let mut norm_acc: Vec<[f64; 3]> = vec![[0.0; 3]; vn];
+            for &(lon, lat, _zb, zt) in &ds.vertices {
+                ecef_top.push(geodetic_to_ecef(lon, lat, zt));
+            }
+            for &[i0, i1, i2] in &ds.triangles {
+                let a = ecef_top[i0];
+                let b_pt = ecef_top[i1];
+                let c = ecef_top[i2];
+                let u = [b_pt[0] - a[0], b_pt[1] - a[1], b_pt[2] - a[2]];
+                let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let n = [
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                ];
+                for &idx in &[i0, i1, i2] {
+                    norm_acc[idx][0] += n[0];
+                    norm_acc[idx][1] += n[1];
+                    norm_acc[idx][2] += n[2];
+                }
+            }
+            let roof_base = self.positions.len() as u32;
+            for i in 0..vn {
+                let (lon, lat, _zb, _zt) = ds.vertices[i];
+                let mut n = norm_acc[i];
+                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                if len > 1e-12 {
+                    n[0] /= len;
+                    n[1] /= len;
+                    n[2] /= len;
+                } else {
+                    n = geodetic_up(lon, lat);
+                }
+                self.positions.push(self.ecef_to_gltf_pos(ecef_top[i]));
+                self.normals.push(Self::ecef_to_gltf_norm(n));
+                self.colors.push(b.roof_rgba);
+                self.feature_ids.push(fid);
+                if self.track_uvs {
+                    self.lonlats.push([lon, lat]);
+                }
+            }
+            let dst = if self.track_uvs {
+                &mut self.roof_indices
+            } else {
+                &mut self.indices
+            };
+            for &[i0, i1, i2] in &ds.triangles {
+                dst.push(roof_base + i0 as u32);
+                dst.push(roof_base + i1 as u32);
+                dst.push(roof_base + i2 as u32);
+            }
+            // 2. Trapezoidal side walls following local terrain along exterior + hole rings
+            for (ri, raw_indices) in ds.contour_rings.iter().enumerate() {
+                if raw_indices.len() < 3 {
+                    continue;
+                }
+                let mut ring_idx = raw_indices.clone();
+                let ring_pts: Vec<(f64, f64)> = ring_idx
+                    .iter()
+                    .map(|&idx| (ds.vertices[idx].0, ds.vertices[idx].1))
+                    .collect();
+                let area = ring_signed_area(&ring_pts);
+                if (ri == 0 && area < 0.0) || (ri > 0 && area > 0.0) {
+                    ring_idx.reverse();
+                }
+                let rn = ring_idx.len();
+                for i in 0..rn {
+                    let v0 = ds.vertices[ring_idx[i]];
+                    let v1 = ds.vertices[ring_idx[(i + 1) % rn]];
+                    let p0b = geodetic_to_ecef(v0.0, v0.1, v0.2);
+                    let p1b = geodetic_to_ecef(v1.0, v1.1, v1.2);
+                    let p1t = geodetic_to_ecef(v1.0, v1.1, v1.3);
+                    let p0t = geodetic_to_ecef(v0.0, v0.1, v0.3);
+                    self.push_quad_flat(p0b, p1b, p1t, p0t, b.wall_rgba, fid);
+                }
+            }
         } else {
             let pitched = self.try_add_hipped_roof(b, fid);
             let wall_top_z = if pitched { b.z_eaves } else { b.z_top };

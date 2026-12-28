@@ -503,6 +503,17 @@ enum Commands {
         /// Optional layer name filter for multi-layer inputs such as GeoPackage (.gpkg)
         #[arg(long = "layer", value_delimiter = ',')]
         layer: Vec<String>,
+        /// Terrain-conforming 2.5D draping step in meters (Fibonacci + curvature + CDT) for sloped
+        /// surface polygons (Vegetation, SportsField, Cadastre) when --dem is provided
+        #[arg(long, value_name = "METERS")]
+        drape_step: Option<f64>,
+        /// Minimum polygon DEM relief (max_z - min_z in meters) to trigger --drape-step (default: 2.0)
+        #[arg(long, value_name = "METERS", default_value_t = 2.0)]
+        drape_max_dz: f64,
+        /// Second-order curvature threshold (|d2z| in meters) to prune interior Fibonacci points on
+        /// planar slopes (default: 0.5; 0 disables pruning)
+        #[arg(long, value_name = "METERS", default_value_t = 0.5)]
+        drape_curvature: f64,
     },
     /// Build a Mapbox-style vector tile pyramid (MVT .pbf or styled RGBA .png) from vector datasets or a Mapbox GL style JSON.
     BuildVector {
@@ -1549,6 +1560,9 @@ fn main() -> Result<()> {
             workers,
             min_root_children,
             layer,
+            drape_step,
+            drape_max_dz,
+            drape_curvature,
         } => {
             let eff_compression = resolve_mesh_compression(compression, meshopt, no_quantize);
             let eff_drape_format = match drape_format {
@@ -1596,6 +1610,9 @@ fn main() -> Result<()> {
                 apply_wgs84_geoid: apply_wgs84,
                 geoid_grid: eff_geoid,
                 dem,
+                drape_step_m: drape_step,
+                drape_max_dz_m: drape_max_dz,
+                drape_curvature_m: drape_curvature,
                 drape,
                 drape_max_size,
                 drape_format: eff_drape_format,
