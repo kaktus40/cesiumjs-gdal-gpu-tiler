@@ -71,13 +71,33 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libgdal-dev libdeflate-dev libsqlite3-dev libclang-dev pkg-config
 
-      - name: Install dependencies (macOS)
+      - name: Setup conda-forge (macOS)
         if: runner.os == 'macOS'
+        uses: mamba-org/setup-micromamba@v3
+        with:
+          environment-name: tin-ci
+          create-args: >-
+            -c conda-forge
+            gdal
+            libdeflate
+            sqlite
+            libclang
+            pkg-config
+
+      - name: Configure macOS FFI env
+        if: runner.os == 'macOS'
+        shell: bash -el {0}
         run: |
-          brew install gdal libdeflate sqlite3
-          echo "LIBDEFLATE_LIB_DIR=$(brew --prefix libdeflate)/lib" >> "$GITHUB_ENV"
-          echo "GDAL_HOME=$(brew --prefix gdal)" >> "$GITHUB_ENV"
-          echo "PKG_CONFIG_PATH=$(brew --prefix gdal)/lib/pkgconfig:$(brew --prefix sqlite3)/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+          echo "GDAL_HOME=${CONDA_PREFIX}" >> "$GITHUB_ENV"
+          echo "GDAL_INCLUDE_DIR=${CONDA_PREFIX}/include" >> "$GITHUB_ENV"
+          echo "GDAL_LIB_DIR=${CONDA_PREFIX}/lib" >> "$GITHUB_ENV"
+          echo "LIBDEFLATE_LIB_DIR=${CONDA_PREFIX}/lib" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=${CONDA_PREFIX}/lib" >> "$GITHUB_ENV"
+          echo "SQLITE3_LIB_DIR=${CONDA_PREFIX}/lib" >> "$GITHUB_ENV"
+          echo "SQLITE3_INCLUDE_DIR=${CONDA_PREFIX}/include" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=${CONDA_PREFIX}/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+          echo "DYLD_FALLBACK_LIBRARY_PATH=${CONDA_PREFIX}/lib:${DYLD_FALLBACK_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          echo "${CONDA_PREFIX}/bin" >> "$GITHUB_PATH"
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2

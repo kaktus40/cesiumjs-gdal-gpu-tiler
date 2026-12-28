@@ -113,7 +113,6 @@ jobs:
         if: matrix.artifact_name == 'macos-arm64'
         shell: bash -el {0}
         run: |
-          command -v pkg-config >/dev/null 2>&1 || brew install pkg-config
           echo "GDAL_HOME=${CONDA_PREFIX}" >> "$GITHUB_ENV"
           echo "GDAL_INCLUDE_DIR=${CONDA_PREFIX}/include" >> "$GITHUB_ENV"
           echo "GDAL_LIB_DIR=${CONDA_PREFIX}/lib" >> "$GITHUB_ENV"
